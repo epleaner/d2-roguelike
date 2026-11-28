@@ -562,8 +562,11 @@ _LEGACY_UNIQUE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '()-]{1,63}\Z")
 
 
 def _recipe_spec(recipe):
-    if not isinstance(recipe, dict) or set(recipe) != {"description", "inputs", "output"}:
-        raise ValueError("Recipe requires description, inputs, and output")
+    required = {"description", "inputs", "output"}
+    conditional = {"condition", "property"}
+    if (not isinstance(recipe, dict) or not required.issubset(recipe) or
+            set(recipe) not in (required, required | conditional)):
+        raise ValueError("Recipe requires description, inputs, output, and both conditional fields or neither")
     description, inputs, output = recipe["description"], recipe["inputs"], recipe["output"]
     if not isinstance(description, str) or not _RECIPE_DESCRIPTION.fullmatch(description):
         raise ValueError("Recipe description must be 2–64 ASCII letters, digits, spaces, underscores, or hyphens")
@@ -583,14 +586,36 @@ def _recipe_spec(recipe):
             raise ValueError("Recipe input codes must be unique; use quantity for repeats")
         codes.add(code)
         normalized.append({"code": code, "quantity": quantity})
-    if not isinstance(output, str) or not _ITEM_CODE.fullmatch(output):
-        raise ValueError("Recipe output must be a lowercase 3–4 character base code")
-    return {"description": description, "inputs": sorted(normalized, key=lambda item: item["code"]),
-            "output": output}
+    if "condition" not in recipe:
+        if not isinstance(output, str) or not _ITEM_CODE.fullmatch(output):
+            raise ValueError("Recipe output must be a lowercase 3–4 character base code")
+        return {"description": description, "inputs": sorted(normalized, key=lambda item: item["code"]),
+                "output": output}
+    condition, prop = recipe["condition"], recipe["property"]
+    if (output != "useitem" or len(normalized) != 2 or
+            any(item["quantity"] != 1 for item in normalized) or
+            not isinstance(condition, dict) or set(condition) != {"stat", "value"} or
+            type(condition["stat"]) is not int or not 0 <= condition["stat"] <= 65535 or
+            type(condition["value"]) is not int or not 0 <= condition["value"] <= 65535 or
+            not isinstance(prop, dict) or set(prop) != {"code", "min", "max"} or
+            not isinstance(prop["code"], str) or
+            not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", prop["code"]) or
+            type(prop["min"]) is not int or type(prop["max"]) is not int or
+            not -32768 <= prop["min"] <= prop["max"] <= 32767):
+        raise ValueError("Conditional recipe requires two distinct items, useitem, a stat condition, and one bounded property")
+    return {"description": description, "inputs": normalized, "output": output,
+            "condition": dict(condition), "property": dict(prop)}
 
 
 def _recipe_identity(recipe):
-    return tuple((item["code"], item["quantity"]) for item in recipe["inputs"])
+    return tuple(sorted((item["code"], item["quantity"]) for item in recipe["inputs"]))
+
+
+def _recipe_overlaps(signature, condition, signatures):
+    return any(existing_signature == signature and
+               (condition is None or existing_condition is None or
+                existing_condition[0] != condition[0] or existing_condition == condition)
+               for existing_signature, existing_condition in signatures)
 
 
 def _unique_item_spec(item):
@@ -1030,32 +1055,6 @@ class Store:
                 raise ValueError("Duplicate target edit")
             seen.add(target)
 
-    def _item_codes(self, baseline):
-        inventory = {file["path"] for file in baseline["files"]}
-        codes = set()
-        for filename in _BASE_ITEM_TABLES:
-            path = "data/global/excel/" + filename
-            if path not in inventory:
-                continue
-            lines = _records(self._checked_file(
-                self.root / "baselines" / baseline["baseline_id"] / path,
-                next(file for file in baseline["files"] if file["path"] == path)))
-            header = lines[0].rstrip(b"\r\n").decode("cp1252").split("\t")
-            if header.count("code") != 1:
-                raise ValueError("Base item table must have one code column: " + filename)
-            index = header.index("code")
-            for line in lines[1:]:
-                cells = line.rstrip(b"\r\n").split(b"\t")
-                if len(cells) != len(header):
-                    raise ValueError("Malformed base item row: " + filename)
-                code = cells[index].decode("cp1252")
-                if code:
-                    if code in codes:
-                        raise ValueError("Ambiguous base item code: " + code)
-                    codes.add(code)
-        if not codes:
-            raise ValueError("Authenticated base item tables are unavailable")
-        return codes
 
     @staticmethod
     def _base_item_rows(tables):
@@ -1075,18 +1074,35 @@ class Store:
             raise ValueError("Authenticated base item tables are unavailable")
         return items
 
-    def _render_recipes(self, data, recipes, baseline):
+    def _render_recipes(self, data, recipes, tables):
         if not isinstance(recipes, list) or len(recipes) > 64:
             raise ValueError("Workspace supports at most 64 cube recipes")
         normalized = [_recipe_spec(recipe) for recipe in recipes]
         if (normalized != recipes or
-                len({r["description"].casefold() for r in recipes}) != len(recipes) or
-                len({_recipe_identity(r) for r in recipes}) != len(recipes)):
+                len({r["description"].casefold() for r in recipes}) != len(recipes)):
             raise ValueError("Invalid or duplicate authored recipe")
-        codes = self._item_codes(baseline)
+        codes = self._base_item_rows(tables)
         for recipe in recipes:
-            if any(item["code"] not in codes for item in recipe["inputs"]) or recipe["output"] not in codes:
+            if (any(item["code"] not in codes for item in recipe["inputs"]) or
+                    recipe["output"] != "useitem" and recipe["output"] not in codes):
                 raise ValueError("Recipe references an unknown base item code")
+        if any("condition" in recipe for recipe in recipes):
+            if _PROPERTIES not in tables:
+                raise ValueError("Conditional cube recipe requires authenticated properties.txt")
+            property_header, properties = _tabular_rows(
+                tables[_PROPERTIES], "properties.txt", ("code", "func1", "stat1"))
+            if any(property_header.count(f"{field}{index}") > 1
+                   for index in range(2, 8) for field in ("stat", "func")):
+                raise ValueError("properties.txt has ambiguous stat columns")
+            for recipe in recipes:
+                if "property" not in recipe:
+                    continue
+                matches = [row for row in properties if row["code"] == recipe["property"]["code"]]
+                if (len(matches) != 1 or matches[0]["func1"] != "1" or
+                        not matches[0]["stat1"] or
+                        any(matches[0].get(f"stat{index}") or matches[0].get(f"func{index}")
+                            for index in range(2, 8))):
+                    raise ValueError("Cube property must map directly to one item stat")
 
         lines = _records(data)
         header = lines[0].rstrip(b"\r\n").decode("cp1252").split("\t")
@@ -1094,8 +1110,13 @@ class Store:
                    *(f"input {index}" for index in range(1, 8)))
         if any(header.count(column) != 1 for column in columns):
             raise ValueError("cubemain.txt is missing a unique recipe column")
+        conditional_columns = ("op", "param", "value", "mod 1", "mod 1 min", "mod 1 max")
+        if any("condition" in recipe for recipe in recipes):
+            if any(header.count(column) != 1 for column in conditional_columns):
+                raise ValueError("cubemain.txt is missing a unique conditional recipe column")
+            columns += conditional_columns
         indexes = {column: header.index(column) for column in columns}
-        descriptions, signatures = set(), set()
+        descriptions, signatures = set(), []
         for line in lines[1:]:
             cells = line.rstrip(b"\r\n").split(b"\t")
             if len(cells) != len(header):
@@ -1114,7 +1135,15 @@ class Store:
                     if not match:
                         raise ValueError
                     items.append((match.group(1), int(match.group(2) or "1")))
-                signatures.add(tuple(sorted(items)))
+                signature = tuple(sorted(items))
+                condition = None
+                if all(column in indexes for column in ("op", "param", "value")):
+                    op = cells[indexes["op"]].decode("cp1252")
+                    param = cells[indexes["param"]].decode("cp1252")
+                    value = cells[indexes["value"]].decode("cp1252")
+                    if op == "18" and param.isdecimal() and value.isdecimal():
+                        condition = (int(param), int(value))
+                signatures.append((signature, condition))
             except (ValueError, IndexError):
                 continue
 
@@ -1122,10 +1151,12 @@ class Store:
         additions = []
         for recipe in recipes:
             signature = _recipe_identity(recipe)
+            condition = recipe.get("condition")
+            condition_key = (condition["stat"], condition["value"]) if condition else None
             if recipe["description"].casefold() in descriptions:
                 raise ValueError("Cube recipe description already exists")
-            if signature in signatures:
-                raise ValueError("Cube recipe input signature already exists")
+            if _recipe_overlaps(signature, condition_key, signatures):
+                raise ValueError("Cube recipe input signature overlaps an existing recipe")
             row = [b""] * len(header)
             row[indexes["description"]] = _cell(recipe["description"])
             row[indexes["enabled"]] = b"1"
@@ -1136,9 +1167,15 @@ class Store:
             for index, item in enumerate(recipe["inputs"], 1):
                 row[indexes[f"input {index}"]] = _cell(
                     f'"{item["code"]},qty={item["quantity"]}"')
+            if condition:
+                prop = recipe["property"]
+                for column, value in (("op", 18), ("param", condition["stat"]),
+                                      ("value", condition["value"]), ("mod 1", prop["code"]),
+                                      ("mod 1 min", prop["min"]), ("mod 1 max", prop["max"])):
+                    row[indexes[column]] = _cell(str(value))
             additions.append(b"\t".join(row))
             descriptions.add(recipe["description"].casefold())
-            signatures.add(signature)
+            signatures.append((signature, condition_key))
         if not additions:
             return data
         separator = b"" if data.endswith((b"\r", b"\n")) else ending
@@ -1853,7 +1890,7 @@ class Store:
         if recipes:
             if _CUBE not in result:
                 raise ValueError("Authenticated cubemain.txt is unavailable")
-            result[_CUBE] = self._render_recipes(result[_CUBE], recipes, baseline)
+            result[_CUBE] = self._render_recipes(result[_CUBE], recipes, result)
         elif not isinstance(recipes, (list, type(None))):
             raise ValueError("Invalid recipe list")
         if unique_items:

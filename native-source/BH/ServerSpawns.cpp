@@ -3933,7 +3933,8 @@ void AppendZoneResistanceCleanupError(UnitAny* player, StatList* state,
         error += "; resistance-state rollback failed: " + cleanupError;
 }
 // Affix identities persist even when their TXT rows emit no native stat.
-bool EquippedDepthCoefficients(UnitAny* player, DepthValues& coefficients,
+// Only player-owned storage-page charms contribute carried depth modifiers.
+bool OwnedDepthCoefficients(UnitAny* player, DepthValues& coefficients,
     std::string& error) {
     coefficients = {};
     Inventory* inventory = player->pInventory;
@@ -3954,17 +3955,34 @@ bool EquippedDepthCoefficients(UnitAny* player, DepthValues& coefficients,
             return false;
         }
         const ItemData* data = item->pItemData;
-        if (item->dwMode != ITEM_MODE_EQUIPPED ||
-            data->NodePage != NODEPAGE_EQUIP ||
-            data->ItemLocation != STORAGE_NULL) continue;
-        const DepthValues matches = RoguelikeDepthMagic::Counts(
-            RoguelikeDepthMagic::kEffects, data->wPrefix, data->wSuffix);
-        for (size_t i = 0; i < matches.size(); ++i) {
-            if (matches[i] > 1) {
-                error = "duplicate depth affix on one equipped item";
-                return false;
+        if (item->dwMode == ITEM_MODE_EQUIPPED &&
+            data->NodePage == NODEPAGE_EQUIP &&
+            data->ItemLocation == STORAGE_NULL) {
+            const DepthValues matches = RoguelikeDepthMagic::Counts(
+                RoguelikeDepthMagic::kEffects, data->wPrefix, data->wSuffix);
+            for (size_t i = 0; i < matches.size(); ++i) {
+                if (matches[i] > 1) {
+                    error = "duplicate depth affix on one equipped item";
+                    return false;
+                }
+                coefficients[i] += matches[i];
             }
-            coefficients[i] += matches[i];
+        } else if (item->dwMode == ITEM_MODE_INV_STASH_CUBE_STORE &&
+            data->NodePage == NODEPAGE_STORAGE &&
+            data->ItemLocation == STORAGE_INVENTORY) {
+            const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
+            if (!Readable(text, sizeof(ItemsTxt)) ||
+                !RoguelikeDepthMagic::CharmCode(text->szCode) ||
+                !Readable(item->pItemPath, sizeof(ItemPath)) ||
+                !text->binvheight || item->pItemPath->dwPosY < 4 ||
+                item->pItemPath->dwPosY >= 8 ||
+                text->binvheight > 8 - item->pItemPath->dwPosY ||
+                !D2COMMON_10244_CheckRequirements(item, player, FALSE, nullptr, nullptr, nullptr))
+                continue;
+            const unsigned mask = RoguelikeDepthMagic::CharmMask(
+                D2COMMON_GetUnitStat(item, RoguelikeDepthMagic::kCharmStatId, 0));
+            for (size_t i = 0; i < RoguelikeDepthMagic::kEffects.size(); ++i)
+                coefficients[i] += (mask & RoguelikeDepthMagic::kEffects[i].charmBit) != 0;
         }
     }
     if (visited != inventory->dwItemCount) {
@@ -4110,7 +4128,7 @@ bool RefreshDepthMagic(void* game, UnitAny* player, std::string& error) {
         return false;
     }
     DepthValues target{};
-    if (!EquippedDepthCoefficients(player, target, error)) return false;
+    if (!OwnedDepthCoefficients(player, target, error)) return false;
     for (size_t i = 0; i < target.size(); ++i)
         target[i] = static_cast<int>(RoguelikeDepthMagic::Bonus(
             RoguelikeDepthMagic::kEffects[i], target[i], depth));
@@ -9841,6 +9859,41 @@ void RequestRunAuraPulse() {
     memcpy(packet + 3, "run aura", sizeof("run aura") - 1);
     D2NET_SendPacket(sizeof(packet), 0, packet);
 }
+bool HasEquippedDepthEffect(Inventory* inventory) {
+    for (int slot = EQUIP_HEAD; slot <= EQUIP_LEFT_SECONDARY; ++slot) {
+        if (!(RoguelikeDepthMagic::kEquipmentSlots & (1u << slot))) continue;
+        UnitAny* item = D2COMMON_GetItemByBodyLoc(inventory, slot);
+        if (!Readable(item, sizeof(UnitAny)) || item->dwType != UNIT_ITEM ||
+            !Readable(item->pItemData, sizeof(ItemData))) continue;
+        for (const auto& effect : RoguelikeDepthMagic::kEffects)
+            if ((effect.equipmentSlots & (1u << slot)) &&
+                RoguelikeDepthMagic::Matches(
+                    effect, item->pItemData->wPrefix, item->pItemData->wSuffix))
+                return true;
+    }
+    return false;
+}
+bool HasCarriedDepthEffect(Inventory* inventory) {
+    unsigned visited = 0;
+    for (UnitAny* item = D2COMMON_GetItemFromInventory(inventory);
+         item && ++visited <= 4096;
+         item = D2COMMON_GetNextItemFromInventory(item)) {
+        if (!Readable(item, sizeof(UnitAny)) || item->dwType != UNIT_ITEM ||
+            !Readable(item->pItemData, sizeof(ItemData)) ||
+            item->pItemData->pOwnerInventory != inventory) break;
+        const ItemData* data = item->pItemData;
+        if (item->dwMode != ITEM_MODE_INV_STASH_CUBE_STORE ||
+            data->NodePage != NODEPAGE_STORAGE ||
+            data->ItemLocation != STORAGE_INVENTORY) continue;
+        const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
+        if (!Readable(text, sizeof(ItemsTxt)) ||
+            !RoguelikeDepthMagic::CharmCode(text->szCode)) continue;
+        if (RoguelikeDepthMagic::CharmMask(
+                D2COMMON_GetUnitStat(item, RoguelikeDepthMagic::kCharmStatId, 0)))
+            return true;
+    }
+    return false;
+}
 void RequestDepthMagicPulse() {
     if (!runGame.load(std::memory_order_acquire)) return;
     const int area = runStage.load(std::memory_order_acquire);
@@ -9854,21 +9907,9 @@ void RequestDepthMagicPulse() {
         if (!Readable(player, sizeof(UnitAny)) ||
             !Readable(player->pInventory, sizeof(Inventory)) ||
             player->pInventory->pOwner != player) return;
-        bool equipped = false;
-        for (int slot = EQUIP_HEAD; slot <= EQUIP_LEFT_SECONDARY && !equipped; ++slot) {
-            if (!(RoguelikeDepthMagic::kEquipmentSlots & (1u << slot))) continue;
-            UnitAny* item = D2COMMON_GetItemByBodyLoc(player->pInventory, slot);
-            if (!Readable(item, sizeof(UnitAny)) || item->dwType != UNIT_ITEM ||
-                !Readable(item->pItemData, sizeof(ItemData))) continue;
-            for (const auto& effect : RoguelikeDepthMagic::kEffects)
-                if ((effect.equipmentSlots & (1u << slot)) &&
-                    RoguelikeDepthMagic::Matches(
-                        effect, item->pItemData->wPrefix, item->pItemData->wSuffix)) {
-                    equipped = true;
-                    break;
-                }
-        }
-        if (!equipped) return;
+        Inventory* inventory = player->pInventory;
+        if (!HasEquippedDepthEffect(inventory) && !HasCarriedDepthEffect(inventory))
+            return;
     }
     BYTE packet[16] = {0x15, 1, 0};
     memcpy(packet + 3, "run depth", sizeof("run depth") - 1);

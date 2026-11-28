@@ -125,10 +125,24 @@ namespace {
             !capacity || capacity > 4096) return;
         size_t length = wcsnlen_s(out, capacity);
         if (length == capacity) return;
+        unsigned charmMask = 0;
+        UnitAny* player = D2CLIENT_GetPlayerUnit();
+        const ItemData* data = item->pItemData;
+        if (player && player->dwType == UNIT_PLAYER && player->pInventory &&
+            data->pOwnerInventory == player->pInventory &&
+            item->dwMode == ITEM_MODE_INV_STASH_CUBE_STORE &&
+            data->NodePage == NODEPAGE_STORAGE &&
+            data->ItemLocation == STORAGE_INVENTORY) {
+            const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
+            if (text && RoguelikeDepthMagic::CharmCode(text->szCode))
+                charmMask = RoguelikeDepthMagic::CharmMask(
+                    D2COMMON_GetUnitStat(item, RoguelikeDepthMagic::kCharmStatId, 0));
+        }
         for (const auto& effect : RoguelikeDepthMagic::kEffects) {
             const wchar_t* line = effect.tooltip;
-            if (!RoguelikeDepthMagic::Matches(effect, item->pItemData->wPrefix,
-                    item->pItemData->wSuffix) || wcsstr(out, line)) continue;
+            if (!(RoguelikeDepthMagic::Matches(effect, item->pItemData->wPrefix,
+                    item->pItemData->wSuffix) || (charmMask & effect.charmBit)) ||
+                wcsstr(out, line)) continue;
             const size_t lineLength = wcslen(line);
             const bool separator = length && out[length - 1] != L'\n';
             if (lineLength + (separator ? 1 : 0) + 2 > capacity - length) continue;
