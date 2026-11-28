@@ -120,25 +120,63 @@ namespace {
         return true;
     }
 
+    bool Readable(const void* pointer, size_t bytes) {
+        if (!pointer || !bytes) return false;
+        const uintptr_t start = reinterpret_cast<uintptr_t>(pointer);
+        if (bytes > UINTPTR_MAX - start) return false;
+        MEMORY_BASIC_INFORMATION region = {};
+        if (!VirtualQuery(pointer, &region, sizeof(region)) || region.State != MEM_COMMIT ||
+            (region.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+            !(region.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+            return false;
+        const uintptr_t end = reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize;
+        return end >= start && bytes <= end - start;
+    }
+
+    bool IsBankedTomeTooltipItem(const ItemData* item, const ItemsTxt* base) {
+        auto global = *Var_D2COMMON_sgptDataTable();
+        if (!item || !base || item->dwQuality != 7 ||
+            !Readable(global, sizeof(sgptDataTable*)))
+            return false;
+        sgptDataTable* table = *global;
+        if (!Readable(table, sizeof(sgptDataTable)) ||
+            !table->pUniqueItemsTxt || !table->dwUniqItemsRecs ||
+            table->dwUniqItemsRecs > 32768 ||
+            item->dwFileIndex >= table->dwUniqItemsRecs ||
+            !Readable(table->pUniqueItemsTxt + item->dwFileIndex,
+                sizeof(UniqueItemsTxt))) return false;
+        const UniqueItemsTxt& unique = table->pUniqueItemsTxt[item->dwFileIndex];
+        return RoguelikeDepthMagic::TomeIdentity(
+            item->dwQuality, unique.szCode, unique.szName) &&
+            (RoguelikeDepthMagic::TomeIdentity(
+                item->dwQuality, base->szCode, unique.szName) ||
+             RoguelikeDepthMagic::PreviousTomeIdentity(
+                item->dwQuality, base->szCode, unique.szName));
+    }
     void __stdcall AppendDepthTooltip(UnitAny* item, wchar_t* out, unsigned capacity) {
         if (!item || item->dwType != UNIT_ITEM || !item->pItemData || !out ||
             !capacity || capacity > 4096) return;
         size_t length = wcsnlen_s(out, capacity);
         if (length == capacity) return;
-        unsigned charmMask = 0;
         UnitAny* player = D2CLIENT_GetPlayerUnit();
         const ItemData* data = item->pItemData;
-        if (player && player->dwType == UNIT_PLAYER && player->pInventory &&
+        const bool carried = player && player->dwType == UNIT_PLAYER &&
+            player->pInventory &&
             data->pOwnerInventory == player->pInventory &&
             item->dwMode == ITEM_MODE_INV_STASH_CUBE_STORE &&
             data->NodePage == NODEPAGE_STORAGE &&
-            data->ItemLocation == STORAGE_INVENTORY) {
-            const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
-            if (text && RoguelikeDepthMagic::CharmCode(text->szCode))
-                charmMask = RoguelikeDepthMagic::CharmMask(
-                    D2COMMON_GetUnitStat(item, RoguelikeDepthMagic::kCharmStatId, 0));
-        }
+            data->ItemLocation == STORAGE_INVENTORY;
+        const ItemsTxt* text = carried ? D2COMMON_GetItemText(item->dwTxtFileNo) : nullptr;
+        const bool charm = text && RoguelikeDepthMagic::CharmCode(text->szCode);
+        const bool bankedTome = charm && IsBankedTomeTooltipItem(data, text);
+        const unsigned legacyMask = charm && !bankedTome ?
+            RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
+                item, RoguelikeDepthMagic::kLegacyCharmStatId, 0)) : 0;
         for (const auto& effect : RoguelikeDepthMagic::kEffects) {
+            const unsigned charmMask = bankedTome ? RoguelikeDepthMagic::BankMask(
+                effect.charmStatId,
+                D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) : legacyMask;
             const wchar_t* line = effect.tooltip;
             if (!(RoguelikeDepthMagic::Matches(effect, item->pItemData->wPrefix,
                     item->pItemData->wSuffix) || (charmMask & effect.charmBit)) ||

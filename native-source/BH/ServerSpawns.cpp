@@ -279,7 +279,6 @@ WORD runDamageNativeLevel = 0;
 bool runDamageMissile = false;
 std::array<std::array<DWORD, 5>, 255> runShrineIds{};
 std::array<std::array<DWORD, 2>, 255> runClearRewardIds{};
-DWORD runStarterRewardId = 0;
 std::array<std::array<DWORD, 3>, 255> runChestIds{};
 std::array<std::array<std::array<DWORD, RoguelikeLoot::kMaximumChestRewardIds>, 3>, 255> runChestRewardIds{};
 std::array<std::array<BYTE, 3>, 255> runChestRewardCounts{};
@@ -2215,6 +2214,7 @@ UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags) {
     int area = -1;
     if (!RoguelikeMonsterDropContext(game, drop, area))
         return originalNaturalDrop(game, drop, flags);
+    if (area == 20 && runRootLevel == 20) return nullptr;
     const bool firstZone = area == runRootLevel;
     const bool monsterZone = zoneSlots[area].configured &&
         zoneSlots[area].kind == Pending::ZoneKind::Monster;
@@ -2268,6 +2268,128 @@ void ReportRunDropFailure(void* game, UnitAny* player, const json& failure) {
     const size_t length = strlen(text);
     memcpy(message + 3, text, length);
     originalChat(game, player, message, static_cast<int>(length + 4));
+}
+// Select the starter's named cm2 by compiled unique-row identity, never a
+// random unique-charm roll or a guessed table index.
+json DropTome(void* game, UnitAny* player, UnitAny* zombie,
+    int itemLevel, DWORD entropy) {
+    D2ItemDataTbl* bases = nullptr;
+    sgptDataTable* records = nullptr;
+    if (!RewardTables(bases, records) || !records->dwUniqItemsRecs ||
+        records->dwUniqItemsRecs > 32768 ||
+        !Readable(records->pUniqueItemsTxt,
+            size_t(records->dwUniqItemsRecs) * sizeof(UniqueItemsTxt)))
+        return Failure("Tome unique table unavailable");
+    int uniqueId = -1;
+    int baseId = -1;
+    for (unsigned i = 0; i < records->dwUniqItemsRecs; ++i) {
+        const UniqueItemsTxt& row = records->pUniqueItemsTxt[i];
+        if (!RoguelikeDepthMagic::TomeIdentity(7, row.szCode, row.szName))
+            continue;
+        if (uniqueId != -1 ||
+            !UniqueRewardRowEligible(row, itemLevel, MarketCharacterLevel(), 0, true))
+            return Failure("Tome unique row ambiguous or ineligible");
+        uniqueId = static_cast<int>(i);
+        baseId = MatchingRewardBase(bases, records, row.szCode,
+            itemLevel, MarketCharacterLevel(), RoguelikeLoot::BaseKind::Charm, 2);
+    }
+    if (uniqueId < 0 || baseId < 0)
+        return Failure("Tome unique row or large charm base unavailable");
+    Pending reward;
+    reward.id = "starter-tome";
+    reward.playerId = player->dwUnitId;
+    reward.level = itemLevel;
+    reward.quality = 7;
+    reward.seed = entropy ? entropy : 1;
+    reward.expectedEpoch = runEpoch;
+    reward.baseId = baseId;
+    reward.uniqueId = uniqueId;
+    reward.setId = -1;
+    const GroundItemResult generated = CreateGroundItem(
+        game, player, reward, zombie, false, 0, false);
+    if (generated.error) {
+        json failure = Failure(generated.error);
+        if (generated.item)
+            failure["cleanup_uncertain"] =
+                !RemoveRolledItem(game, player, generated.item);
+        return failure;
+    }
+    UnitAny* item = generated.item;
+    const ItemsTxt* text = Readable(item, sizeof(UnitAny)) ?
+        D2COMMON_GetItemText(item->dwTxtFileNo) : nullptr;
+    if (!Readable(item, sizeof(UnitAny)) ||
+        !Readable(item->pItemData, sizeof(ItemData)) ||
+        !Readable(text, sizeof(ItemsTxt)) ||
+        item->dwMode != ITEM_MODE_ON_GROUND ||
+        !RoguelikeDepthMagic::TomeIdentity(7, text->szCode, records->pUniqueItemsTxt[uniqueId].szName) ||
+        item->dwTxtFileNo != static_cast<DWORD>(baseId) ||
+        item->pItemData->dwItemLevel != static_cast<DWORD>(itemLevel) ||
+        item->pItemData->dwQuality != 7 ||
+        item->pItemData->dwFileIndex != static_cast<DWORD>(uniqueId) ||
+        D2COMMON_GetUnitStat(item, 324, 0) ||
+        D2COMMON_GetUnitStat(item, 90, 0)) {
+        json failure = Failure("Tome constructor changed base, identity, ground mode or marker state");
+        failure["cleanup_uncertain"] = !Readable(item, sizeof(UnitAny)) ||
+            !Readable(item->pItemData, sizeof(ItemData)) ||
+            !RemoveRolledItem(game, player, item);
+        return failure;
+    }
+    return {{"ok", true}, {"item_id", item->dwUnitId},
+        {"unique_id", uniqueId}};
+}
+json DropStarterMisc(void* game, UnitAny* player, UnitAny* zombie,
+    int itemLevel, DWORD entropy, const char* code) {
+    D2ItemDataTbl* bases = nullptr;
+    sgptDataTable* records = nullptr;
+    if (!RewardTables(bases, records))
+        return Failure("starter misc item tables unavailable");
+    DWORD itemCode = 0;
+    memcpy(&itemCode, code, sizeof(itemCode));
+    int baseId = -1;
+    const ItemsTxt* base = D2COMMON_GetItemTextFromItemCode(itemCode, &baseId);
+    const int miscOffset = bases->nWeaponsTxtRecordCount +
+        bases->nArmorTxtRecordCount;
+    if (!Readable(base, sizeof(ItemsTxt)) ||
+        baseId < miscOffset || baseId >= bases->nItemsTxtRecordCount ||
+        base != bases->pItemsTxt + baseId || base->dwcode != itemCode ||
+        (base->szCode[3] != ' ' && base->szCode[3] != '\0'))
+        return Failure("starter misc item base unavailable");
+    Pending reward;
+    reward.id = "starter-misc";
+    reward.playerId = player->dwUnitId;
+    reward.level = itemLevel;
+    reward.quality = 2;
+    reward.seed = entropy ? entropy : 1;
+    reward.expectedEpoch = runEpoch;
+    reward.baseId = baseId;
+    reward.uniqueId = reward.setId = -1;
+    const GroundItemResult generated = CreateGroundItem(
+        game, player, reward, zombie, false, 0, false);
+    if (generated.error) {
+        json failure = Failure(generated.error);
+        if (generated.item)
+            failure["cleanup_uncertain"] =
+                !RemoveRolledItem(game, player, generated.item);
+        return failure;
+    }
+    UnitAny* item = generated.item;
+    const ItemsTxt* created = Readable(item, sizeof(UnitAny)) ?
+        D2COMMON_GetItemText(item->dwTxtFileNo) : nullptr;
+    if (!Readable(item, sizeof(UnitAny)) ||
+        !Readable(item->pItemData, sizeof(ItemData)) ||
+        !Readable(created, sizeof(ItemsTxt)) ||
+        item->dwMode != ITEM_MODE_ON_GROUND ||
+        item->dwTxtFileNo != static_cast<DWORD>(baseId) ||
+        created->dwcode != itemCode ||
+        item->pItemData->dwQuality != 2 ||
+        item->pItemData->dwItemLevel != static_cast<DWORD>(itemLevel)) {
+        json failure = Failure("starter misc constructor changed base, quality, level or ground mode");
+        failure["cleanup_uncertain"] = !Readable(item, sizeof(UnitAny)) ||
+            !Readable(item->pItemData, sizeof(ItemData)) ||
+            !RemoveRolledItem(game, player, item);
+        return failure;
+    }
+    return {{"ok", true}, {"item_id", item->dwUnitId}};
 }
 json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
     int quality, bool starter, DWORD entropy, int sockets = 0,
@@ -3119,8 +3241,6 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
             {"encounter", source < 255 ? runEncounters[source] : 0},
             {"encounter_warning", source < 255 && runEncounters[source] == kEncounterDegraded ?
                 runEncounterWarning : std::string{}},
-            {"starter_magic_item_id", runStarterRewardId ?
-                json(runStarterRewardId) : json(nullptr)},
             {"clear_reward_item_ids", source < 255 ?
                 json(runClearRewardIds[source]) : json(nullptr)},
             {"reward_focus", source < 255 && zoneSlots[source].configured ?
@@ -3932,6 +4052,24 @@ void AppendZoneResistanceCleanupError(UnitAny* player, StatList* state,
     if (!ReleaseZoneResistanceState(player, state, module, cleanupError))
         error += "; resistance-state rollback failed: " + cleanupError;
 }
+bool IsBankedTomeItem(const ItemData* item, const ItemsTxt* base) {
+    if (!item || !base || item->dwQuality != 7) return false;
+    sgptDataTable* table = Tables();
+    if (!table || !table->pUniqueItemsTxt || !table->dwUniqItemsRecs ||
+        table->dwUniqItemsRecs > 32768 ||
+        item->dwFileIndex >= table->dwUniqItemsRecs ||
+        !Readable(table->pUniqueItemsTxt + item->dwFileIndex,
+            sizeof(UniqueItemsTxt))) return false;
+    const UniqueItemsTxt& unique = table->pUniqueItemsTxt[item->dwFileIndex];
+    // Existing cm1 copies retain their stored base but use the same unique
+    // index, whose compiled row is now cm2; their two stat banks still apply.
+    return RoguelikeDepthMagic::TomeIdentity(
+        item->dwQuality, unique.szCode, unique.szName) &&
+        (RoguelikeDepthMagic::TomeIdentity(
+            item->dwQuality, base->szCode, unique.szName) ||
+         RoguelikeDepthMagic::PreviousTomeIdentity(
+            item->dwQuality, base->szCode, unique.szName));
+}
 // Affix identities persist even when their TXT rows emit no native stat.
 // Only player-owned storage-page charms contribute carried depth modifiers.
 bool OwnedDepthCoefficients(UnitAny* player, DepthValues& coefficients,
@@ -3979,10 +4117,17 @@ bool OwnedDepthCoefficients(UnitAny* player, DepthValues& coefficients,
                 text->binvheight > 8 - item->pItemPath->dwPosY ||
                 !D2COMMON_10244_CheckRequirements(item, player, FALSE, nullptr, nullptr, nullptr))
                 continue;
-            const unsigned mask = RoguelikeDepthMagic::CharmMask(
-                D2COMMON_GetUnitStat(item, RoguelikeDepthMagic::kCharmStatId, 0));
-            for (size_t i = 0; i < RoguelikeDepthMagic::kEffects.size(); ++i)
-                coefficients[i] += (mask & RoguelikeDepthMagic::kEffects[i].charmBit) != 0;
+            const bool bankedTome = IsBankedTomeItem(data, text);
+            const unsigned legacyMask = bankedTome ? 0 :
+                RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
+                    item, RoguelikeDepthMagic::kLegacyCharmStatId, 0));
+            for (size_t i = 0; i < RoguelikeDepthMagic::kEffects.size(); ++i) {
+                const auto& effect = RoguelikeDepthMagic::kEffects[i];
+                const unsigned mask = bankedTome ? RoguelikeDepthMagic::BankMask(
+                    effect.charmStatId,
+                    D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) : legacyMask;
+                coefficients[i] += (mask & effect.charmBit) != 0;
+            }
         }
     }
     if (visited != inventory->dwItemCount) {
@@ -7134,7 +7279,6 @@ json ArmRun(void* game, UnitAny* player, const Pending& request) {
     runDamageNativeLevel = 0;
     runShrineIds.fill({});
     runClearRewardIds.fill({});
-    runStarterRewardId = 0;
     naturalEquipmentCalls = naturalEquipmentForced = naturalEquipmentRejected = 0;
     naturalEquipmentQuality = naturalEquipmentBase = 0;
     observedAkaraPerms = observedAkaraPotions = 0;
@@ -9721,6 +9865,34 @@ void OnNaturalKill(void* game, UnitAny* defender) {
         TryCompleteClear(game, level);
         return;
     }
+    if (level == 20 && runRootLevel == 20) {
+        sgptDataTable* table = Tables();
+        if (!table || !table->pLevelsTxt || table->dwLevelsRecs <= 20 ||
+            defender->dwTxtFileNo != table->pLevelsTxt[20].wMon[0]) {
+            runError = "starter zombie identity changed at death";
+            return;
+        }
+        const DWORD seed = defender->dwUnitId ^ GetTickCount();
+        const json tome = DropTome(game, runPlayer, defender, itemLevel, seed);
+        if (!tome.value("ok", false)) {
+            ReportRunDropFailure(game, runPlayer, tome);
+            runError = runDropError;
+            return;
+        }
+        constexpr const char* starterCodes[] = {
+            "box ", "rid ", "mp1 ", "mp1 ", "mp1 ", "mp1 "
+        };
+        for (unsigned i = 0; i < sizeof(starterCodes) / sizeof(starterCodes[0]); ++i) {
+            const json reward = DropStarterMisc(game, runPlayer, defender,
+                itemLevel, seed ^ (0x9e3779b9u * (i + 1)), starterCodes[i]);
+            if (reward.value("ok", false)) continue;
+            ReportRunDropFailure(game, runPlayer, reward);
+            runError = runDropError;
+            return;
+        }
+        TryCompleteClear(game, level);
+        return;
+    }
     if (BossZone(zoneSlots[level].kind) && !runBossUnit[level]) {
         runError = "boss zone primary identity is unavailable";
         return;
@@ -9804,20 +9976,6 @@ void TryCompleteClear(void* game, int level) {
         (degraded && clear == ServerMonsters::RoomClearState::LivingHostiles),
         std::memory_order_release);
     if (clear != ServerMonsters::RoomClearState::Clear) return;
-    if (level == 20 && !runStarterRewardId) {
-        const DWORD seed = GetTickCount() ^ runPlayer->dwUnitId;
-        std::minstd_rand random(seed ? seed : 1);
-        const json reward = DropRunReward(game, runPlayer, 1,
-            MarketCharacterLevel(), 4, true, seed, 0, nullptr,
-            RoguelikeLoot::BaseKind::Equipment, 0, false, 0, nullptr, 0,
-            false, false, &random);
-        if (reward.contains("item_id"))
-            runStarterRewardId = reward["item_id"].get<DWORD>();
-        else if (!reward.value("omitted", false)) {
-            ReportRunDropFailure(game, runPlayer, reward);
-            if (!runError.empty()) return;
-        }
-    }
     if (level != 20 && !AwardFocusedClearLoot(game, runPlayer, level)) return;
     runCleared[level] = true;
     runBossKillWitness.store(false, std::memory_order_release);
@@ -9888,9 +10046,17 @@ bool HasCarriedDepthEffect(Inventory* inventory) {
         const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
         if (!Readable(text, sizeof(ItemsTxt)) ||
             !RoguelikeDepthMagic::CharmCode(text->szCode)) continue;
-        if (RoguelikeDepthMagic::CharmMask(
-                D2COMMON_GetUnitStat(item, RoguelikeDepthMagic::kCharmStatId, 0)))
+        const bool bankedTome = IsBankedTomeItem(data, text);
+        if (bankedTome) {
+            for (const auto& effect : RoguelikeDepthMagic::kEffects)
+                if (RoguelikeDepthMagic::BankMask(effect.charmStatId,
+                        D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) &
+                    effect.charmBit) return true;
+        } else if (RoguelikeDepthMagic::LegacyCharmMask(
+                D2COMMON_GetUnitStat(item,
+                    RoguelikeDepthMagic::kLegacyCharmStatId, 0))) {
             return true;
+        }
     }
     return false;
 }
@@ -10090,7 +10256,6 @@ void RestoreRoguelikeZones(bool saveSnapshot) {
     runBossUnit.fill(0);
     runShrineIds.fill({});
     runClearRewardIds.fill({});
-    runStarterRewardId = 0;
     naturalEquipmentCalls = naturalEquipmentForced = naturalEquipmentRejected = 0;
     naturalEquipmentQuality = naturalEquipmentBase = 0;
     observedAkaraPerms = observedAkaraPotions = 0;
@@ -10391,6 +10556,10 @@ bool StarterKitReady(UnitAny* player, std::string& error) {
             error = "starter kit item invalid";
             return false;
         }
+        if ((code & 0x00ffffffu) == 0x00646972u) {
+            error = "Horadric Almanac cannot be a starter kit item";
+            return false;
+        }
         count += quantity;
     }
     if (!count || count > 64) { error = "starter kit count invalid"; return false; }
@@ -10426,6 +10595,24 @@ bool CreateDeathStarterKit(const DeathBindings& bound, void* game,
         }
         if (matches < kit[index * 8 + 5]) {
             error = "native starter kit incomplete; never retry builder";
+            return false;
+        }
+    }
+    for (UnitAny* item = D2COMMON_GetItemFromInventory(player->pInventory);
+         item; item = D2COMMON_GetNextItemFromInventory(item)) {
+        if (!Readable(item, sizeof(UnitAny)) || item->dwType != UNIT_ITEM ||
+            !Readable(item->pItemData, sizeof(ItemData))) {
+            error = "starter inventory invalid after native builder";
+            return false;
+        }
+        const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
+        if (!Readable(text, sizeof(ItemsTxt))) {
+            error = "starter item base unavailable after native builder";
+            return false;
+        }
+        if ((text->dwcode & 0x00ffffffu) == 0x00646972u &&
+            item->pItemData->ItemLocation != STORAGE_STASH) {
+            error = "native starter builder granted a Horadric Almanac";
             return false;
         }
     }

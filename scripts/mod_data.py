@@ -572,27 +572,36 @@ def _recipe_spec(recipe):
         raise ValueError("Recipe description must be 2–64 ASCII letters, digits, spaces, underscores, or hyphens")
     _cell(description)
     if not isinstance(inputs, list) or not 1 <= len(inputs) <= 7:
-        raise ValueError("Recipe requires 1–7 exact-code inputs")
+        raise ValueError("Recipe requires 1–7 inputs")
     normalized, codes = [], set()
     for item in inputs:
-        if not isinstance(item, dict) or set(item) != {"code", "quantity"}:
-            raise ValueError("Recipe inputs require only code and quantity")
-        code, quantity = item["code"], item["quantity"]
-        if not isinstance(code, str) or not _ITEM_CODE.fullmatch(code):
-            raise ValueError("Recipe item code must be a lowercase 3–4 character base code")
+        if not isinstance(item, dict) or set(item) not in (
+                {"code", "quantity"}, {"unique", "quantity"}):
+            raise ValueError("Recipe inputs require a base code or exact unique key and quantity")
+        quantity = item["quantity"]
         if type(quantity) is not int or not 1 <= quantity <= 255:
             raise ValueError("Recipe input quantity must be an integer from 1 to 255")
-        if code in codes:
-            raise ValueError("Recipe input codes must be unique; use quantity for repeats")
-        codes.add(code)
-        normalized.append({"code": code, "quantity": quantity})
+        code = item.get("code")
+        unique = item.get("unique")
+        if code is not None and (not isinstance(code, str) or not _ITEM_CODE.fullmatch(code)):
+            raise ValueError("Recipe item code must be a lowercase 3–4 character base code")
+        if unique is not None and (not isinstance(unique, str) or
+                                   not re.fullmatch(r"d2lab_unique_[1-9][0-9]*_name", unique)):
+            raise ValueError("Recipe unique key must reference an authored unique item")
+        identity = code if code is not None else unique
+        if identity in codes:
+            raise ValueError("Recipe input identities must be distinct")
+        codes.add(identity)
+        normalized.append(dict(item))
     if "condition" not in recipe:
-        if not isinstance(output, str) or not _ITEM_CODE.fullmatch(output):
-            raise ValueError("Recipe output must be a lowercase 3–4 character base code")
+        if (any("unique" in item for item in normalized) or
+                not isinstance(output, str) or not _ITEM_CODE.fullmatch(output)):
+            raise ValueError("Unconditional recipe requires only base-code inputs and output")
         return {"description": description, "inputs": sorted(normalized, key=lambda item: item["code"]),
                 "output": output}
     condition, prop = recipe["condition"], recipe["property"]
     if (output != "useitem" or len(normalized) != 2 or
+            ("unique" in normalized[1]) or
             any(item["quantity"] != 1 for item in normalized) or
             not isinstance(condition, dict) or set(condition) != {"stat", "value"} or
             type(condition["stat"]) is not int or not 0 <= condition["stat"] <= 65535 or
@@ -608,7 +617,8 @@ def _recipe_spec(recipe):
 
 
 def _recipe_identity(recipe):
-    return tuple(sorted((item["code"], item["quantity"]) for item in recipe["inputs"]))
+    return tuple(sorted((item.get("code", item.get("unique")), item["quantity"])
+                        for item in recipe["inputs"]))
 
 
 def _recipe_overlaps(signature, condition, signatures):
@@ -619,12 +629,14 @@ def _recipe_overlaps(signature, condition, signatures):
 
 
 def _unique_item_spec(item):
-    required = {"name", "base_code", "level", "required_level", "stat", "value"}
-    if not isinstance(item, dict) or set(item) != required:
-        raise ValueError("Unique item requires name, base_code, level, required_level, stat, and value")
+    required = {"name", "base_code", "level", "required_level"}
+    with_art = required | {"inventory_code"}
+    with_stat = required | {"stat", "value"}
+    if not isinstance(item, dict) or set(item) not in (
+            required, with_art, with_stat, with_art | {"stat", "value"}):
+        raise ValueError("Unique item requires name, base_code, level, required_level, optional inventory_code, and optional stat and value")
     name, code = item["name"], item["base_code"]
-    level, required_level, stat, value = (
-        item["level"], item["required_level"], item["stat"], item["value"])
+    level, required_level = item["level"], item["required_level"]
     if not isinstance(name, str):
         raise ValueError("Unique item name must be text")
     name = _localized_text(name, "Unique item name", 64)
@@ -634,12 +646,21 @@ def _unique_item_spec(item):
         raise ValueError("Unique item level must be an integer from 1 to 99")
     if type(required_level) is not int or not 0 <= required_level <= level:
         raise ValueError("Unique item required_level must be an integer from 0 through level")
+    normalized = {"name": name, "base_code": code, "level": level,
+                  "required_level": required_level}
+    if "inventory_code" in item:
+        inventory_code = item["inventory_code"]
+        if not isinstance(inventory_code, str) or not _ITEM_CODE.fullmatch(inventory_code):
+            raise ValueError("Unique item inventory_code must be an existing base item code")
+        normalized["inventory_code"] = inventory_code
+    if "stat" not in item:
+        return normalized
+    stat, value = item["stat"], item["value"]
     if not isinstance(stat, str) or stat not in _UNIQUE_STATS:
         raise ValueError("Unique item stat must be one of str, dex, vit, or enr")
     if type(value) is not int or not 1 <= value <= 100:
         raise ValueError("Unique item stat value must be an integer from 1 to 100")
-    return {"name": name, "base_code": code, "level": level,
-            "required_level": required_level, "stat": stat, "value": value}
+    return {**normalized, "stat": stat, "value": value}
 
 def _monster_spec(monster):
     if not isinstance(monster, dict) or set(monster) not in ({"name", "token"},
@@ -1083,9 +1104,18 @@ class Store:
             raise ValueError("Invalid or duplicate authored recipe")
         codes = self._base_item_rows(tables)
         for recipe in recipes:
-            if (any(item["code"] not in codes for item in recipe["inputs"]) or
+            if (any(item["code"] not in codes for item in recipe["inputs"]
+                    if "code" in item) or
                     recipe["output"] != "useitem" and recipe["output"] not in codes):
                 raise ValueError("Recipe references an unknown base item code")
+        if any("unique" in item for recipe in recipes for item in recipe["inputs"]):
+            if _UNIQUE_ITEMS not in tables:
+                raise ValueError("Exact unique recipe requires authenticated uniqueitems.txt")
+            _, unique_rows = _tabular_rows(tables[_UNIQUE_ITEMS], "uniqueitems.txt", ("index",))
+            unique_keys = {row["index"] for row in unique_rows}
+            if any(item["unique"] not in unique_keys for recipe in recipes
+                   for item in recipe["inputs"] if "unique" in item):
+                raise ValueError("Recipe references a missing authored unique item")
         if any("condition" in recipe for recipe in recipes):
             if _PROPERTIES not in tables:
                 raise ValueError("Conditional cube recipe requires authenticated properties.txt")
@@ -1131,7 +1161,9 @@ class Store:
                     value = cells[indexes[f"input {index}"]].decode("cp1252")
                     if value.startswith('"') and value.endswith('"'):
                         value = value[1:-1]
-                    match = re.fullmatch(r"([a-z0-9]{3,4})(?:,qty=([1-9][0-9]{0,2}))?", value)
+                    match = re.fullmatch(
+                        r"([A-Za-z0-9_]{3,32})(?:,qty=([1-9][0-9]{0,2}))?",
+                        value)
                     if not match:
                         raise ValueError
                     items.append((match.group(1), int(match.group(2) or "1")))
@@ -1165,8 +1197,9 @@ class Store:
             row[indexes["output"]] = _cell(recipe["output"])
             row[indexes["*eol"]] = b"0"
             for index, item in enumerate(recipe["inputs"], 1):
+                token = item.get("code", item.get("unique"))
                 row[indexes[f"input {index}"]] = _cell(
-                    f'"{item["code"]},qty={item["quantity"]}"')
+                    f'"{token},qty={item["quantity"]}"')
             if condition:
                 prop = recipe["property"]
                 for column, value in (("op", 18), ("param", condition["stat"]),
@@ -1239,18 +1272,28 @@ class Store:
                 raise ValueError("Unique item base has missing or ambiguous required columns")
             if base.get("spawnable") != "1" or not base.get("name"):
                 raise ValueError("Unique item requires an existing spawnable base code")
-            invfile = base.get("uniqueinvfile") or base.get("invfile")
+            icon = bases.get(item.get("inventory_code", item["base_code"]))
+            if not icon:
+                raise ValueError("Unique item requires an existing inventory graphic source")
+            icon_row, icon_header = icon
+            if icon_header.count("invfile") != 1:
+                raise ValueError("Unique item graphic source has ambiguous inventory file")
+            invfile = (icon_row["invfile"] if "inventory_code" in item
+                       else base.get("uniqueinvfile") or base.get("invfile"))
             if not invfile:
                 raise ValueError("Unique item base has no usable inventory graphic")
-            self._validate_unique_stat(tables, item)
+            if "stat" in item:
+                self._validate_unique_stat(tables, item)
             row = [b""] * len(header)
             values = {
                 "index": index, "version": "0", "enabled": "1", "rarity": "1",
                 "lvl": str(item["level"]), "lvl req": str(item["required_level"]),
                 "code": item["base_code"], "*type": base["name"], "cost mult": "5",
-                "cost add": "5000", "invfile": invfile, "prop1": item["stat"],
-                "min1": str(item["value"]), "max1": str(item["value"]), "*eol": "0",
+                "cost add": "5000", "invfile": invfile, "*eol": "0",
             }
+            if "stat" in item:
+                values.update({"prop1": item["stat"], "min1": str(item["value"]),
+                               "max1": str(item["value"])})
             for column, value in values.items():
                 row[indexes[column]] = _cell(value)
             additions.append(b"\t".join(row))
@@ -1887,12 +1930,6 @@ class Store:
 
     def _render_authored_tables(self, result, baseline, recipes, unique_items, skills,
                                 monsters, legacy):
-        if recipes:
-            if _CUBE not in result:
-                raise ValueError("Authenticated cubemain.txt is unavailable")
-            result[_CUBE] = self._render_recipes(result[_CUBE], recipes, result)
-        elif not isinstance(recipes, (list, type(None))):
-            raise ValueError("Invalid recipe list")
         if unique_items:
             if _UNIQUE_ITEMS not in result:
                 raise ValueError("Authenticated uniqueitems.txt is unavailable")
@@ -1900,6 +1937,12 @@ class Store:
                 result[_UNIQUE_ITEMS], unique_items, result, legacy=legacy)
         elif not isinstance(unique_items, (list, type(None))):
             raise ValueError("Invalid unique item list")
+        if recipes:
+            if _CUBE not in result:
+                raise ValueError("Authenticated cubemain.txt is unavailable")
+            result[_CUBE] = self._render_recipes(result[_CUBE], recipes, result)
+        elif not isinstance(recipes, (list, type(None))):
+            raise ValueError("Invalid recipe list")
         self._render_skill_and_monster_tables(result, skills, monsters, legacy)
 
     def _render(self, baseline, changes, recipes=None, unique_items=None, skills=None,
@@ -2305,7 +2348,7 @@ class Store:
 
     @_locked
     def add_cube_recipe(self, name, recipe: dict, expected_revision: str, *, dry_run=False) -> dict:
-        """Append one exact-code cube recipe through a typed, revisioned operation."""
+        """Append a typed, revisioned base-code or exact-unique cube recipe."""
         baseline = self._manifest()
         state = self._workspace(name, baseline)
         if state["workspace_revision"] != expected_revision:
@@ -2336,8 +2379,36 @@ class Store:
         return self.inspect(name=name)
 
     @_locked
+    def replace_cube_recipes(self, name, expected_recipes: list[dict],
+                             recipes: list[dict], expected_revision: str) -> dict:
+        """CAS-replace a known authored recipe set; published revisions stay immutable."""
+        baseline = self._manifest()
+        state = self._workspace(name, baseline)
+        if (state["workspace_revision"] != expected_revision or
+                state.get("recipes", []) != expected_recipes):
+            raise ValueError("Recipe workspace changed")
+        if (not isinstance(recipes, list) or len(recipes) > 64 or
+                [_recipe_spec(recipe) for recipe in recipes] != recipes):
+            raise ValueError("Invalid replacement recipe set")
+        self._render(
+            baseline, state["changes"], recipes, state.get("unique_items", []),
+            state.get("skills", []), state.get("monsters", []),
+            legacy=self._legacy_rendering(state),
+            visual_assets=state.get("visual_assets", []),
+            row_templates=state.get("row_templates", []))
+        state = {**state, "recipes": recipes,
+                 "workspace_revision": self._workspace_id(
+                     baseline, state["changes"], recipes, state.get("unique_items", []),
+                     state.get("skills", []), state.get("monsters", []),
+                     visual_assets=state.get("visual_assets", []),
+                     row_templates=state.get("row_templates", []),
+                     legacy=state["legacy"])}
+        _atomic_json(self.root / "workspaces" / name / "state.json", state)
+        return self.inspect(name=name)
+
+    @_locked
     def add_unique_item(self, name, unique_item: dict, expected_revision: str, *, dry_run=False) -> dict:
-        """Append one typed, direct-stat unique item using an existing base item."""
+        """Append one typed unique item using an existing base item."""
         baseline = self._manifest()
         state = self._workspace(name, baseline)
         if state["workspace_revision"] != expected_revision:
@@ -2365,6 +2436,34 @@ class Store:
                     "unique_item_count": len(updated), "skill_count": len(skills),
                     "monster_count": len(monsters),
                     "table_count": len(baseline["files"])}
+        _atomic_json(self.root / "workspaces" / name / "state.json", state)
+        return self.inspect(name=name)
+
+    @_locked
+    def replace_unique_items(self, name, expected_items: list[dict],
+                             items: list[dict], expected_revision: str) -> dict:
+        """CAS-replace authored unique rows without changing their stable keys."""
+        baseline = self._manifest()
+        state = self._workspace(name, baseline)
+        if (state["workspace_revision"] != expected_revision or
+                state.get("unique_items", []) != expected_items):
+            raise ValueError("Unique item workspace changed")
+        if (not isinstance(items, list) or len(items) != len(expected_items) or
+                [_unique_item_spec(item) for item in items] != items):
+            raise ValueError("Invalid replacement unique item set")
+        recipes = state.get("recipes", [])
+        skills, monsters = state.get("skills", []), state.get("monsters", [])
+        self._render(
+            baseline, state["changes"], recipes, items, skills, monsters,
+            legacy=self._legacy_rendering(state),
+            visual_assets=state.get("visual_assets", []),
+            row_templates=state.get("row_templates", []))
+        state = {**state, "unique_items": items,
+                 "workspace_revision": self._workspace_id(
+                     baseline, state["changes"], recipes, items, skills, monsters,
+                     visual_assets=state.get("visual_assets", []),
+                     row_templates=state.get("row_templates", []),
+                     legacy=state["legacy"])}
         _atomic_json(self.root / "workspaces" / name / "state.json", state)
         return self.inspect(name=name)
 
