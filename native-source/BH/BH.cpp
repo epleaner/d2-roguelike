@@ -170,11 +170,12 @@ namespace {
         unsigned depth = 0;
         bool depthLoaded = false;
         for (const auto& effect : RoguelikeDepthMagic::kEffects) {
-            const unsigned charmMask = bankedTome ? RoguelikeDepthMagic::BankMask(
-                effect.charmStatId,
-                D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) : legacyMask;
-            if (!(RoguelikeDepthMagic::Matches(effect, data->wPrefix,
-                    data->wSuffix) || (charmMask & effect.charmBit))) continue;
+            const unsigned charmMask = !effect.tomeIntrinsic && bankedTome ?
+                RoguelikeDepthMagic::BankMask(effect.charmStatId,
+                    D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) : legacyMask;
+            if (!(effect.tomeIntrinsic ? bankedTome :
+                RoguelikeDepthMagic::Matches(effect, data->wPrefix, data->wSuffix) ||
+                (charmMask & effect.charmBit))) continue;
             if (!depthLoaded) {
                 depth = ServerSpawns::TooltipRunDepth();
                 depthLoaded = true;

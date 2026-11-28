@@ -4050,6 +4050,25 @@ bool IsBankedTomeItem(const ItemData* item, const ItemsTxt* base) {
     return item && base &&
         RoguelikeDepthMagic::TomeIdentity(item->dwQuality, base->szCode);
 }
+// Both the server accumulator and client pulse recognize the same carried grid.
+bool ValidCarriedDepthCharm(UnitAny* item, Inventory* inventory,
+    UnitAny* player, const ItemsTxt*& text) {
+    if (item->dwMode != ITEM_MODE_INV_STASH_CUBE_STORE ||
+        item->pItemData->NodePage != NODEPAGE_STORAGE ||
+        item->pItemData->ItemLocation != STORAGE_INVENTORY) return false;
+    text = D2COMMON_GetItemText(item->dwTxtFileNo);
+    if (!Readable(text, sizeof(ItemsTxt)) ||
+        !RoguelikeDepthMagic::CharmCode(text->szCode) ||
+        !Readable(item->pItemPath, sizeof(ItemPath)) ||
+        !text->binvwidth || !text->binvheight ||
+        item->pItemPath->dwPosX >= 10 ||
+        text->binvwidth > 10 - item->pItemPath->dwPosX ||
+        item->pItemPath->dwPosY < 4 || item->pItemPath->dwPosY >= 8 ||
+        text->binvheight > 8 - item->pItemPath->dwPosY ||
+        !D2COMMON_10244_CheckRequirements(item, player, FALSE, nullptr, nullptr, nullptr))
+        return false;
+    return item->pItemData->pOwnerInventory == inventory;
+}
 // Affix identities persist even when their TXT rows emit no native stat.
 // Only player-owned storage-page charms contribute carried depth modifiers.
 bool OwnedDepthCoefficients(UnitAny* player, DepthValues& coefficients,
@@ -4085,18 +4104,9 @@ bool OwnedDepthCoefficients(UnitAny* player, DepthValues& coefficients,
                 }
                 coefficients[i] += matches[i];
             }
-        } else if (item->dwMode == ITEM_MODE_INV_STASH_CUBE_STORE &&
-            data->NodePage == NODEPAGE_STORAGE &&
-            data->ItemLocation == STORAGE_INVENTORY) {
-            const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
-            if (!Readable(text, sizeof(ItemsTxt)) ||
-                !RoguelikeDepthMagic::CharmCode(text->szCode) ||
-                !Readable(item->pItemPath, sizeof(ItemPath)) ||
-                !text->binvheight || item->pItemPath->dwPosY < 4 ||
-                item->pItemPath->dwPosY >= 8 ||
-                text->binvheight > 8 - item->pItemPath->dwPosY ||
-                !D2COMMON_10244_CheckRequirements(item, player, FALSE, nullptr, nullptr, nullptr))
-                continue;
+        } else {
+            const ItemsTxt* text = nullptr;
+            if (!ValidCarriedDepthCharm(item, inventory, player, text)) continue;
             const bool bankedTome = IsBankedTomeItem(data, text);
             const unsigned legacyMask =
                 RoguelikeDepthMagic::LegacyCharmCode(text->szCode) ?
@@ -4104,6 +4114,10 @@ bool OwnedDepthCoefficients(UnitAny* player, DepthValues& coefficients,
                     item, RoguelikeDepthMagic::kLegacyCharmStatId, 0)) : 0;
             for (size_t i = 0; i < RoguelikeDepthMagic::kEffects.size(); ++i) {
                 const auto& effect = RoguelikeDepthMagic::kEffects[i];
+                if (effect.tomeIntrinsic) {
+                    coefficients[i] += bankedTome;
+                    continue;
+                }
                 const unsigned mask = bankedTome ? RoguelikeDepthMagic::BankMask(
                     effect.charmStatId,
                     D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) : legacyMask;
@@ -4119,22 +4133,31 @@ bool OwnedDepthCoefficients(UnitAny* player, DepthValues& coefficients,
 }
 bool SetDepthDeltas(StatList* state, const DepthValues& previous,
     const DepthValues& target, std::string& error) {
-    DepthValues original{};
-    for (size_t i = 0; i < original.size(); ++i)
-        original[i] = D2COMMON_GetStatValueFromStatList(
-            state, RoguelikeDepthMagic::kEffects[i].statId, 0);
+    struct Change { unsigned stat; int original; int next; };
+    std::array<Change, RoguelikeDepthMagic::kEffects.size() * 4> changes;
+    size_t count = 0;
     for (size_t i = 0; i < target.size(); ++i) {
         if (previous[i] == target[i]) continue;
-        const int next = original[i] - previous[i] + target[i];
-        const unsigned stat = RoguelikeDepthMagic::kEffects[i].statId;
-        if (D2COMMON_SetPropertyStat(state, stat, next, 0) &&
-            D2COMMON_GetStatValueFromStatList(state, stat, 0) == next) continue;
+        const auto& effect = RoguelikeDepthMagic::kEffects[i];
+        const std::array<unsigned, 4> stats = {
+            effect.statId, effect.extraStats[0], effect.extraStats[1], effect.extraStats[2]};
+        for (size_t index = 0; index < stats.size(); ++index) {
+            const unsigned stat = stats[index];
+            if (index && !stat) continue;
+            const int original = D2COMMON_GetStatValueFromStatList(state, stat, 0);
+            changes[count++] = {stat, original, original - previous[i] + target[i]};
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const auto& change = changes[i];
+        if (D2COMMON_SetPropertyStat(state, change.stat, change.next, 0) &&
+            D2COMMON_GetStatValueFromStatList(state, change.stat, 0) == change.next)
+            continue;
         bool restored = true;
         for (size_t j = 0; j <= i; ++j) {
-            if (previous[j] == target[j]) continue;
-            const unsigned rollbackStat = RoguelikeDepthMagic::kEffects[j].statId;
-            if (!D2COMMON_SetPropertyStat(state, rollbackStat, original[j], 0) ||
-                D2COMMON_GetStatValueFromStatList(state, rollbackStat, 0) != original[j])
+            const auto& rollback = changes[j];
+            if (!D2COMMON_SetPropertyStat(state, rollback.stat, rollback.original, 0) ||
+                D2COMMON_GetStatValueFromStatList(state, rollback.stat, 0) != rollback.original)
                 restored = false;
         }
         error = restored ? "depth modifier stat update failed" :
@@ -10045,19 +10068,18 @@ bool HasCarriedDepthEffect(Inventory* inventory) {
         if (!Readable(item, sizeof(UnitAny)) || item->dwType != UNIT_ITEM ||
             !Readable(item->pItemData, sizeof(ItemData)) ||
             item->pItemData->pOwnerInventory != inventory) break;
+        const ItemsTxt* text = nullptr;
+        if (!ValidCarriedDepthCharm(item, inventory, inventory->pOwner, text))
+            continue;
         const ItemData* data = item->pItemData;
-        if (item->dwMode != ITEM_MODE_INV_STASH_CUBE_STORE ||
-            data->NodePage != NODEPAGE_STORAGE ||
-            data->ItemLocation != STORAGE_INVENTORY) continue;
-        const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
-        if (!Readable(text, sizeof(ItemsTxt)) ||
-            !RoguelikeDepthMagic::CharmCode(text->szCode)) continue;
         const bool bankedTome = IsBankedTomeItem(data, text);
         if (bankedTome) {
-            for (const auto& effect : RoguelikeDepthMagic::kEffects)
+            for (const auto& effect : RoguelikeDepthMagic::kEffects) {
+                if (effect.tomeIntrinsic) return true;
                 if (RoguelikeDepthMagic::BankMask(effect.charmStatId,
                         D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) &
                     effect.charmBit) return true;
+            }
         } else if (RoguelikeDepthMagic::LegacyCharmCode(text->szCode) &&
             RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
                 item, RoguelikeDepthMagic::kLegacyCharmStatId, 0))) {
