@@ -2269,42 +2269,35 @@ void ReportRunDropFailure(void* game, UnitAny* player, const json& failure) {
     memcpy(message + 3, text, length);
     originalChat(game, player, message, static_cast<int>(length + 4));
 }
-// Select the starter's named cm2 by compiled unique-row identity, never a
-// random unique-charm roll or a guessed table index.
+// Locate the dedicated normal-quality charm base without touching unique rows.
 json DropTome(void* game, UnitAny* player, UnitAny* zombie,
     int itemLevel, DWORD entropy) {
     D2ItemDataTbl* bases = nullptr;
     sgptDataTable* records = nullptr;
-    if (!RewardTables(bases, records) || !records->dwUniqItemsRecs ||
-        records->dwUniqItemsRecs > 32768 ||
-        !Readable(records->pUniqueItemsTxt,
-            size_t(records->dwUniqItemsRecs) * sizeof(UniqueItemsTxt)))
-        return Failure("Tome unique table unavailable");
-    int uniqueId = -1;
+    if (!RewardTables(bases, records))
+        return Failure("Tome item tables unavailable");
+    DWORD itemCode = 0;
+    memcpy(&itemCode, "rmt ", sizeof(itemCode));
     int baseId = -1;
-    for (unsigned i = 0; i < records->dwUniqItemsRecs; ++i) {
-        const UniqueItemsTxt& row = records->pUniqueItemsTxt[i];
-        if (!RoguelikeDepthMagic::TomeIdentity(7, row.szCode, row.szName))
-            continue;
-        if (uniqueId != -1 ||
-            !UniqueRewardRowEligible(row, itemLevel, MarketCharacterLevel(), 0, true))
-            return Failure("Tome unique row ambiguous or ineligible");
-        uniqueId = static_cast<int>(i);
-        baseId = MatchingRewardBase(bases, records, row.szCode,
-            itemLevel, MarketCharacterLevel(), RoguelikeLoot::BaseKind::Charm, 2);
-    }
-    if (uniqueId < 0 || baseId < 0)
-        return Failure("Tome unique row or large charm base unavailable");
+    const ItemsTxt* base = D2COMMON_GetItemTextFromItemCode(itemCode, &baseId);
+    const int miscOffset = bases->nWeaponsTxtRecordCount +
+        bases->nArmorTxtRecordCount;
+    if (!Readable(base, sizeof(ItemsTxt)) ||
+        baseId < miscOffset || baseId >= bases->nItemsTxtRecordCount ||
+        base != bases->pItemsTxt + baseId || base->dwcode != itemCode ||
+        !RoguelikeDepthMagic::TomeIdentity(2, base->szCode) ||
+        base->binvwidth != 1 || base->binvheight != 2 ||
+        !RewardQualityAllowed(bases, records, baseId, 2))
+        return Failure("Tome normal charm base unavailable");
     Pending reward;
     reward.id = "starter-tome";
     reward.playerId = player->dwUnitId;
     reward.level = itemLevel;
-    reward.quality = 7;
+    reward.quality = 2;
     reward.seed = entropy ? entropy : 1;
     reward.expectedEpoch = runEpoch;
     reward.baseId = baseId;
-    reward.uniqueId = uniqueId;
-    reward.setId = -1;
+    reward.uniqueId = reward.setId = -1;
     const GroundItemResult generated = CreateGroundItem(
         game, player, reward, zombie, false, 0, false);
     if (generated.error) {
@@ -2321,21 +2314,19 @@ json DropTome(void* game, UnitAny* player, UnitAny* zombie,
         !Readable(item->pItemData, sizeof(ItemData)) ||
         !Readable(text, sizeof(ItemsTxt)) ||
         item->dwMode != ITEM_MODE_ON_GROUND ||
-        !RoguelikeDepthMagic::TomeIdentity(7, text->szCode, records->pUniqueItemsTxt[uniqueId].szName) ||
+        !RoguelikeDepthMagic::TomeIdentity(
+            item->pItemData->dwQuality, text->szCode) ||
         item->dwTxtFileNo != static_cast<DWORD>(baseId) ||
         item->pItemData->dwItemLevel != static_cast<DWORD>(itemLevel) ||
-        item->pItemData->dwQuality != 7 ||
-        item->pItemData->dwFileIndex != static_cast<DWORD>(uniqueId) ||
         D2COMMON_GetUnitStat(item, 324, 0) ||
-        D2COMMON_GetUnitStat(item, 90, 0)) {
+        D2COMMON_GetUnitStat(item, 251, 0)) {
         json failure = Failure("Tome constructor changed base, identity, ground mode or marker state");
         failure["cleanup_uncertain"] = !Readable(item, sizeof(UnitAny)) ||
             !Readable(item->pItemData, sizeof(ItemData)) ||
             !RemoveRolledItem(game, player, item);
         return failure;
     }
-    return {{"ok", true}, {"item_id", item->dwUnitId},
-        {"unique_id", uniqueId}};
+    return {{"ok", true}, {"item_id", item->dwUnitId}};
 }
 json DropStarterMisc(void* game, UnitAny* player, UnitAny* zombie,
     int itemLevel, DWORD entropy, const char* code) {
@@ -4053,22 +4044,8 @@ void AppendZoneResistanceCleanupError(UnitAny* player, StatList* state,
         error += "; resistance-state rollback failed: " + cleanupError;
 }
 bool IsBankedTomeItem(const ItemData* item, const ItemsTxt* base) {
-    if (!item || !base || item->dwQuality != 7) return false;
-    sgptDataTable* table = Tables();
-    if (!table || !table->pUniqueItemsTxt || !table->dwUniqItemsRecs ||
-        table->dwUniqItemsRecs > 32768 ||
-        item->dwFileIndex >= table->dwUniqItemsRecs ||
-        !Readable(table->pUniqueItemsTxt + item->dwFileIndex,
-            sizeof(UniqueItemsTxt))) return false;
-    const UniqueItemsTxt& unique = table->pUniqueItemsTxt[item->dwFileIndex];
-    // Existing cm1 copies retain their stored base but use the same unique
-    // index, whose compiled row is now cm2; their two stat banks still apply.
-    return RoguelikeDepthMagic::TomeIdentity(
-        item->dwQuality, unique.szCode, unique.szName) &&
-        (RoguelikeDepthMagic::TomeIdentity(
-            item->dwQuality, base->szCode, unique.szName) ||
-         RoguelikeDepthMagic::PreviousTomeIdentity(
-            item->dwQuality, base->szCode, unique.szName));
+    return item && base &&
+        RoguelikeDepthMagic::TomeIdentity(item->dwQuality, base->szCode);
 }
 // Affix identities persist even when their TXT rows emit no native stat.
 // Only player-owned storage-page charms contribute carried depth modifiers.
@@ -4118,9 +4095,10 @@ bool OwnedDepthCoefficients(UnitAny* player, DepthValues& coefficients,
                 !D2COMMON_10244_CheckRequirements(item, player, FALSE, nullptr, nullptr, nullptr))
                 continue;
             const bool bankedTome = IsBankedTomeItem(data, text);
-            const unsigned legacyMask = bankedTome ? 0 :
+            const unsigned legacyMask =
+                RoguelikeDepthMagic::LegacyCharmCode(text->szCode) ?
                 RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
-                    item, RoguelikeDepthMagic::kLegacyCharmStatId, 0));
+                    item, RoguelikeDepthMagic::kLegacyCharmStatId, 0)) : 0;
             for (size_t i = 0; i < RoguelikeDepthMagic::kEffects.size(); ++i) {
                 const auto& effect = RoguelikeDepthMagic::kEffects[i];
                 const unsigned mask = bankedTome ? RoguelikeDepthMagic::BankMask(
@@ -10052,9 +10030,9 @@ bool HasCarriedDepthEffect(Inventory* inventory) {
                 if (RoguelikeDepthMagic::BankMask(effect.charmStatId,
                         D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) &
                     effect.charmBit) return true;
-        } else if (RoguelikeDepthMagic::LegacyCharmMask(
-                D2COMMON_GetUnitStat(item,
-                    RoguelikeDepthMagic::kLegacyCharmStatId, 0))) {
+        } else if (RoguelikeDepthMagic::LegacyCharmCode(text->szCode) &&
+            RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
+                item, RoguelikeDepthMagic::kLegacyCharmStatId, 0))) {
             return true;
         }
     }

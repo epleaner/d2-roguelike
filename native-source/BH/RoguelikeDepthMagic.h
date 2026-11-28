@@ -26,12 +26,11 @@ inline constexpr std::array<Effect, 2> kEffects{{
     {AffixSide::Suffix, 748, 80, 1, 99, kJewelryAndBoots,
         L"+1% Better Chance of Getting Magic Items per Run Depth", 1u, 324u},
     {AffixSide::Prefix, 1713, 85, 1, 99, kJewelryAndBoots,
-        L"+1% Experience Gained per Run Depth", 2u, 90u},
+        L"+1% Experience Gained per Run Depth", 2u, 251u},
 }};
 
 // Each independent item-stat bank uses signature 16 and four effect bits.
-// Older charms may carry both effects in stat 324; the previous unique cm1
-// used the separate banks and remains readable after the base changes to cm2.
+// Previous ordinary charms may carry both effects in stat 324.
 constexpr unsigned kCharmSignature = 16u;
 constexpr unsigned kCharmCapacityMask = 15u;
 constexpr unsigned kLegacyCharmStatId = 324u;
@@ -54,31 +53,21 @@ constexpr unsigned BankMask(unsigned statId, unsigned value) {
 constexpr unsigned LegacyCharmMask(unsigned value) {
     return DecodeMask(value, kLegacyCharmBits);
 }
-// UniqueItems.txt index is the linker key; patchstring localizes this exact
-// cm2 unique as Tome of Rememberance.
-constexpr char kTomeUniqueKey[] = "d2lab_unique_1_name";
-constexpr bool TomeIdentity(unsigned quality, const char* code,
-    const char* uniqueKey) {
-    if (quality != 7 || !code || !uniqueKey ||
-        code[0] != 'c' || code[1] != 'm' || code[2] != '2' ||
-        (code[3] != ' ' && code[3] != '\0')) return false;
-    for (unsigned i = 0; i < sizeof(kTomeUniqueKey); ++i)
-        if (uniqueKey[i] != kTomeUniqueKey[i]) return false;
-    return true;
+// This dedicated base has independent stat banks only at normal quality.
+constexpr bool TomeCode(const char* code) {
+    return code && code[0] == 'r' && code[1] == 'm' &&
+        code[2] == 't' && (code[3] == ' ' || code[3] == '\0');
 }
-constexpr bool PreviousTomeIdentity(unsigned quality, const char* code,
-    const char* uniqueKey) {
-    if (quality != 7 || !code || !uniqueKey ||
-        code[0] != 'c' || code[1] != 'm' || code[2] != '1' ||
-        (code[3] != ' ' && code[3] != '\0')) return false;
-    for (unsigned i = 0; i < sizeof(kTomeUniqueKey); ++i)
-        if (uniqueKey[i] != kTomeUniqueKey[i]) return false;
-    return true;
+constexpr bool TomeIdentity(unsigned quality, const char* code) {
+    return quality == 2 && TomeCode(code);
 }
-constexpr bool CharmCode(const char* code) {
+constexpr bool LegacyCharmCode(const char* code) {
     return code && code[0] == 'c' && code[1] == 'm' &&
         code[2] >= '1' && code[2] <= '3' &&
         (code[3] == ' ' || code[3] == '\0');
+}
+constexpr bool CharmCode(const char* code) {
+    return TomeCode(code) || LegacyCharmCode(code);
 }
 
 template <std::size_t N>

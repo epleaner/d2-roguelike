@@ -31,6 +31,27 @@ namespace ServerSpawns { void ShutdownMarketPriceHook(); }
 namespace {
     Patch* gameLoop = nullptr;
     Patch* runConsumableName = nullptr;
+    Patch* normalTomeAffix = nullptr;
+    void* originalTomeAffix = nullptr;
+    constexpr BYTE kTomeAffixSite[] = { 0xE8, 0xDA, 0xFC, 0xFF, 0xFF };
+    bool __stdcall SkipNormalTomeAffix(UnitAny* item) {
+        if (!item || item->dwType != UNIT_ITEM || !item->pItemData) return false;
+        const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
+        return text && RoguelikeDepthMagic::TomeIdentity(
+            item->pItemData->dwQuality, text->szCode);
+    }
+    void __declspec(naked) NormalTomeAffixIntercept() {
+        __asm {
+            push esi
+            call SkipNormalTomeAffix
+            test eax, eax
+            jz stock
+            mov eax, 1
+            ret 4
+        stock:
+            jmp dword ptr [originalTomeAffix]
+        }
+    }
     bool startupApproved = false;
 
     // Pin the S14 Patch #2 client/GUI images; D2Client is unchanged from S13,
@@ -56,13 +77,14 @@ namespace {
     void __fastcall FixRunConsumableName(wchar_t* name, UnitAny* item, int size) {
         if (!name || !item || item->dwType != UNIT_ITEM || size < 8)
             return;
-        if (**Var_D2CLIENT_SelectedInvItem() == item && item->pItemData &&
+        const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
+        if (!text || !item->pItemData) return;
+        const char* code = text->szCode;
+        const bool normalTome = RoguelikeDepthMagic::TomeIdentity(
+            item->pItemData->dwQuality, code);
+        if (!normalTome && **Var_D2CLIENT_SelectedInvItem() == item &&
             (item->pItemData->dwFlags & ITEM_IDENTIFIED))
             AddDepthNameLines(item, name, static_cast<unsigned>(size));
-        const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
-        if (!text)
-            return;
-        const char* code = text->szCode;
         const bool runConsumable =
             (code[0] == 'r' &&
              (!std::memcmp(code, "rpr", 3) || !std::memcmp(code, "rrl", 3))) ||
@@ -72,12 +94,14 @@ namespace {
               !std::memcmp(code, "qeq", 3) || !std::memcmp(code, "qso", 3) ||
               !std::memcmp(code, "qun", 3) || !std::memcmp(code, "qse", 3) ||
               !std::memcmp(code, "qjw", 3) || !std::memcmp(code, "qcm", 3)));
-        if (!runConsumable ||
+        if ((!runConsumable && !normalTome) ||
             (code[3] != ' ' && code[3] != '\0'))
             return;
         const wchar_t* localized = GetTblEntryByIndex(text->wnamestr, TBLOFFSET_STRING);
         if (localized && *localized)
             wcsncpy_s(name, static_cast<size_t>(size < 128 ? size : 128) - 4, localized, _TRUNCATE);
+        if (normalTome && **Var_D2CLIENT_SelectedInvItem() == item)
+            AddDepthNameLines(item, name, static_cast<unsigned>(size));
     }
 
     void __declspec(naked) RunConsumableNameIntercept() {
@@ -120,39 +144,9 @@ namespace {
         return true;
     }
 
-    bool Readable(const void* pointer, size_t bytes) {
-        if (!pointer || !bytes) return false;
-        const uintptr_t start = reinterpret_cast<uintptr_t>(pointer);
-        if (bytes > UINTPTR_MAX - start) return false;
-        MEMORY_BASIC_INFORMATION region = {};
-        if (!VirtualQuery(pointer, &region, sizeof(region)) || region.State != MEM_COMMIT ||
-            (region.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
-            !(region.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
-            return false;
-        const uintptr_t end = reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize;
-        return end >= start && bytes <= end - start;
-    }
-
     bool IsBankedTomeTooltipItem(const ItemData* item, const ItemsTxt* base) {
-        auto global = *Var_D2COMMON_sgptDataTable();
-        if (!item || !base || item->dwQuality != 7 ||
-            !Readable(global, sizeof(sgptDataTable*)))
-            return false;
-        sgptDataTable* table = *global;
-        if (!Readable(table, sizeof(sgptDataTable)) ||
-            !table->pUniqueItemsTxt || !table->dwUniqItemsRecs ||
-            table->dwUniqItemsRecs > 32768 ||
-            item->dwFileIndex >= table->dwUniqItemsRecs ||
-            !Readable(table->pUniqueItemsTxt + item->dwFileIndex,
-                sizeof(UniqueItemsTxt))) return false;
-        const UniqueItemsTxt& unique = table->pUniqueItemsTxt[item->dwFileIndex];
-        return RoguelikeDepthMagic::TomeIdentity(
-            item->dwQuality, unique.szCode, unique.szName) &&
-            (RoguelikeDepthMagic::TomeIdentity(
-                item->dwQuality, base->szCode, unique.szName) ||
-             RoguelikeDepthMagic::PreviousTomeIdentity(
-                item->dwQuality, base->szCode, unique.szName));
+        return item && base &&
+            RoguelikeDepthMagic::TomeIdentity(item->dwQuality, base->szCode);
     }
     void __stdcall AppendDepthTooltip(UnitAny* item, wchar_t* out, unsigned capacity) {
         if (!item || item->dwType != UNIT_ITEM || !item->pItemData || !out ||
@@ -227,6 +221,7 @@ bool BH::Startup(HINSTANCE module, VOID* reserved) {
         return false;
     }
     if (!MatchesSite("D2Client.dll", 0x44230, kGameLoopSite, sizeof(kGameLoopSite)) ||
+        !MatchesSite("D2Game.dll", 0x10561, kTomeAffixSite, sizeof(kTomeAffixSite)) ||
         !MatchesSite("D2Client.dll", 0x92366, kRunNameSite, sizeof(kRunNameSite)) ||
         !MatchesSite("D2Win.dll", 0x18911, kOogDrawSite, sizeof(kOogDrawSite))) {
         OutputDebugStringA("Native lab refused unrecognized hook bytes\n");
@@ -255,6 +250,9 @@ void BH::Initialize() {
                         reinterpret_cast<int>(OOGDraw_Interception), sizeof(kOogDrawSite));
     runConsumableName = new Patch(Call, D2CLIENT, { 0x92366, 0x96736 },
         reinterpret_cast<int>(RunConsumableNameIntercept), sizeof(kRunNameSite));
+    originalTomeAffix = reinterpret_cast<BYTE*>(GetModuleHandleA("D2Game.dll")) + 0x10240;
+    normalTomeAffix = new Patch(Call, D2GAME, { 0x10561, 0x10561 },
+        reinterpret_cast<int>(NormalTomeAffixIntercept), sizeof(kTomeAffixSite));
     if (!gameLoop->Install() ||
         !InstalledAt("D2Client.dll", 0x44230,
                      reinterpret_cast<const void*>(GameLoop_Interception), sizeof(kGameLoopSite)) ||
@@ -263,7 +261,11 @@ void BH::Initialize() {
                      reinterpret_cast<const void*>(OOGDraw_Interception), sizeof(kOogDrawSite)) ||
         !runConsumableName->Install() ||
         !InstalledAt("D2Client.dll", 0x92366,
-                     reinterpret_cast<const void*>(RunConsumableNameIntercept), sizeof(kRunNameSite))) {
+                     reinterpret_cast<const void*>(RunConsumableNameIntercept), sizeof(kRunNameSite)) ||
+        !normalTomeAffix->Install() ||
+        !InstalledAt("D2Game.dll", 0x10561,
+                     reinterpret_cast<const void*>(NormalTomeAffixIntercept), sizeof(kTomeAffixSite))) {
+        normalTomeAffix->Remove();
         runConsumableName->Remove();
         oogDraw->Remove();
         gameLoop->Remove();
@@ -282,6 +284,7 @@ bool BH::Shutdown() {
     ServerSpawns::ShutdownMarketPriceHook();
     GameCallQueue::Shutdown();
     if (oogDraw) oogDraw->Remove();
+    if (normalTomeAffix) normalTomeAffix->Remove();
     if (runConsumableName) runConsumableName->Remove();
     if (gameLoop) gameLoop->Remove();
     startupApproved = false;

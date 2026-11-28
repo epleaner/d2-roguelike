@@ -32,6 +32,7 @@ _ROW_TEMPLATE_KEYS = {
     "data/global/excel/treasureclassex.txt": "Treasure Class",
     "data/global/excel/lvlprest.txt": "Def",
     "data/global/excel/misc.txt": "code",
+    "data/global/excel/itemtypes.txt": "Code",
 }
 _PATCHSTRING = "data/local/LNG/ENG/patchstring.tbl"
 ROGUELIKE_ABYSS_KEY = "d2lab_roguelike_abyss"
@@ -426,10 +427,10 @@ def _template_rows(data, operation):
     if any(len(row) != len(header) for row in rows):
         raise ValueError("Malformed template table row")
     keys = [row[key_index] for row in rows]
-    if len(keys) != len(set(keys)):
+    if len([key for key in keys if key]) != len({key for key in keys if key}):
         raise ValueError("Template table keys must be unique")
-    template = [row for row in rows if row[key_index] == operation["template_key"]]
-    if len(template) != 1:
+    templates = {row[key_index]: row for row in rows}
+    if operation["template_key"] not in templates:
         raise ValueError("Template source row missing")
     positions = {key: index for index, key in enumerate(keys)}
     additions = []
@@ -450,7 +451,10 @@ def _template_rows(data, operation):
             for column, value in cells.items():
                 _cell(column)
                 _cell(value)
-            values = template[0].copy()
+            source = templates.get(entry.get("template_key", operation["template_key"]))
+            if source is None:
+                raise ValueError("Template source row missing")
+            values = source.copy()
             values[key_index] = key
             for column, value in cells.items():
                 values[indexes[column]] = value
@@ -474,8 +478,8 @@ def _template_rows(data, operation):
 
 
 def _validated_row_templates(operations, baseline):
-    if not isinstance(operations, list) or len(operations) > 4:
-        raise ValueError("At most four row-template operations allowed")
+    if not isinstance(operations, list) or len(operations) > 5:
+        raise ValueError("At most five row-template operations allowed")
     inventory = {file["path"] for file in baseline["files"]}
     paths = []
     for operation in operations:
@@ -484,7 +488,7 @@ def _validated_row_templates(operations, baseline):
             raise ValueError("Invalid row-template operation")
         path = _table(operation["table"])
         if path not in inventory or operation["key_column"] != _ROW_TEMPLATE_KEYS.get(path):
-            raise ValueError("Only keyed Levels, LvlPrest, TreasureClassEx, and Misc source rows can be cloned")
+            raise ValueError("Only keyed Levels, LvlPrest, TreasureClassEx, Misc, and ItemTypes source rows can be cloned")
         paths.append(path)
         for field in ("key_column", "template_key"):
             _cell(operation[field])
@@ -496,13 +500,16 @@ def _validated_row_templates(operations, baseline):
                 raise ValueError("Row-template batch exceeds 128 rows")
             for entry in entries:
                 allowed = {"key", "cells"}
-                if (mode == "additions" and
-                        path == "data/global/excel/misc.txt"):
-                    allowed.add("localizations")
+                if mode == "additions" and path == "data/global/excel/misc.txt":
+                    allowed.update(("localizations", "display_name", "template_key"))
                 if (not isinstance(entry, dict) or
                         not {"key", "cells"}.issubset(entry) or
                         set(entry) - allowed):
                     raise ValueError("Invalid template target")
+                if "template_key" in entry and (
+                        path != "data/global/excel/misc.txt" or
+                        entry["key"] != "rmt" or entry["template_key"] != "cm2"):
+                    raise ValueError("Only the Tome can clone a distinct Misc source row")
                 _cell(entry["key"])
                 if not entry["key"]:
                     raise ValueError("Empty template target key")
@@ -517,6 +524,12 @@ def _validated_row_templates(operations, baseline):
                         not cells.get("*name") or cells.get("name") != cells["*name"]):
                     raise ValueError("Misc additions require exact keyed English localization")
                 _localized_text(cells["*name"], "misc item name", 63)
+                display_name = entry.get("display_name")
+                if display_name is not None:
+                    if (display_name != "\u00ffc4" + cells["*name"] or
+                            cells.get("type") != "rmch" or key != "rmt"):
+                        raise ValueError("Colored misc name must match the dedicated Tome type")
+                    _localized_text(display_name, "misc display name", 63)
                 localizations = entry.get("localizations")
                 if localizations is not None:
                     description_key = f"d2lab_misc_{key}_desc"
@@ -1890,7 +1903,8 @@ class Store:
             entries.extend(((ROGUELIKE_ABYSS_KEY, "The Abyss"),
                             (ROGUELIKE_ABYSS_START_KEY, "The Abyss - Level 1")))
         entries.extend(
-            (entry["cells"]["namestr"], entry["cells"]["*name"])
+            (entry["cells"]["namestr"],
+             entry.get("display_name", entry["cells"]["*name"]))
             for operation in row_templates
             if operation["table"] == "data/global/excel/misc.txt"
             for entry in operation["additions"])
@@ -2442,13 +2456,13 @@ class Store:
     @_locked
     def replace_unique_items(self, name, expected_items: list[dict],
                              items: list[dict], expected_revision: str) -> dict:
-        """CAS-replace authored unique rows without changing their stable keys."""
+        """CAS-replace authored unique rows."""
         baseline = self._manifest()
         state = self._workspace(name, baseline)
         if (state["workspace_revision"] != expected_revision or
                 state.get("unique_items", []) != expected_items):
             raise ValueError("Unique item workspace changed")
-        if (not isinstance(items, list) or len(items) != len(expected_items) or
+        if (not isinstance(items, list) or len(items) > 16 or
                 [_unique_item_spec(item) for item in items] != items):
             raise ValueError("Invalid replacement unique item set")
         recipes = state.get("recipes", [])
