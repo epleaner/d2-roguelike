@@ -206,6 +206,8 @@ struct DepthMagicState {
     DepthValues bonus{};
 };
 DepthMagicState depthMagic; // Mutated only by the verified server callbacks.
+// Server-verified run depth only; client tooltips never inspect zoneSlots.
+std::atomic<unsigned> tooltipRunDepth{0};
 std::atomic<bool> depthMagicActive{false};
 unsigned mapMonsterApplied = 0;
 unsigned mapMonsterStockExisting = 0;
@@ -3497,6 +3499,7 @@ bool RestoreOwnedZoneRows(std::string& error, void* currentGame,
 }
 bool ResetZoneRows(std::string& error, void* currentGame,
     std::string_view currentEpoch) {
+    tooltipRunDepth.store(0, std::memory_order_release);
     if (!RestoreOwnedZoneRows(error, currentGame, currentEpoch)) return false;
     zoneSlots = {};
     zoneRows = nullptr;
@@ -4142,6 +4145,7 @@ bool SetDepthDeltas(StatList* state, const DepthValues& previous,
 }
 bool RetireDepthMagic(void* game, UnitAny* player, int area,
     std::string& error) {
+    tooltipRunDepth.store(0, std::memory_order_release);
     if (!depthMagic.area) return true;
     if (!game || !player || depthMagic.game != game ||
         depthMagic.playerId != player->dwUnitId || depthMagic.area != area) {
@@ -4212,6 +4216,7 @@ bool ApplyDepthState(void* game, UnitAny* player, int area,
     return true;
 }
 bool RetireDeadDepthMagic(void* game, UnitAny* player, std::string& error) {
+    tooltipRunDepth.store(0, std::memory_order_release);
     StatList* attached = D2COMMON_GetStateStatList(player, 0xc6);
     if (depthMagic.game == game &&
         depthMagic.playerId == player->dwUnitId && depthMagic.area &&
@@ -4229,33 +4234,51 @@ bool RetireDeadDepthMagic(void* game, UnitAny* player, std::string& error) {
 bool RefreshDepthMagic(void* game, UnitAny* player, std::string& error) {
     if (!game || !player || player->dwType != UNIT_PLAYER ||
         runGame.load(std::memory_order_acquire) != game ||
-        runPlayer != player || runEpoch.empty()) return true;
+        runPlayer != player || runEpoch.empty()) {
+        tooltipRunDepth.store(0, std::memory_order_release);
+        return true;
+    }
     if (player->dwMode == PLAYER_MODE_DEATH ||
         player->dwMode == PLAYER_MODE_DEAD)
         return RetireDeadDepthMagic(game, player, error);
-    if (!ValidateDepthOwner(game, player, error)) return false;
+    if (!ValidateDepthOwner(game, player, error)) {
+        tooltipRunDepth.store(0, std::memory_order_release);
+        return false;
+    }
     const int area = runStage.load(std::memory_order_acquire);
     if (!PortalArea(player, area) ||
         (area != 20 && (area < 13 || area > 254 ||
-          !zoneSlots[area].configured || mapPlayerAppliedArea != area)))
+          !zoneSlots[area].configured || mapPlayerAppliedArea != area))) {
+        tooltipRunDepth.store(0, std::memory_order_release);
         return true;
+    }
     const int depth = area == 20 ? 1 : zoneSlots[area].depth;
     if (depth < 1 || depth > 99) {
+        tooltipRunDepth.store(0, std::memory_order_release);
         error = "depth modifier run depth outside 1..99";
         return false;
     }
     if (depthMagic.area &&
         (depthMagic.game != game || depthMagic.playerId != player->dwUnitId ||
          depthMagic.area != area)) {
+        tooltipRunDepth.store(0, std::memory_order_release);
         error = "prior depth modifier zone was not retired";
         return false;
     }
     DepthValues target{};
-    if (!OwnedDepthCoefficients(player, target, error)) return false;
+    if (!OwnedDepthCoefficients(player, target, error)) {
+        tooltipRunDepth.store(0, std::memory_order_release);
+        return false;
+    }
     for (size_t i = 0; i < target.size(); ++i)
         target[i] = static_cast<int>(RoguelikeDepthMagic::Bonus(
             RoguelikeDepthMagic::kEffects[i], target[i], depth));
-    return ApplyDepthState(game, player, area, target, error);
+    if (!ApplyDepthState(game, player, area, target, error)) {
+        tooltipRunDepth.store(0, std::memory_order_release);
+        return false;
+    }
+    tooltipRunDepth.store(static_cast<unsigned>(depth), std::memory_order_release);
+    return true;
 }
 bool PrepareZonePlayerState(void* game, UnitAny* player, bool hasMapAffixes,
     int penalty, const BYTE* module, StatList*& state,
@@ -4343,6 +4366,7 @@ bool NormalizeZonePlayerAffixes(UnitAny* player, StatList* state,
     return true;
 }
 bool RetireZonePlayer(void* game, UnitAny* player, int source, std::string& error) {
+    tooltipRunDepth.store(0, std::memory_order_release);
     if (game && player && !ValidateDepthOwner(game, player, error))
         return false;
     if (!mapPlayerAppliedArea && !depthMagic.area) return true;
@@ -6254,6 +6278,7 @@ json CompleteArenaEncounter(void* game, UnitAny* player, int level) {
 }
 json ArmRun(void* game, UnitAny* player, const Pending& request);
 void CancelTownArm() {
+    tooltipRunDepth.store(0, std::memory_order_release);
     CombatTelemetry::StopRoguelikeKills();
     if (!ClearRunAuraSkill(runGame.load(std::memory_order_acquire), runPlayer)) {
         OutputDebugStringA("Roguelike town arm cleanup could not detach temporary aura skill\n");
@@ -8790,6 +8815,9 @@ int CombatRunDepth(void* game, int area) {
         zone.depth < 1 || zone.depth > 99) return 0;
     return zone.depth;
 }
+unsigned TooltipRunDepth() {
+    return tooltipRunDepth.load(std::memory_order_acquire);
+}
 void ApplyStockMapMonster(void* game, UnitAny* monster, int area) {
     // Stock map areas may already have state 0xC6 from PD2's spawn hook.
     // Its own applicator rejects duplicate statlists, so use the same guarded
@@ -10040,13 +10068,21 @@ bool HasCarriedDepthEffect(Inventory* inventory) {
 }
 void RequestDepthMagicPulse() {
     if (!runGame.load(std::memory_order_acquire)) return;
+    // Obtain the initial verified depth even without a depth affix. Once
+    // published, keep stat pulses gated by owned effects as before.
     const int area = runStage.load(std::memory_order_acquire);
     if (area != 20 && (area < 13 || area > 254)) return;
+    // A native town/area change can precede the next server pulse. Only
+    // the verified server callback can publish a new nonzero snapshot.
+    if (tooltipRunDepth.load(std::memory_order_acquire) &&
+        !PortalArea(D2CLIENT_GetPlayerUnit(), area))
+        tooltipRunDepth.store(0, std::memory_order_release);
     static DWORD nextAttempt = 0;
     const DWORD now = GetTickCount();
     if (static_cast<LONG>(now - nextAttempt) < 0) return;
     nextAttempt = now + 200;
-    if (!depthMagicActive.load(std::memory_order_acquire)) {
+    if (!depthMagicActive.load(std::memory_order_acquire) &&
+        tooltipRunDepth.load(std::memory_order_acquire)) {
         UnitAny* player = D2CLIENT_GetPlayerUnit();
         if (!Readable(player, sizeof(UnitAny)) ||
             !Readable(player->pInventory, sizeof(Inventory)) ||
@@ -10200,6 +10236,7 @@ void RestoreRoguelikeZones(bool saveSnapshot) {
         std::lock_guard<std::mutex> lock(mutex);
         lastRunSnapshotStatus = std::move(snapshotStatus);
     }
+    tooltipRunDepth.store(0, std::memory_order_release);
     runGame.store(nullptr, std::memory_order_release);
     remainingMonstersChat.store(0, std::memory_order_release);
     runDeathHandled.store(false, std::memory_order_release);
@@ -10599,6 +10636,10 @@ bool CreateDeathStarterKit(const DeathBindings& bound, void* game,
 void HandleRunDeath() {
     void* game = runGame.load(std::memory_order_acquire);
     UnitAny* player = runPlayer;
+    if (game && Readable(player, sizeof(UnitAny)) &&
+        (player->dwMode == PLAYER_MODE_DEATH ||
+         player->dwMode == PLAYER_MODE_DEAD))
+        tooltipRunDepth.store(0, std::memory_order_release);
     if (!game || !Readable(player, sizeof(UnitAny))) return;
     if (player->dwMode != PLAYER_MODE_DEAD) {
         if (player->dwMode != PLAYER_MODE_DEATH)

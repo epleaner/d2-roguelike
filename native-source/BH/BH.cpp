@@ -27,7 +27,7 @@ WNDPROC BH::OldWNDPROC = nullptr;
 Patch* BH::oogDraw = nullptr;
 BHApp App;
 
-namespace ServerSpawns { void ShutdownMarketPriceHook(); }
+namespace ServerSpawns { void ShutdownMarketPriceHook(); unsigned TooltipRunDepth(); }
 namespace {
     Patch* gameLoop = nullptr;
     Patch* runConsumableName = nullptr;
@@ -167,17 +167,26 @@ namespace {
         const unsigned legacyMask = charm && !bankedTome ?
             RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
                 item, RoguelikeDepthMagic::kLegacyCharmStatId, 0)) : 0;
+        unsigned depth = 0;
+        bool depthLoaded = false;
         for (const auto& effect : RoguelikeDepthMagic::kEffects) {
             const unsigned charmMask = bankedTome ? RoguelikeDepthMagic::BankMask(
                 effect.charmStatId,
                 D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) : legacyMask;
-            const wchar_t* line = effect.tooltip;
-            if (!(RoguelikeDepthMagic::Matches(effect, item->pItemData->wPrefix,
-                    item->pItemData->wSuffix) || (charmMask & effect.charmBit)) ||
-                wcsstr(out, line)) continue;
-            const size_t lineLength = wcslen(line);
+            if (!(RoguelikeDepthMagic::Matches(effect, data->wPrefix,
+                    data->wSuffix) || (charmMask & effect.charmBit))) continue;
+            if (!depthLoaded) {
+                depth = ServerSpawns::TooltipRunDepth();
+                depthLoaded = true;
+            }
+            wchar_t line[128];
+            const int lineLength = _snwprintf_s(line, _countof(line), _TRUNCATE,
+                L"+%u%% to %ls (based on run depth)",
+                RoguelikeDepthMagic::Bonus(effect, 1, depth), effect.tooltip);
+            if (lineLength < 0 || wcsstr(out, line)) continue;
             const bool separator = length && out[length - 1] != L'\n';
-            if (lineLength + (separator ? 1 : 0) + 2 > capacity - length) continue;
+            if (static_cast<size_t>(lineLength) + (separator ? 1 : 0) + 2 >
+                capacity - length) continue;
             size_t end = length;
             if (separator) out[end++] = L'\n';
             wmemcpy(out + end, line, lineLength);

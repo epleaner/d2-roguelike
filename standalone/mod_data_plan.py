@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import mod_archive
 import mod_data
 import mod_strings
-from standalone import ds1_reconstruct, map_recipes
+from standalone import ds1_reconstruct, map_recipes, tome_art
 
 PINNED_SOURCE = {"path": r"C:\D2Lab\working\pd2-s14-patch2\game\ProjectD2\pd2data.mpq",
                  "sha256": "7e41718ef7b737464d13ee82f4e7093c63bc3797eed6f76953e1c7b406e08d09",
@@ -32,6 +32,9 @@ _SEALED_TOWN_MAPS = frozenset(
 )
 _MAP_RECORDS = [_ARENA_RECORD, *(recipe["output"] for recipe in _MAP_RECIPES.values())]
 _MAP_RECORDS.sort(key=lambda record: record["path"])
+_TOME_RECORD = {"path": tome_art.OUTPUT_PATH, "bytes": tome_art.OUTPUT_BYTES,
+                "sha256": tome_art.OUTPUT_SHA256}
+_MAP_TOME_RECORDS = sorted([*_MAP_RECORDS, _TOME_RECORD], key=lambda record: record["path"])
 _ARCHIVE_BYTES = {"d2data.mpq": 269191615, "d2exp.mpq": 250156780,
                   "pd2maps.mpq": 5240233}
 _PATCH_ARCHIVES = {2108703: "b976e7847dda696f54198a9477819f96579c4894f54381c72afb4937e919e0a9",
@@ -109,7 +112,7 @@ def _validate_revision(baseline, revision):
         raise ValueError("Invalid revision metadata")
     mod_data._identifier(revision["revision"], "mod_")
     assets = revision.get("visual_assets", [])
-    if revision.get("monsters") or assets not in ([], [_ARENA_RECORD], _MAP_RECORDS):
+    if revision.get("monsters") or assets not in ([], [_ARENA_RECORD], _MAP_RECORDS, _MAP_TOME_RECORDS):
         raise ValueError("Plan includes non-derivable game assets")
     if "monsters" in revision or any(field in revision and not revision[field] for field in
                                       ("recipes", "unique_items", "skills", "visual_assets", "row_templates")):
@@ -166,7 +169,9 @@ class _AuthenticatedRender(mod_data.Store):
         return self.localization
 
     def _checked_file(self, path, record):
-        expected = _ARENA_RECORD if record["path"] == ARENA_PATH else _MAP_RECIPES[record["path"]]["output"]
+        expected = (_TOME_RECORD if record["path"] == tome_art.OUTPUT_PATH else
+                    _ARENA_RECORD if record["path"] == ARENA_PATH else
+                    _MAP_RECIPES[record["path"]]["output"])
         if record != expected or record["path"] not in self.assets:
             raise ValueError("Unexpected game asset")
         return self.assets[record["path"]]
@@ -188,7 +193,7 @@ def _arena_from_classic(path):
         return _arena_from_tower(read(TOWER_MEMBER))
 
 
-def _map_assets(classic_archive, expansion_archive, patch_archive, maps_archive):
+def _map_assets(classic_archive, expansion_archive, patch_archive, maps_archive, *, include_tome=False):
     paths = {"d2data.mpq": classic_archive, "d2exp.mpq": expansion_archive,
              "patch_d2.mpq": patch_archive, "pd2maps.mpq": maps_archive}
     if os.name != "nt":
@@ -206,6 +211,13 @@ def _map_assets(classic_archive, expansion_archive, patch_archive, maps_archive)
         with mod_archive._authenticated_archive(path, digest) as read:
             if archive == "d2data.mpq":
                 assets[ARENA_PATH] = _arena_from_tower(read(TOWER_MEMBER))
+                if include_tome:
+                    sprite = tome_art.recolor(read(tome_art.SOURCE_MEMBER),
+                                              read(tome_art.PALETTE_MEMBER))
+                    if (len(sprite), mod_data._hash(sprite)) != (
+                            _TOME_RECORD["bytes"], _TOME_RECORD["sha256"]):
+                        raise ValueError("Derived Tome sprite differs from pinned revision")
+                    assets[tome_art.OUTPUT_PATH] = sprite
             for output, recipe in _MAP_RECIPES.items():
                 if recipe["archive"] != archive:
                     continue
@@ -251,10 +263,12 @@ def render_plan(plan: dict, pd2_archive: Path, classic_archive: Path, output_dir
         if (len(localization), mod_data._hash(localization)) != (source["bytes"], source["sha256"]):
             raise ValueError("Authenticated PD2 localization differs")
         mod_strings._parse(localization)
-    assets = (_map_assets(classic_archive, expansion_archive, patch_archive, maps_archive)
-              if len(revision.get("visual_assets", [])) == len(_MAP_RECORDS)
+    visual_assets = revision.get("visual_assets", [])
+    assets = (_map_assets(classic_archive, expansion_archive, patch_archive, maps_archive,
+                          include_tome=visual_assets == _MAP_TOME_RECORDS)
+              if visual_assets in (_MAP_RECORDS, _MAP_TOME_RECORDS)
               else {ARENA_PATH: _arena_from_classic(classic_archive)}
-              if revision.get("visual_assets") else {})
+              if visual_assets else {})
     renderer = _AuthenticatedRender(tables, localization, assets, output_dir)
     rendered = renderer._render(baseline, revision["changes"], revision.get("recipes", []),
         revision.get("unique_items", []), revision.get("skills", []), [],

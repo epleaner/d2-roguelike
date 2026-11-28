@@ -24,9 +24,9 @@ constexpr unsigned kJewelryAndBoots =
     (1u << 2) | (1u << 6) | (1u << 7) | (1u << 9);
 inline constexpr std::array<Effect, 2> kEffects{{
     {AffixSide::Suffix, 748, 80, 1, 99, kJewelryAndBoots,
-        L"+1% Better Chance of Getting Magic Items per Run Depth", 1u, 324u},
+        L"Magic Find", 1u, 324u},
     {AffixSide::Prefix, 1713, 85, 1, 99, kJewelryAndBoots,
-        L"+1% Experience Gained per Run Depth", 2u, 251u},
+        L"Experience Gained", 2u, 251u},
 }};
 
 // Each independent item-stat bank uses signature 16 and four effect bits.
