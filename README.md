@@ -15,7 +15,7 @@ An offline roguelike mode for Project Diablo 2. Start a run in the Abyss, clear 
 - Visit markets for supplies and hirelings, sanctuaries for shrines and elixirs, and treasure rooms for locked chests. Market inventories refresh for each new market; Akara sells three individual keys for 50,000 gold each.
 - Gain a level on each combat clear, in addition to normal monster experience. Rewards can focus on equipment, sockets, uniques, sets, jewelry, or charms. Unique and set reward zones are rarer, but can drop items up to six levels above the normal reward level. Treasure chests each drop five items from unique, set, rare, and rune pools, with a chance of an additional reroll scroll.
 - Some rings, amulets, and boots can grant magic find or monster experience per run depth. Each affix adds 1% per entered zone, up to 99%; equipped bonuses stack. The experience affix does not increase the guaranteed level from a combat clear.
-- The Tome of Rememberance is a normal-quality charm with its own base item and dark tome artwork. It starts with +1 to all resistances per two run depths, up to +30 at depth 60. Cube it with an El rune to add 1% magic find per run depth, or an Eld rune to add 1% monster experience per run depth. You can add both, once each, in either order. Keep it in the charm inventory for the effects to work. Its tooltip shows the current per-item bonus, or zero outside a run. These rune costs are experimental.
+- The Tome of Rememberance is a normal-quality charm with its own base item and dark tome artwork. It starts with +1 to all resistances per two run depths, up to +30 at depth 60. Cube the Tome with the runes listed below to add distinct depth-scaled effects, once each and in any order. Keep it in the charm inventory for the effects to work. Its tooltip shows current per-item bonuses, or zero outside a run. Rune costs are experimental.
 - Use a reroll item or an Edict on an unopened portal to change that choice without changing the others.
 - After a kill, chat shows how many monsters remain in the area, including monsters you haven't encountered yet. The final kill doesn't print a count.
 
@@ -24,6 +24,26 @@ Each sanctuary has healing, experience, stamina, and skill shrines, plus one ran
 Softcore death ends the run and resets the character to level one with its starting attributes and no invested or unspent stat or skill points. Run equipment and inventory are lost; the character receives and equips its class starting gear again. The current pool of areas is finite.
 
 Town Portal and Identify scrolls and tomes do not drop and are not sold by merchants. Only the new Tome of Rememberance base can receive depth upgrades; previous unique Tomes are not supported by these recipes.
+
+### Tome upgrades
+
+| Rune | Effect | Bonus at depths 20 / 40 / 60+ |
+| --- | --- | --- |
+| El | Magic find | 20% / 40% / 60%, continues to 99% |
+| Eld | Monster experience | 20% / 40% / 60%, continues to 99% |
+| Tir | All attributes | 3 / 6 / 9 |
+| Nef | Maximum life | 5% / 10% / 15% |
+| Eth | Maximum mana | 5% / 10% / 15% |
+| Ith | Faster cast rate | 5% / 10% / 15% |
+| Tal | Increased attack speed | 5% / 10% / 15% |
+| Ral | Faster run/walk | 5% / 10% / 15% |
+| Ort | Faster hit recovery | 8% / 16% / 24% |
+| Thul | Physical damage reduced | 1% / 2% / 3% |
+| Amn | Bonus attack rating | 10% / 20% / 30% |
+| Sol | Life stolen per hit | 1% / 2% / 3% |
+| Shael | Mana stolen per hit | 1% / 2% / 3% |
+
+Except for magic find and monster experience, upgrade bonuses cap at depth 60.
 
 ## Roguelike items
 
@@ -91,4 +111,4 @@ The launcher accepts a `ProjectD2\loot.filter` link only when it points to a reg
 
 The [release](https://github.com/epleaner/d2-roguelike/releases/latest) includes corresponding launcher and native source archives. Third-party notices are available from **Licenses** in the launcher. The launcher artwork contains an image from Diablo II, copyright Blizzard Entertainment. This fan-made project is not affiliated with or endorsed by Blizzard.
 
-Native run-depth effects are listed in `native-source/BH/RoguelikeDepthMagic.h`. Adding one also requires a compatible statless affix in the mod data and gameplay verification; editing the registry alone does not create an affix.
+Native run-depth effects are listed in `native-source/BH/RoguelikeDepthMagic.h`. Tome upgrades also require a compatible saved marker and cube recipe; equipment affixes additionally require authenticated statless affix rows. New effects need in-game and save/reload verification.

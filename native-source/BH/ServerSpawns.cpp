@@ -4118,9 +4118,13 @@ bool OwnedDepthCoefficients(UnitAny* player, DepthValues& coefficients,
                     coefficients[i] += bankedTome;
                     continue;
                 }
+                const bool legacyEffect =
+                    (effect.statId == 80 && effect.charmBit == 1u) ||
+                    (effect.statId == 85 && effect.charmBit == 2u);
                 const unsigned mask = bankedTome ? RoguelikeDepthMagic::BankMask(
                     effect.charmStatId,
-                    D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) : legacyMask;
+                    D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) :
+                    (legacyEffect ? legacyMask : 0u);
                 coefficients[i] += (mask & effect.charmBit) != 0;
             }
         }
@@ -10080,6 +10084,8 @@ bool HasCarriedDepthEffect(Inventory* inventory) {
                         D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) &
                     effect.charmBit) return true;
             }
+        // This only schedules a refresh for a legacy charm carrying its
+        // original MF/XP bits; it does not map those bits to registry entries.
         } else if (RoguelikeDepthMagic::LegacyCharmCode(text->szCode) &&
             RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
                 item, RoguelikeDepthMagic::kLegacyCharmStatId, 0))) {

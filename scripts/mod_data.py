@@ -341,12 +341,12 @@ def _allows_numeric_to_text_replacement(change, current):
     )
 
 
-def _replace(data, change, expected):
+def _replace(data, change, expected, *, reverting=False):
     lines, index, ci, current = _row(data, change["key_column"], change["key"], change["column"])
     if current != _cell(expected):
         raise ValueError("Expected cell differs from current value")
     if (_NUMBER.fullmatch(current.decode("cp1252")) and
-            not _NUMBER.fullmatch(change["value"]) and
+            not _NUMBER.fullmatch(change["value"]) and not reverting and
             not _allows_numeric_to_text_replacement(change, current)):
         raise ValueError("Numeric cell requires numeric replacement")
     line = lines[index]
@@ -555,6 +555,7 @@ def _validated_row_templates(operations, baseline):
     return operations
 
 _CUBE = "data/global/excel/cubemain.txt"
+_MAX_CUBE_RECIPES = 68
 _BASE_ITEM_TABLES = ("misc.txt", "armor.txt", "weapons.txt")
 _ITEM_CODE = re.compile(r"[a-z0-9]{3,4}\Z")
 _RECIPE_DESCRIPTION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{1,63}\Z")
@@ -1110,8 +1111,8 @@ class Store:
         return items
 
     def _render_recipes(self, data, recipes, tables):
-        if not isinstance(recipes, list) or len(recipes) > 64:
-            raise ValueError("Workspace supports at most 64 cube recipes")
+        if not isinstance(recipes, list) or len(recipes) > _MAX_CUBE_RECIPES:
+            raise ValueError(f"Workspace supports at most {_MAX_CUBE_RECIPES} cube recipes")
         normalized = [_recipe_spec(recipe) for recipe in recipes]
         if (normalized != recipes or
                 len({r["description"].casefold() for r in recipes}) != len(recipes)):
@@ -2297,12 +2298,13 @@ class Store:
         for edit in edits:
             target = tuple(edit[f] for f in ("table", "key_column", "key", "column"))
             table = edit["table"]
-            current[table] = _replace(current[table], edit, edit["expected"])
             if target in changes:
                 original = changes[target]["expected"]
             else:
                 _, _, _, original_bytes = _row(originals[table], edit["key_column"], edit["key"], edit["column"])
                 original = original_bytes.decode("cp1252")
+            current[table] = _replace(current[table], edit, edit["expected"],
+                                      reverting=target in changes and edit["value"] == original)
             if edit["value"] == original:
                 changes.pop(target, None)
             else:
@@ -2374,8 +2376,8 @@ class Store:
         monsters = state.get("monsters", [])
         normalized = _recipe_spec(recipe)
         updated = [*recipes, normalized]
-        if len(updated) > 64:
-            raise ValueError("Workspace supports at most 64 cube recipes")
+        if len(updated) > _MAX_CUBE_RECIPES:
+            raise ValueError(f"Workspace supports at most {_MAX_CUBE_RECIPES} cube recipes")
         self._render(baseline, state["changes"], updated, unique_items, skills, monsters,
                      legacy=self._legacy_rendering(state),
                      visual_assets=state.get("visual_assets", []),
@@ -2402,8 +2404,9 @@ class Store:
         if (state["workspace_revision"] != expected_revision or
                 state.get("recipes", []) != expected_recipes):
             raise ValueError("Recipe workspace changed")
-        if (not isinstance(recipes, list) or len(recipes) > 64 or
-                [_recipe_spec(recipe) for recipe in recipes] != recipes):
+        if not isinstance(recipes, list) or len(recipes) > _MAX_CUBE_RECIPES:
+            raise ValueError(f"Workspace supports at most {_MAX_CUBE_RECIPES} cube recipes")
+        if [_recipe_spec(recipe) for recipe in recipes] != recipes:
             raise ValueError("Invalid replacement recipe set")
         self._render(
             baseline, state["changes"], recipes, state.get("unique_items", []),

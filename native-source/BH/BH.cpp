@@ -64,12 +64,14 @@ namespace {
     void __stdcall AppendDepthTooltip(UnitAny* item, wchar_t* out, unsigned capacity);
     void AddDepthNameLines(UnitAny* item, wchar_t* name, unsigned capacity) {
         if (capacity > 4096) return;
-        wchar_t lines[256] = {};
-        AppendDepthTooltip(item, lines, 256);
-        const size_t lineLength = wcslen(lines);
         const size_t nameLength = wcsnlen_s(name, capacity);
-        if (!lineLength || nameLength == capacity ||
-            lineLength + nameLength + 1 > capacity) return;
+        if (nameLength == capacity || capacity - nameLength < 2) return;
+        wchar_t lines[1024] = {};
+        const unsigned available = static_cast<unsigned>(
+            std::min<size_t>(_countof(lines), capacity - nameLength));
+        AppendDepthTooltip(item, lines, available);
+        const size_t lineLength = wcslen(lines);
+        if (!lineLength) return;
         wmemmove(name + lineLength, name, nameLength + 1);
         wmemcpy(name, lines, lineLength);
     }
@@ -148,6 +150,25 @@ namespace {
         return item && base &&
             RoguelikeDepthMagic::TomeIdentity(item->dwQuality, base->szCode);
     }
+    const wchar_t* TomeDepthLabel(unsigned stat) {
+        switch (stat) {
+        case 80: return L"MF";
+        case 85: return L"XP";
+        case 39: return L"All Res";
+        case 0: return L"All Stats";
+        case 76: return L"Max Life";
+        case 77: return L"Max Mana";
+        case 105: return L"FCR";
+        case 93: return L"IAS";
+        case 96: return L"FRW";
+        case 99: return L"FHR";
+        case 36: return L"PDR";
+        case 119: return L"Attack Rating";
+        case 60: return L"Life Steal";
+        case 62: return L"Mana Steal";
+        default: return nullptr;
+        }
+    }
     void __stdcall AppendDepthTooltip(UnitAny* item, wchar_t* out, unsigned capacity) {
         if (!item || item->dwType != UNIT_ITEM || !item->pItemData || !out ||
             !capacity || capacity > 4096) return;
@@ -167,12 +188,23 @@ namespace {
         const unsigned legacyMask = charm && !bankedTome ?
             RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
                 item, RoguelikeDepthMagic::kLegacyCharmStatId, 0)) : 0;
+        if (bankedTome) {
+            constexpr wchar_t heading[] = L"Run depth bonuses\n";
+            constexpr size_t headingLength = _countof(heading) - 1;
+            if (headingLength + 1 > capacity - length) return;
+            wmemcpy(out + length, heading, headingLength + 1);
+            length += headingLength;
+        }
         unsigned depth = 0;
         bool depthLoaded = false;
         for (const auto& effect : RoguelikeDepthMagic::kEffects) {
+            const bool legacyMagicFind = effect.statId == 80 && effect.charmBit == 1u;
+            const bool legacyExperience = effect.statId == 85 && effect.charmBit == 2u;
             const unsigned charmMask = !effect.tomeIntrinsic && bankedTome ?
                 RoguelikeDepthMagic::BankMask(effect.charmStatId,
-                    D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) : legacyMask;
+                    D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) :
+                (!effect.tomeIntrinsic && (legacyMagicFind || legacyExperience) ?
+                    legacyMask : 0u);
             if (!(effect.tomeIntrinsic ? bankedTome :
                 RoguelikeDepthMagic::Matches(effect, data->wPrefix, data->wSuffix) ||
                 (charmMask & effect.charmBit))) continue;
@@ -181,9 +213,13 @@ namespace {
                 depthLoaded = true;
             }
             wchar_t line[128];
+            const wchar_t* label = bankedTome ? TomeDepthLabel(effect.statId) : nullptr;
+            if (!label) label = effect.tooltip;
+            const wchar_t* format = bankedTome ?
+                (effect.statId == 0 ? L"+%u %ls" : L"+%u%% %ls") :
+                L"+%u%% to %ls (based on run depth)";
             const int lineLength = _snwprintf_s(line, _countof(line), _TRUNCATE,
-                L"+%u%% to %ls (based on run depth)",
-                RoguelikeDepthMagic::Bonus(effect, 1, depth), effect.tooltip);
+                format, RoguelikeDepthMagic::Bonus(effect, 1, depth), label);
             if (lineLength < 0 || wcsstr(out, line)) continue;
             const bool separator = length && out[length - 1] != L'\n';
             if (static_cast<size_t>(lineLength) + (separator ? 1 : 0) + 2 >
