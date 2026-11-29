@@ -530,9 +530,13 @@ def _validated_row_templates(operations, baseline):
                 _localized_text(cells["*name"], "misc item name", 63)
                 display_name = entry.get("display_name")
                 if display_name is not None:
+                    is_tome = key == "rmt" and cells.get("type") == "rmch"
+                    is_inscription = (
+                        bool(re.fullmatch(r"fg(?:[1-9]|[a-d])", key)) and
+                        cells.get("type") == "rmin")
                     if (display_name != "\u00ffc4" + cells["*name"] or
-                            cells.get("type") != "rmch" or key != "rmt"):
-                        raise ValueError("Colored misc name must match the dedicated Tome type")
+                            not (is_tome or is_inscription)):
+                        raise ValueError("Colored misc name requires the dedicated Tome or inscription type")
                     _localized_text(display_name, "misc display name", 63)
                 localizations = entry.get("localizations")
                 if localizations is not None:

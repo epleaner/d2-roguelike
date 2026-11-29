@@ -3083,6 +3083,8 @@ std::string ArenaRegionMismatchDetail(int cave, const BYTE* region,
         std::to_string(slot.configuredRow.dwMonDen[0]) + ")";
 }
 
+std::uint64_t AuthoredMapTiles(const sgptDataTable& table, int target);
+
 json InspectLevels(void* game, UnitAny* player, const Pending& request) {
     if (!ObservationTelemetry::MatchesContext(request.expectedEpoch, game, player))
         return {{"ok", false}, {"code", "stale_epoch"}, {"request_id", request.id}};
@@ -3164,6 +3166,7 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
         json entry = {{"level", cave}, {"allocated", status.targetFound},
             {"room2_generated", status.generated}, {"fresh", fresh},
             {"monster_region_allocated", candidateRegion != nullptr}};
+        entry["authored_map_tiles"] = AuthoredMapTiles(*table, cave);
         entry["consumed"] = rolled;
         entry["magic_find"] = rolled ? json(zoneSlots[cave].magicFind) : json(nullptr);
         entry["run_level"] = rolled && zoneSlots[cave].depth ?
@@ -10049,7 +10052,10 @@ bool HasCampaignThemes(const sgptDataTable& table) {
         acts |= RoguelikeProgression::ActBit(ArenaTheme(table, level));
     return acts == RoguelikeProgression::allCampaignActs;
 }
-using ArenaLayouts = std::array<int, 255>;
+struct ArenaLayouts {
+    std::array<int, 255> ids{};
+    std::array<bool, 255> summit{};
+};
 bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts) {
     // Compiled LvlPrest: LevelId=0x04, Files=0x40, File1=0x44 (60 bytes).
     constexpr size_t size = 0x1B0;
@@ -10057,13 +10063,13 @@ bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts) {
     if (!presets || table.dwLvlPrestRecs < 121 || table.dwLvlPrestRecs > 8192 ||
         !Readable(presets, size * table.dwLvlPrestRecs)) return false;
     std::array<std::string_view, 121> files{};
-    layouts.fill(-1);
+    layouts.ids.fill(-1);
     unsigned count = 0, populated = 0;
     for (DWORD i = 0; i < table.dwLvlPrestRecs; ++i) {
         const BYTE* row = presets + size * i;
         const DWORD level = *reinterpret_cast<const DWORD*>(row + 4);
         if (!IsRunArenaLevel(level)) continue;
-        if (layouts[level] >= 0 || *reinterpret_cast<const DWORD*>(row + 0x40) != 1)
+        if (layouts.ids[level] >= 0 || *reinterpret_cast<const DWORD*>(row + 0x40) != 1)
             return false;
         const char* path = reinterpret_cast<const char*>(row + 0x44);
         const size_t length = strnlen_s(path, 60);
@@ -10071,7 +10077,8 @@ bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts) {
             return false;
         const std::string_view file(path, length);
         const auto match = std::find(files.begin(), files.begin() + count, file);
-        layouts[level] = static_cast<int>(match - files.begin());
+        layouts.ids[level] = static_cast<int>(match - files.begin());
+        layouts.summit[level] = _stricmp(path, "Expansion/mountaintop/RogC-arreattop.ds1") == 0;
         if (match == files.begin() + count) files[count++] = file;
         ++populated;
     }
@@ -10085,14 +10092,35 @@ RoguelikeProgression::FreshArenas FreshOfferArenas(UnitAny* player,
     for (int target = 13; target <= 254; ++target) {
         if (target == 17) target = 138;
         if ((!offered || !(*offered)[target]) &&
-            FreshRunArenaAvailable(player, target))
+            FreshRunArenaAvailable(player, target)) {
+            const auto tiles = AuthoredMapTiles(table, target);
             fresh.Add({target, themed ? ArenaTheme(table, target) : 0u,
-                layouts ? (*layouts)[target] : -1,
-                RoguelikePortalLabels::IsNonLargeMap(AuthoredMapTiles(table, target))});
+                layouts ? layouts->ids[target] : -1,
+                RoguelikePortalLabels::IsNonLargeMap(tiles),
+                tiles > 0 && tiles <= 144, layouts && layouts->summit[target]});
+        }
     }
     fresh.Shuffle(random);
     return fresh;
 }
+RoguelikeProgression::ArenaUsage ArenaUsageForZone(Pending::ZoneKind kind) {
+    using RoguelikeProgression::ArenaUsage;
+    if (kind == Pending::ZoneKind::Forge) return ArenaUsage::Summit;
+    if (kind == Pending::ZoneKind::Merchant || kind == Pending::ZoneKind::Shrine ||
+        kind == Pending::ZoneKind::Chest) return ArenaUsage::TinyEvent;
+    return ArenaUsage::Combat;
+}
+int TakeZoneArena(RoguelikeProgression::FreshArenas& fresh,
+    const Pending::Zone& zone, bool themed, unsigned sourceAct,
+    std::minstd_rand& random) {
+    const auto usage = ArenaUsageForZone(zone.kind);
+    const bool sparse = zone.kind == Pending::ZoneKind::Monster &&
+        RoguelikePortalLabels::IsSparseDensity(zone.density);
+    return fresh.TakeLayout(usage == RoguelikeProgression::ArenaUsage::Combat ?
+        (themed ? sourceAct : 0u) : 5u, random, sparse, usage);
+}
+
+
 
 void OfferChoices(void* game, int level, const RunLayout* supplied) {
     runChoicePlacementPending.store(false, std::memory_order_release);
@@ -10181,10 +10209,22 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
             if (!createdCount) runError = "stock map-affix roll failed: " + rollError;
             return;
         }
-        if (forgeOffered && index == forgeIndex) zone = forgeOfferZone;
-        const bool preferNonLarge = zone.kind == Pending::ZoneKind::Monster &&
-            RoguelikePortalLabels::IsSparseDensity(zone.density);
-        const int target = fresh.TakeLayout(themed ? sourceAct : 0u, random, preferNonLarge);
+        int target = 0;
+        if (forgeOffered && index == forgeIndex) {
+            target = TakeZoneArena(fresh, forgeOfferZone, themed, sourceAct, random);
+            if (target) zone = forgeOfferZone;
+        }
+        if (!target) target = TakeZoneArena(fresh, zone, themed, sourceAct, random);
+        if (!target && ArenaUsageForZone(zone.kind) ==
+                RoguelikeProgression::ArenaUsage::TinyEvent) {
+            if (!RollChoiceZone(game, 0, progressed, encounter, densityBaseline,
+                    random, zone, rollError, marketAllowed, Pending::ZoneKind::Monster,
+                    themed ? acts : 0, &sourceAct)) {
+                if (!createdCount) runError = "fallback monster roll failed: " + rollError;
+                return;
+            }
+            target = TakeZoneArena(fresh, zone, themed, sourceAct, random);
+        }
         if (!target) {
             if (!createdCount) runError = "no eligible destination for the rolled encounter";
             return;
@@ -10224,8 +10264,7 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
             zone.kind != Pending::ZoneKind::Merchant;
     }
 }
-// Effect-specific rerolls keep the selected destination; the original Talisman
-// still replaces it with a newly rolled destination.
+// Event rerolls can replace a destination when its layout cannot host the event.
 bool RerollZoneKind(RoguelikeLoot::RerollEffect effect,
     Pending::ZoneKind& kind) {
     switch (effect) {
@@ -10400,7 +10439,9 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
                 &sourceAct)) return false;
         const bool preferNonLarge = newZone.kind == Pending::ZoneKind::Monster &&
             RoguelikePortalLabels::IsSparseDensity(newZone.density);
-        newTarget = fresh.TakeLayout(themed ? sourceAct : 0u, random, preferNonLarge);
+        const auto usage = ArenaUsageForZone(newZone.kind);
+        newTarget = fresh.TakeLayout(usage == RoguelikeProgression::ArenaUsage::Combat ?
+            (themed ? sourceAct : 0u) : 5u, random, preferNonLarge, usage);
         if (!newTarget) return false;
         newZone.level = newTarget;
     } else {
@@ -10421,6 +10462,19 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
             if (!RollChoiceZone(game, oldTarget, choice->zoneJob->depth,
                     encounter, densityBaseline, random, newZone, error,
                     !marketAlreadyOffered, zoneKind, themed ? acts : 0)) return false;
+            if (ArenaUsageForZone(zoneKind) == RoguelikeProgression::ArenaUsage::TinyEvent &&
+                (!themeTable || !AuthoredMapTiles(*themeTable, oldTarget) ||
+                 AuthoredMapTiles(*themeTable, oldTarget) > 144)) {
+                ArenaLayouts layouts{};
+                if (!themeTable || (themed && !ReadArenaLayouts(*themeTable, layouts)))
+                    return false;
+                auto fresh = FreshOfferArenas(player, random, *themeTable, themed,
+                    themed ? &layouts : nullptr, &offered);
+                newTarget = fresh.TakeLayout(5u, random, false,
+                    RoguelikeProgression::ArenaUsage::TinyEvent);
+                if (!newTarget) return false;
+                newZone.level = newTarget;
+            }
         } else if (RerollRewardFocus(effect, rewardFocus)) {
             if (choice->zoneJob->kind != Pending::ZoneKind::Monster &&
                 !BossZone(choice->zoneJob->kind)) return false;
@@ -10448,7 +10502,7 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
     if (!ConsumeRunItem(game, player, item, itemText->szCode)) return false;
     {
         std::lock_guard<std::mutex> lock(mutex);
-        if (effect == RoguelikeLoot::RerollEffect::Random) {
+        if (newTarget != oldTarget) {
             choice->triggerJob = newTarget;
             runRetiredDestinations[oldTarget] = true;
         }

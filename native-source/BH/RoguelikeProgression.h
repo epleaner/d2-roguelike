@@ -30,11 +30,15 @@ constexpr unsigned ActBit(unsigned act) noexcept {
     return act < 5 ? 1u << act : 0u;
 }
 
+enum class ArenaUsage { Combat, TinyEvent, Summit };
+
 struct ArenaSlot {
     int level = 0;
     unsigned act = 0;
     int layout = -1;
     bool nonLarge = false;
+    bool tiny = false;
+    bool summit = false;
 };
 
 // Callers shuffle the slots once. Reserving a slot cannot consume any of the
@@ -52,18 +56,22 @@ public:
     unsigned AvailableActs() const {
         unsigned acts = 0;
         for (std::size_t i = 0; i < count_; ++i)
-            if (slots_[i].level) acts |= ActBit(slots_[i].act);
+            if (slots_[i].level && !slots_[i].summit) acts |= ActBit(slots_[i].act);
         return acts;
     }
     // The first slot for a chosen layout in the shuffled list is itself uniform.
     template <class Random>
-    int TakeLayout(unsigned act, Random& random, bool preferNonLarge = false) {
+    int TakeLayout(unsigned act, Random& random, bool preferNonLarge = false,
+        ArenaUsage usage = ArenaUsage::Combat) {
         std::array<bool, 121> seen{};
         ArenaSlot* selected = nullptr;
         unsigned totalWeight = 0;
         for (std::size_t i = 0; i < count_; ++i) {
             auto& slot = slots_[i];
-            if (!slot.level || slot.act != act || seen[slot.layout]) continue;
+            if (!slot.level || (act < 5 && slot.act != act) || seen[slot.layout] ||
+                (usage == ArenaUsage::Summit ? !slot.summit :
+                    slot.summit || (usage == ArenaUsage::TinyEvent && !slot.tiny)))
+                continue;
             seen[slot.layout] = true;
             const unsigned weight = preferNonLarge && slot.nonLarge ? 3u : 1u;
             totalWeight += weight;

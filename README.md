@@ -27,7 +27,7 @@ Town Portal and Identify scrolls and tomes do not drop and are not sold by merch
 
 ### Tome upgrades
 
-Forge portals appear among the random route choices. A Forge offers up to three distinct upgrades that the Tome does not already have. Activate one to receive its inscription; the other choices become inactive and the next portals open.
+Forge portals appear among the random route choices. On the Ancients' Summit, choose one of up to three **Inscription of Rememberance** objects, each offering a distinct upgrade the Tome does not already have. Activate one to receive its gold-named inscription; the other choices become inactive and the next portals open.
 
 | Inscription | Effect | Bonus at depths 20 / 40 / 60+ |
 | --- | --- | --- |
@@ -99,11 +99,13 @@ Windows may warn about the launcher because it is unsigned. **If you have v0.8.3
 
 Use **Save and Exit** to pause a run. Load the same character in a new Single Player game and click **Return to the Abyss**. An interrupted area starts over, and items left on the ground are not saved.
 
+**Compatibility with earlier releases:** Characters carrying an inscription from before v0.8.21 may fail to load with “bad inventory data.” Existing saves are not deleted or automatically migrated. Back them up before updating.
+
 After a Softcore death, return to town and a new entrance opens automatically. Close the game completely before using the launcher again.
 
 ## Updates and troubleshooting
 
-The launcher checks for mod updates when you click **Play**. If the update service is unavailable, it reports the error and can still launch a valid existing installation. Updates preserve character saves and route snapshots.
+The launcher checks for mod updates when you click **Play**. If the update service is unavailable, it reports the error and can still launch a valid existing installation. Updates retain character saves and route snapshots on disk, but see the inscription compatibility warning above before updating.
 
 The launcher checks the game files against the supported version. If it rejects your installation, check that it is S14 Patch #2 and that you selected the full Diablo II folder, not just `ProjectD2`. Use a short path containing only ASCII characters.
 

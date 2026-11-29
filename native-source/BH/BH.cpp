@@ -10,7 +10,6 @@
 #include "ObservationTelemetry.h"
 #include "CombatTelemetry.h"
 #include "RoguelikeDepthMagic.h"
-#include "RoguelikeProgression.h"
 
 #include <cstring>
 #include <cwchar>
@@ -39,18 +38,8 @@ namespace {
         if (!item || item->dwType != UNIT_ITEM || !item->pItemData) return false;
         const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
         if (!text) return false;
-        if (RoguelikeDepthMagic::TomeIdentity(
-                item->pItemData->dwQuality, text->szCode)) return true;
-        if (item->pItemData->dwQuality != 2) return false;
-        for (unsigned effect = 0;
-             effect < RoguelikeProgression::forgeEffectCount; ++effect) {
-            const char* code = RoguelikeProgression::ForgeToken(
-                static_cast<RoguelikeProgression::ForgeEffect>(effect));
-            if (!memcmp(text->szCode, code, 3) &&
-                (text->szCode[3] == ' ' || text->szCode[3] == '\0'))
-                return true;
-        }
-        return false;
+        return RoguelikeDepthMagic::TomeIdentity(
+            item->pItemData->dwQuality, text->szCode);
     }
     void __declspec(naked) NormalTomeAffixIntercept() {
         __asm {
@@ -164,20 +153,20 @@ namespace {
     }
     const wchar_t* TomeDepthLabel(unsigned stat) {
         switch (stat) {
-        case 80: return L"MF";
-        case 85: return L"XP";
-        case 39: return L"All Res";
-        case 0: return L"All Stats";
-        case 76: return L"Max Life";
-        case 77: return L"Max Mana";
-        case 105: return L"FCR";
-        case 93: return L"IAS";
-        case 96: return L"FRW";
-        case 99: return L"FHR";
-        case 36: return L"PDR";
-        case 119: return L"Attack Rating";
-        case 60: return L"Life Steal";
-        case 62: return L"Mana Steal";
+        case 80: return L"%u%% Better Chance of Getting Magic Items";
+        case 85: return L"+%u%% to Experience Gained";
+        case 39: return L"All Resistances +%u";
+        case 0: return L"+%u to All Attributes";
+        case 76: return L"Increase Maximum Life %u%%";
+        case 77: return L"Increase Maximum Mana %u%%";
+        case 105: return L"%u%% Faster Cast Rate";
+        case 93: return L"%u%% Increased Attack Speed";
+        case 96: return L"%u%% Faster Run/Walk";
+        case 99: return L"%u%% Faster Hit Recovery";
+        case 36: return L"Physical Damage Reduced by %u%%";
+        case 119: return L"%u%% Bonus to Attack Rating";
+        case 60: return L"%u%% Life Stolen per Hit";
+        case 62: return L"%u%% Mana Stolen per Hit";
         default: return nullptr;
         }
     }
@@ -201,7 +190,7 @@ namespace {
             RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
                 item, RoguelikeDepthMagic::kLegacyCharmStatId, 0)) : 0;
         if (bankedTome) {
-            constexpr wchar_t heading[] = L"Run depth bonuses\n";
+            constexpr wchar_t heading[] = L"\u00ffc8Based on run depth\u00ffc0\n";
             constexpr size_t headingLength = _countof(heading) - 1;
             if (headingLength + 1 > capacity - length) return;
             wmemcpy(out + length, heading, headingLength + 1);
@@ -228,10 +217,10 @@ namespace {
             const wchar_t* label = bankedTome ? TomeDepthLabel(effect.statId) : nullptr;
             if (!label) label = effect.tooltip;
             const wchar_t* format = bankedTome ?
-                (effect.statId == 0 ? L"+%u %ls" : L"+%u%% %ls") :
+                label :
                 L"+%u%% to %ls (based on run depth)";
             const int lineLength = _snwprintf_s(line, _countof(line), _TRUNCATE,
-                format, RoguelikeDepthMagic::Bonus(effect, 1, depth), label);
+                format, RoguelikeDepthMagic::Bonus(effect, 1, depth), effect.tooltip);
             if (lineLength < 0 || wcsstr(out, line)) continue;
             const bool separator = length && out[length - 1] != L'\n';
             if (static_cast<size_t>(lineLength) + (separator ? 1 : 0) + 2 >
