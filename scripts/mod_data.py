@@ -509,8 +509,11 @@ def _validated_row_templates(operations, baseline):
                     raise ValueError("Invalid template target")
                 if "template_key" in entry and (
                         path != "data/global/excel/misc.txt" or
-                        entry["key"] != "rmt" or entry["template_key"] != "cm2"):
-                    raise ValueError("Only the Tome can clone a distinct Misc source row")
+                        not _ITEM_CODE.fullmatch(entry["key"]) or
+                        entry["template_key"] != "cm2" or
+                        (entry["key"] != "rmt" and
+                         not re.fullmatch(r"fg(?:[1-9]|[a-d])", entry["key"]))):
+                    raise ValueError("Only the Tome and Forge token misc rows may clone the stock charm")
                 _cell(entry["key"])
                 if not entry["key"]:
                     raise ValueError("Empty template target key")

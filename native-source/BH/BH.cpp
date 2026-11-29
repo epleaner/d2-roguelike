@@ -10,6 +10,7 @@
 #include "ObservationTelemetry.h"
 #include "CombatTelemetry.h"
 #include "RoguelikeDepthMagic.h"
+#include "RoguelikeProgression.h"
 
 #include <cstring>
 #include <cwchar>
@@ -37,8 +38,19 @@ namespace {
     bool __stdcall SkipNormalTomeAffix(UnitAny* item) {
         if (!item || item->dwType != UNIT_ITEM || !item->pItemData) return false;
         const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
-        return text && RoguelikeDepthMagic::TomeIdentity(
-            item->pItemData->dwQuality, text->szCode);
+        if (!text) return false;
+        if (RoguelikeDepthMagic::TomeIdentity(
+                item->pItemData->dwQuality, text->szCode)) return true;
+        if (item->pItemData->dwQuality != 2) return false;
+        for (unsigned effect = 0;
+             effect < RoguelikeProgression::forgeEffectCount; ++effect) {
+            const char* code = RoguelikeProgression::ForgeToken(
+                static_cast<RoguelikeProgression::ForgeEffect>(effect));
+            if (!memcmp(text->szCode, code, 3) &&
+                (text->szCode[3] == ' ' || text->szCode[3] == '\0'))
+                return true;
+        }
+        return false;
     }
     void __declspec(naked) NormalTomeAffixIntercept() {
         __asm {

@@ -100,7 +100,7 @@ struct Pending {
     int triggerSource = 0;
     std::uint64_t runSerial = 0;
     DWORD portalReplacementId = 0; // Internal choice only; never a caller-supplied RPC.
-    enum class ZoneKind : BYTE { Monster, Boss, Merchant, Shrine, Chest };
+    enum class ZoneKind : BYTE { Monster, Boss, Merchant, Shrine, Chest, Forge };
     using RewardFocus = RoguelikeLoot::RewardFocus;
     struct Zone {
         int level, classId, monsterLevel, density, magicFind;
@@ -116,6 +116,12 @@ struct Pending {
         int densityBaseline = 0;
         std::array<int, 4> monsterClasses{};
         unsigned monsterClassCount = 0;
+        std::array<std::uint8_t, 3> forgeEffects{};
+        std::array<DWORD, 3> forgeObjectIds{};
+        unsigned forgeCount = 0;
+        int forgeSelection = -1;
+        bool forgeTokenDropped = false;
+        DWORD forgeTokenId = 0;
     };
     std::optional<Zone> zoneJob;
     bool retireJob = false, retireCommit = false;
@@ -182,6 +188,12 @@ struct ZoneSlot {
     int selectedClassId = -1;
     std::array<int, 4> selectedMonsterClasses{};
     unsigned selectedMonsterClassCount = 0;
+    std::array<std::uint8_t, 3> forgeEffects{};
+    std::array<DWORD, 3> forgeObjectIds{};
+    unsigned forgeCount = 0;
+    int forgeSelection = -1;
+    bool forgeTokenDropped = false;
+    DWORD forgeTokenId = 0;
 };
 std::array<ZoneSlot, 255> zoneSlots{};
 LevelsTxt* zoneRows = nullptr;
@@ -390,7 +402,7 @@ struct RunOwnedObject {
     Room1* room = nullptr;
     Room2* room2 = nullptr;
     Level* level = nullptr;
-    DWORD unitId = 0, playerId = 0, area = 0;
+    DWORD unitId = 0, playerId = 0, area = 0, classId = 0;
 };
 constexpr size_t kRunOwnedObjectCapacity = 512;
 std::array<RunOwnedObject, kRunOwnedObjectCapacity> runOwnedObjects{};
@@ -398,11 +410,14 @@ size_t runOwnedObjectCount = 0;
 bool RemoveOwnedObject(void* game, UnitAny* player, DWORD id, UnitAny* expected,
     const char** failureReason = nullptr, bool commit = true);
 bool ReleaseSelectedTarget(UnitAny* player);
+void ForgetRunOwnedObject(void* game, DWORD id, UnitAny* expected);
+bool RunOwnedObjectMatches(void* game, const RunOwnedObject& owned,
+    UnitAny* object);
 void* originalUnitName = nullptr;
 bool unitNameInstalled = false;
 wchar_t* __cdecl NamedChoice(UnitAny* unit) {
     if (!unit || !Readable(unit, sizeof(UnitAny)) || unit->dwType != UNIT_OBJECT ||
-        unit->dwTxtFileNo != 60) return nullptr;
+        (unit->dwTxtFileNo != 60 && unit->dwTxtFileNo != 193)) return nullptr;
     UnitAny* player = D2CLIENT_GetPlayerUnit();
     if (!player || !Readable(player, sizeof(UnitAny)) || player->dwType != UNIT_PLAYER ||
         !Readable(player->pPath, sizeof(Path)) ||
@@ -2384,6 +2399,56 @@ json DropStarterMisc(void* game, UnitAny* player, UnitAny* zombie,
     }
     return {{"ok", true}, {"item_id", item->dwUnitId}};
 }
+json DropForgeToken(void* game, UnitAny* player, unsigned effect,
+    int itemLevel, DWORD entropy) {
+    if (effect >= RoguelikeProgression::forgeEffectCount)
+        return Failure("Forge token effect is outside the registry");
+    const char* code = RoguelikeProgression::ForgeToken(
+        static_cast<RoguelikeProgression::ForgeEffect>(effect));
+    if (!code) return Failure("Forge token code is not registered");
+    const char packedCode[4] = {code[0], code[1], code[2], ' '};
+    DWORD itemCode = 0;
+    memcpy(&itemCode, packedCode, sizeof(itemCode));
+    D2ItemDataTbl* bases = nullptr;
+    sgptDataTable* records = nullptr;
+    if (!RewardTables(bases, records))
+        return Failure("Forge token item tables unavailable");
+    int baseId = -1;
+    const ItemsTxt* base = D2COMMON_GetItemTextFromItemCode(itemCode, &baseId);
+    const int miscOffset = bases->nWeaponsTxtRecordCount +
+        bases->nArmorTxtRecordCount;
+    if (!Readable(base, sizeof(ItemsTxt)) || baseId < miscOffset ||
+        baseId >= bases->nItemsTxtRecordCount ||
+        base != bases->pItemsTxt + baseId || base->dwcode != itemCode)
+        return Failure("Forge token lookup did not resolve the expected misc row");
+    if (memcmp(base->szCode, packedCode, 3) ||
+        (base->szCode[3] != ' ' && base->szCode[3] != '\0'))
+        return Failure("Forge token row code differs from requested three-byte code");
+    if (base->bspawnable)
+        return Failure("Forge token base is spawnable");
+    if (!RewardQualityAllowed(bases, records, baseId, 2))
+        return Failure("Forge token base does not allow normal quality");
+    json dropped = DropStarterMisc(game, player, nullptr, itemLevel, entropy,
+        packedCode);
+    if (!dropped.value("ok", false) || !dropped.contains("item_id"))
+        return dropped;
+    const DWORD id = dropped["item_id"].get<DWORD>();
+    UnitAny* item = FindRolledItem(game, id);
+    const ItemsTxt* actual = item && Readable(item, sizeof(UnitAny)) ?
+        D2COMMON_GetItemText(item->dwTxtFileNo) : nullptr;
+    if (!item || !Readable(item->pItemData, sizeof(ItemData)) ||
+        !Readable(actual, sizeof(ItemsTxt)) ||
+        item->dwMode != ITEM_MODE_ON_GROUND ||
+        item->dwTxtFileNo != static_cast<DWORD>(baseId) ||
+        actual->dwcode != itemCode || item->pItemData->dwQuality != 2) {
+        json failure = Failure("Forge token constructor changed base or ground state");
+        failure["cleanup_uncertain"] = !item || !RemoveRolledItem(game, player, item);
+        return failure;
+    }
+    dropped["effect"] = effect;
+    dropped["code"] = std::string(code, 3);
+    return dropped;
+}
 json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
     int quality, bool starter, DWORD entropy, int sockets = 0,
     UnitAny* dropper = nullptr,
@@ -3112,6 +3177,27 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
         entry["monster_classes"] = std::move(monsterClasses);
         entry["zone_affixes"] = rolled && zoneSlots[cave].depth ?
             ZoneAffixReceipt(zoneSlots[cave].affixes) : json(nullptr);
+        json forgeState = nullptr;
+        if (rolled && zoneSlots[cave].kind == Pending::ZoneKind::Forge) {
+            const ZoneSlot& forge = zoneSlots[cave];
+            json offers = json::array();
+            for (unsigned index = 0; index < forge.forgeCount && index < 3; ++index) {
+                const unsigned effect = forge.forgeEffects[index];
+                if (effect >= RoguelikeProgression::forgeEffectCount)
+                    return Failure("Forge offer effect is outside the token registry");
+                offers.push_back({{"effect", effect},
+                    {"token_code", std::string(
+                        RoguelikeProgression::ForgeToken(
+                            static_cast<RoguelikeProgression::ForgeEffect>(effect)),
+                        3)},
+                    {"object_id", forge.forgeObjectIds[index]}});
+            }
+            forgeState = {{"offers", std::move(offers)},
+                {"selection", forge.forgeSelection},
+                {"token_dropped", forge.forgeTokenDropped},
+                {"token_id", forge.forgeTokenId}};
+        }
+        entry["forge"] = std::move(forgeState);
         if (status.targetFound) {
             // S13 D2Common DRLG RVA 2E2C0 reads these two idle-unload gates.
             // They are observations, not proof that adjacent rooms can unload.
@@ -4050,6 +4136,229 @@ bool IsBankedTomeItem(const ItemData* item, const ItemsTxt* base) {
     return item && base &&
         RoguelikeDepthMagic::TomeIdentity(item->dwQuality, base->szCode);
 }
+bool ForgeEligibleEffects(UnitAny* player,
+    std::array<bool, RoguelikeProgression::forgeEffectCount>& excluded,
+    std::string& error) {
+    excluded.fill(false);
+    Inventory* inventory = player ? player->pInventory : nullptr;
+    if (!Readable(inventory, sizeof(Inventory)) ||
+        inventory->dwSignature != 0x01020304 || inventory->pOwner != player) {
+        error = "Forge inventory ownership invalid";
+        return false;
+    }
+    unsigned visited = 0, tomeCount = 0;
+    for (UnitAny* item = D2COMMON_GetItemFromInventory(inventory); item;
+         item = D2COMMON_GetNextItemFromInventory(item)) {
+        if (++visited > 4096 || !Readable(item, sizeof(UnitAny)) ||
+            item->dwType != UNIT_ITEM ||
+            !Readable(item->pItemData, sizeof(ItemData)) ||
+            item->pItemData->pOwnerInventory != inventory) {
+            error = "Forge inventory item chain invalid";
+            return false;
+        }
+        const ItemData* data = item->pItemData;
+        if (data->NodePage != NODEPAGE_STORAGE ||
+            item->dwMode != ITEM_MODE_INV_STASH_CUBE_STORE) continue;
+        const bool carried = data->ItemLocation == STORAGE_INVENTORY ||
+            data->ItemLocation == STORAGE_CUBE;
+        if (!carried && data->ItemLocation != STORAGE_STASH) continue;
+        const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
+        if (!Readable(text, sizeof(ItemsTxt))) {
+            error = "Forge inventory item base unreadable";
+            return false;
+        }
+        for (unsigned effect = 0;
+             effect < RoguelikeProgression::forgeEffectCount; ++effect) {
+            const char* token = RoguelikeProgression::ForgeToken(
+                static_cast<RoguelikeProgression::ForgeEffect>(effect));
+            if (data->dwQuality == 2 && !memcmp(text->szCode, token, 3) &&
+                (text->szCode[3] == ' ' || text->szCode[3] == '\0'))
+                excluded[effect] = true;
+        }
+        if (!carried || !IsBankedTomeItem(data, text)) continue;
+        if (++tomeCount > 1) {
+            error = "multiple owned normal Tomes make Forge eligibility ambiguous";
+            return false;
+        }
+        constexpr unsigned registryEffects[] = {
+            0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
+        };
+        for (unsigned effect = 0;
+             effect < RoguelikeProgression::forgeEffectCount; ++effect) {
+            const auto& registered =
+                RoguelikeDepthMagic::kEffects[registryEffects[effect]];
+            if (RoguelikeDepthMagic::BankMask(registered.charmStatId,
+                    D2COMMON_GetUnitStat(item, registered.charmStatId, 0)) &
+                registered.charmBit)
+                excluded[effect] = true;
+        }
+    }
+    if (visited != inventory->dwItemCount) {
+        error = "Forge inventory item count mismatch";
+        return false;
+    }
+    for (const ZoneSlot& zone : zoneSlots)
+        if (zone.configured && zone.kind == Pending::ZoneKind::Forge &&
+            zone.forgeTokenDropped && zone.forgeSelection >= 0 &&
+            static_cast<unsigned>(zone.forgeSelection) < excluded.size())
+            excluded[static_cast<unsigned>(zone.forgeSelection)] = true;
+    error.clear();
+    return tomeCount == 1;
+}
+bool ForgeAwardResolved(UnitAny* player, unsigned effect,
+    bool& resolved, std::string& error) {
+    resolved = false;
+    if (effect >= RoguelikeProgression::forgeEffectCount) {
+        error = "Forge selection is outside the effect registry";
+        return false;
+    }
+    Inventory* inventory = player ? player->pInventory : nullptr;
+    if (!Readable(inventory, sizeof(Inventory)) ||
+        inventory->dwSignature != 0x01020304 || inventory->pOwner != player) {
+        error = "Forge award inventory ownership invalid";
+        return false;
+    }
+    constexpr unsigned registryEffects[] = {
+        0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
+    };
+    unsigned visited = 0, tomeCount = 0;
+    bool ownedToken = false, markerApplied = false;
+    for (UnitAny* item = D2COMMON_GetItemFromInventory(inventory); item;
+         item = D2COMMON_GetNextItemFromInventory(item)) {
+        if (++visited > 4096 || !Readable(item, sizeof(UnitAny)) ||
+            item->dwType != UNIT_ITEM ||
+            !Readable(item->pItemData, sizeof(ItemData)) ||
+            item->pItemData->pOwnerInventory != inventory) {
+            error = "Forge award inventory item chain invalid";
+            return false;
+        }
+        const ItemData* data = item->pItemData;
+        if (data->NodePage != NODEPAGE_STORAGE ||
+            item->dwMode != ITEM_MODE_INV_STASH_CUBE_STORE) continue;
+        if (data->ItemLocation != STORAGE_INVENTORY &&
+            data->ItemLocation != STORAGE_CUBE &&
+            data->ItemLocation != STORAGE_STASH) continue;
+        const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
+        if (!Readable(text, sizeof(ItemsTxt))) {
+            error = "Forge award item base unreadable";
+            return false;
+        }
+        const char* token = RoguelikeProgression::ForgeToken(
+            static_cast<RoguelikeProgression::ForgeEffect>(effect));
+        ownedToken = ownedToken ||
+            (data->dwQuality == 2 && !memcmp(text->szCode, token, 3) &&
+             (text->szCode[3] == ' ' || text->szCode[3] == '\0'));
+        if (!IsBankedTomeItem(data, text)) continue;
+        if (++tomeCount > 1) {
+            error = "multiple owned normal Tomes make Forge reconciliation ambiguous";
+            return false;
+        }
+        const auto& registered =
+            RoguelikeDepthMagic::kEffects[registryEffects[effect]];
+        markerApplied =
+            (RoguelikeDepthMagic::BankMask(registered.charmStatId,
+                D2COMMON_GetUnitStat(item, registered.charmStatId, 0)) &
+                registered.charmBit) != 0;
+    }
+    if (visited != inventory->dwItemCount) {
+        error = "Forge award inventory item count mismatch";
+        return false;
+    }
+    resolved = ownedToken || markerApplied;
+    error.clear();
+    return true;
+}
+bool ReconcileForgeAward(void* game, UnitAny* player, ZoneSlot& zone,
+    std::string& error) {
+    if (!RoguelikeProgression::ForgeChoiceReopensPortals(
+            zone.forgeSelection, zone.forgeTokenDropped) ||
+        static_cast<unsigned>(zone.forgeSelection) >=
+            RoguelikeProgression::forgeEffectCount ||
+        !zone.forgeTokenId) {
+        error = "Forge has an uncertain committed selection";
+        return false;
+    }
+    const unsigned effect = static_cast<unsigned>(zone.forgeSelection);
+    UnitAny* previous = FindRolledItem(game, zone.forgeTokenId);
+    if (previous) {
+        if (previous->dwType == UNIT_ITEM &&
+            !Readable(previous->pItemData, sizeof(ItemData))) {
+            error = "saved Forge token item data is unreadable";
+            return false;
+        }
+        if (previous->dwType == UNIT_ITEM &&
+            previous->pItemData->dwQuality == 2) {
+            const ItemsTxt* base = D2COMMON_GetItemText(previous->dwTxtFileNo);
+            if (!Readable(base, sizeof(ItemsTxt))) {
+                error = "saved Forge token base is unreadable";
+                return false;
+            }
+            const char* code = RoguelikeProgression::ForgeToken(
+                static_cast<RoguelikeProgression::ForgeEffect>(effect));
+            if (!memcmp(base->szCode, code, 3) &&
+                (base->szCode[3] == ' ' || base->szCode[3] == '\0')) {
+                error.clear();
+                return true;
+            }
+        }
+    }
+    bool resolved = false;
+    if (!ForgeAwardResolved(player, effect, resolved, error)) return false;
+    if (resolved) {
+        error.clear();
+        return true;
+    }
+    const int playerLevel = MarketCharacterLevel();
+    if (playerLevel < 1 || playerLevel > 99) {
+        error = "Forge token reissue level is invalid";
+        return false;
+    }
+    const DWORD entropy = GetTickCount() ^ player->dwUnitId ^
+        zone.forgeTokenId ^ static_cast<DWORD>(runActiveSerial);
+    json token = DropForgeToken(game, player, effect, playerLevel, entropy);
+    if (!token.value("ok", false)) {
+        error = token.value("cleanup_uncertain", false) ?
+            "Forge token reissue cleanup is uncertain" :
+            "Forge token reissue failed safely";
+        return false;
+    }
+    zone.forgeTokenId = token["item_id"].get<DWORD>();
+    error.clear();
+    return true;
+}
+
+
+bool PrepareForgeOffer(UnitAny* player, std::minstd_rand& random,
+    Pending::Zone& zone, std::string& error) {
+    std::array<bool, RoguelikeProgression::forgeEffectCount> excluded{};
+    if (!ForgeEligibleEffects(player, excluded, error)) return false;
+    std::array<RoguelikeProgression::ForgeEffect, 3> selected{};
+    const unsigned count = RoguelikeProgression::SelectForgeEffects(
+        excluded, random, selected);
+    if (!count) {
+        error = "no eligible Tome upgrades remain";
+        return false;
+    }
+    zone.kind = Pending::ZoneKind::Forge;
+    zone.classId = 5;
+    zone.density = 0;
+    zone.densityBaseline = 0;
+    zone.magicFind = 0;
+    zone.monsterClasses.fill(0);
+    zone.monsterClassCount = 0;
+    zone.affixes = {};
+    zone.forgeEffects.fill(0);
+    zone.forgeObjectIds.fill(0);
+    zone.forgeCount = count;
+    zone.forgeSelection = -1;
+    zone.forgeTokenDropped = false;
+    for (unsigned index = 0; index < count; ++index)
+        zone.forgeEffects[index] = static_cast<std::uint8_t>(selected[index]);
+    error.clear();
+    return true;
+}
+
+
 // Both the server accumulator and client pulse recognize the same carried grid.
 bool ValidCarriedDepthCharm(UnitAny* item, Inventory* inventory,
     UnitAny* player, const ItemsTxt*& text) {
@@ -4559,7 +4868,8 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
         (!boss && zone.bossSuperuniqueId != -1) ||
         ((zone.kind == Pending::ZoneKind::Merchant ||
           zone.kind == Pending::ZoneKind::Shrine ||
-          zone.kind == Pending::ZoneKind::Chest) && zone.classId != 5)))
+          zone.kind == Pending::ZoneKind::Chest ||
+          zone.kind == Pending::ZoneKind::Forge) && zone.classId != 5)))
         return Failure("event zone roster or boss identity changed");
     if (boss && (!monster.dwFlags.bEnabled || !monster.dwFlags.bKillable ||
         monster.dwFlags.bNPC || monster.dwFlags.binTown ||
@@ -4663,6 +4973,12 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     slot.testOnly = zone.testOnly;
     slot.affixes = mapAffixes;
     slot.kind = zone.kind;
+    slot.forgeEffects = zone.forgeEffects;
+    slot.forgeObjectIds = zone.forgeObjectIds;
+    slot.forgeCount = zone.forgeCount;
+    slot.forgeSelection = zone.forgeSelection;
+    slot.forgeTokenDropped = zone.forgeTokenDropped;
+    slot.forgeTokenId = zone.forgeTokenId;
     slot.regionDensity = *reinterpret_cast<const DWORD*>(region + 0x2B8);
     slot.otherShrine = zone.otherShrine;
     slot.secondOtherShrine = zone.secondOtherShrine;
@@ -4902,7 +5218,7 @@ bool TryCompactPortals(const CollMap* map, const std::vector<BYTE>& occupied,
 // One collision component and one plan for the whole event, rather than
 // placing each sprite at the first free tile three steps from the player.
 bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
-    RunLayout& layout, bool safeChestActors) {
+    RunLayout& layout, bool safeChestActors, bool forgeActors = false) {
     if (!room || !Readable(room->Coll, sizeof(CollMap)) ||
         actorCount > layout.actors.size()) return false;
     layout = {};
@@ -4932,14 +5248,16 @@ bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
         maxX - minX < 12 || maxY - minY < 10) return false;
     layout.actorCount = actorCount;
     const bool playerSouth = entry.y >= minY + (maxY - minY) / 2;
-    const int actorY = minY + (maxY - minY) * (playerSouth ? 1 : 3) / 4;
+    const int actorY = minY + (maxY - minY) *
+        (forgeActors ? 2 : (playerSouth ? 1 : 3)) / 4;
     const int portalY = minY + (maxY - minY) * (playerSouth ? 3 : 1) / 4;
     const auto choose = [&](unsigned index, unsigned count, bool portal,
                             RunTile& output) {
         const bool sanctuaryActor = !portal && actorCount == 6;
         const unsigned column = sanctuaryActor ? index % 3 : index;
         const unsigned columns = sanctuaryActor ? 3 : count;
-        const int anchorX = minX + (maxX - minX) * int(column) / int(columns - 1);
+        const int anchorX = columns == 1 ? minX + (maxX - minX) / 2 :
+            minX + (maxX - minX) * int(column) / int(columns - 1);
         const int rowOffset = sanctuaryActor ?
             (index < 3 ? -2 : 2) * (playerSouth ? 1 : -1) : 0;
         const int anchorY = portal ? portalY : actorY + rowOffset;
@@ -4992,9 +5310,10 @@ bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
     return RunLayoutAccessible(map, entry, layout, reachable, queue);
 }
 bool PlanRunLayout(Room1* room, UnitAny* player, unsigned actorCount,
-    RunLayout& layout, bool safeChestActors = false) {
+    RunLayout& layout, bool safeChestActors = false, bool forgeActors = false) {
     return player && player->pPath && PlanRunLayoutFrom(room,
-        {player->pPath->xPos, player->pPath->yPos}, actorCount, layout, safeChestActors);
+        {player->pPath->xPos, player->pPath->yPos}, actorCount, layout,
+        safeChestActors, forgeActors);
 }
 
 // Only materialize a collision view when the normal current-room plan cannot fit.
@@ -5372,6 +5691,8 @@ bool FormatChoiceName(wchar_t (&text)[2048], const wchar_t* monsterName,
         request.kind = RoguelikePortalLabels::Kind::Shrine;
     } else if (zone.kind == Pending::ZoneKind::Chest) {
         request.kind = RoguelikePortalLabels::Kind::Chest;
+    } else if (zone.kind == Pending::ZoneKind::Forge) {
+        request.kind = RoguelikePortalLabels::Kind::Forge;
     } else if (BossZone(zone.kind)) {
         request.kind = RoguelikePortalLabels::Kind::Boss;
     } else {
@@ -5494,12 +5815,132 @@ json CreateZoneChest(void* game, UnitAny* player, const RunTile& tile,
         {"locked", object->pObjectData->ChestLocked != 0},
         {"x", x}, {"y", y}};
 }
+bool RecordRunOwnedObject(void* game, UnitAny* player, UnitAny* unit, int area);
+json CreateForgeObject(void* game, UnitAny* player, const RunTile& tile,
+    unsigned effect, int area, Room1* plannedRoom) {
+    if (effect >= RoguelikeProgression::forgeEffectCount)
+        return Failure("Forge outcome is outside the token registry");
+    if (!hookPairReady.load(std::memory_order_acquire))
+        return Failure("authenticated Forge object dispatch is unavailable");
+    HMODULE server = GetModuleHandleA("D2GAME.dll");
+    const BYTE* factory = server ?
+        reinterpret_cast<const BYTE*>(server) + 0xE1D90 : nullptr;
+    const BYTE signature[] = {0x83, 0xec, 0x08, 0x56, 0x57, 0x8b, 0xf9};
+    if (!factory || !Readable(factory, sizeof(signature)) ||
+        memcmp(factory, signature, sizeof(signature)))
+        return Failure("unrecognized S14 generic object constructor");
+    Room1* room = plannedRoom ? plannedRoom : D2COMMON_GetRoomFromUnit(player);
+    if (!room || !room->Coll ||
+        !RunTileFree(room, room->Coll, tile.x, tile.y))
+        return Failure("planned Forge object tile is no longer free");
+    constexpr int objectClass = 193;
+    UnitAny* object = nullptr;
+    const int x = tile.x, y = tile.y;
+    __asm {
+        push 0
+        push 0
+        push 1
+        push room
+        push game
+        push y
+        push x
+        mov ecx, 2
+        mov edx, objectClass
+        call factory
+        mov object, eax
+    }
+    if (!object) return Failure("Lam Esen Tome constructor returned no unit");
+    if (!Readable(object, sizeof(UnitAny))) {
+        json failure = Failure("Lam Esen Tome constructor returned an unreadable unit");
+        failure["cleanup_uncertain"] = true;
+        return failure;
+    }
+    auto discard = [&]() {
+        if (player->pPath && Readable(player->pPath, sizeof(Path)) &&
+            player->pPath->pTargetUnit == object &&
+            !ReleaseSelectedTarget(player)) return false;
+        const char* reason = nullptr;
+        if (!RemoveOwnedObject(game, player, object->dwUnitId, object,
+                &reason, true)) return false;
+        ForgetRunOwnedObject(game, object->dwUnitId, object);
+        std::lock_guard<std::mutex> lock(mutex);
+        choiceNames.erase(object->dwUnitId);
+        return true;
+    };
+    if (object->dwType != UNIT_OBJECT || object->dwTxtFileNo != objectClass ||
+        object->dwMode != 0 || !Readable(object->pObjectPath, sizeof(ObjectPath)) ||
+        object->pObjectPath->pRoom1 != room ||
+        !Readable(object->pObjectData, sizeof(ObjectData)) ||
+        !Readable(object->pObjectData->pTxt, sizeof(ObjectTxt)) ||
+        object->pObjectData->pTxt->nOperateFn != 28 ||
+        !RecordRunOwnedObject(game, player, object, area)) {
+        json failure = Failure("Lam Esen Tome creation or ownership validation failed");
+        failure["cleanup_uncertain"] = !discard();
+        return failure;
+    }
+
+    RoguelikePortalLabels::Request request{};
+    request.kind = RoguelikePortalLabels::Kind::Forge;
+    request.forgeOutcome = RoguelikeProgression::ForgeOutcome(
+        static_cast<RoguelikeProgression::ForgeEffect>(effect));
+    wchar_t label[2048]{};
+    if (!request.forgeOutcome ||
+        !RoguelikePortalLabels::Format(request, label, _countof(label))) {
+        json failure = Failure("Forge object outcome label could not be formatted");
+        failure["cleanup_uncertain"] = !discard();
+        return failure;
+    }
+    ChoiceName name{};
+    name.playerId = player->dwUnitId;
+    name.source = area;
+    name.epoch = runEpoch;
+    wcscpy_s(name.text, label);
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        choiceNames[object->dwUnitId] = std::move(name);
+    }
+    return {{"ok", true}, {"object_id", object->dwUnitId},
+        {"class_id", objectClass}, {"effect", effect}, {"x", x}, {"y", y}};
+}
+bool RollbackForgeObjects(void* game, UnitAny* player, int level,
+    unsigned count) {
+    if (!game || !player || level < 1 || level >= 255) return false;
+    bool complete = true;
+    const ZoneSlot& forge = zoneSlots[level];
+    for (unsigned index = 0; index < count && index < 3; ++index) {
+        const DWORD id = forge.forgeObjectIds[index];
+        if (!id) continue;
+        UnitAny* object = FindServerObject(game, id, 193);
+        if (object) {
+            if (player->pPath && Readable(player->pPath, sizeof(Path)) &&
+                player->pPath->pTargetUnit == object &&
+                !ReleaseSelectedTarget(player)) {
+                complete = false;
+                continue;
+            }
+            const char* reason = nullptr;
+            if (!RemoveOwnedObject(game, player, id, object, &reason, true)) {
+                complete = false;
+                continue;
+            }
+        }
+        ForgetRunOwnedObject(game, id, object);
+        std::lock_guard<std::mutex> lock(mutex);
+        choiceNames.erase(id);
+    }
+    return complete;
+}
 // Generic S13 D2Game unit constructor (RVA E1D90), not the paired portal constructor.
 bool RecordRunOwnedObject(void* game, UnitAny* player, UnitAny* unit, int area) {
     if (!game || !player || !unit || area < 1 || area >= 255 ||
         !Readable(unit, sizeof(UnitAny)) || unit->dwType != UNIT_OBJECT ||
-        unit->dwTxtFileNo != 60 || !unit->pObjectPath ||
-        !Readable(unit->pObjectPath, sizeof(ObjectPath)))
+        (unit->dwTxtFileNo != 60 && unit->dwTxtFileNo != 193) ||
+        !unit->pObjectPath ||
+        !Readable(unit->pObjectPath, sizeof(ObjectPath)) ||
+        (unit->dwTxtFileNo == 193 &&
+         (!Readable(unit->pObjectData, sizeof(ObjectData)) ||
+          !Readable(unit->pObjectData->pTxt, sizeof(ObjectTxt)) ||
+          unit->pObjectData->pTxt->nOperateFn != 28)))
         return false;
     ObjectPath* path = unit->pObjectPath;
     if (!path->pRoom1 || !Readable(path->pRoom1, sizeof(Room1))) return false;
@@ -5515,11 +5956,13 @@ bool RecordRunOwnedObject(void* game, UnitAny* player, UnitAny* unit, int area) 
             return owned.unit == unit && owned.playerId == player->dwUnitId &&
                 owned.path == path && owned.room == room &&
                 owned.room2 == room2 && owned.level == level &&
-                owned.area == static_cast<DWORD>(area);
+                owned.area == static_cast<DWORD>(area) &&
+                owned.classId == unit->dwTxtFileNo;
     }
     if (runOwnedObjectCount == kRunOwnedObjectCapacity) return false;
     runOwnedObjects[runOwnedObjectCount++] = {game, unit, path, room, room2,
-        level, unit->dwUnitId, player->dwUnitId, static_cast<DWORD>(area)};
+        level, unit->dwUnitId, player->dwUnitId, static_cast<DWORD>(area),
+        unit->dwTxtFileNo};
     return true;
 }
 bool IsRunOwnedTrigger(void* game, const Pending& request) {
@@ -5650,14 +6093,17 @@ bool RemoveOwnedObject(void* game, UnitAny* player, DWORD id, UnitAny* expected,
     if (failureReason) *failureReason = nullptr;
     HMODULE server = GetModuleHandleA("D2Game.dll");
     if (!server) return fail("game_module_unavailable");
-    if (!expected || !player || !player->pPlayerData ||
+    if (!expected || !Readable(expected, sizeof(UnitAny)) ||
+        (expected->dwTxtFileNo != 60 && expected->dwTxtFileNo != 193) ||
+        !player || !player->pPlayerData ||
         !Readable(player->pPlayerData, 0xA0) || !player->pPlayerData->pClient ||
         !Readable(player->pPlayerData->pClient, 0x1C4))
         return fail("cleanup_context_unavailable");
     void* client = player->pPlayerData->pClient;
     if (*reinterpret_cast<void**>(reinterpret_cast<BYTE*>(client) + 0x1A8) != game)
         return fail("client_game_changed");
-    if (FindServerObject(game, id) != expected)
+    const DWORD expectedClass = expected->dwTxtFileNo;
+    if (FindServerObject(game, id, expectedClass) != expected)
         return fail("owned_object_changed");
     if (!player->pPath || !Readable(player->pPath, sizeof(Path)))
         return fail("player_path_unavailable");
@@ -5676,7 +6122,7 @@ bool RemoveOwnedObject(void* game, UnitAny* player, DWORD id, UnitAny* expected,
     if (!commit) return true;
     using RemoveUnit = void (__fastcall*)(void*, UnitAny*);
     reinterpret_cast<RemoveUnit>(const_cast<BYTE*>(destructor))(game, expected);
-    if (FindServerObject(game, id))
+    if (FindServerObject(game, id, expectedClass))
         return fail("server_unit_removal_failed");
     BYTE packet[6] = {0x0A, UNIT_OBJECT, 0, 0, 0, 0};
     memcpy(packet + 2, &id, sizeof(id));
@@ -5742,7 +6188,12 @@ bool RunOwnedObjectMatches(void* game, const RunOwnedObject& owned,
     UnitAny* object) {
     if (owned.game != game || !object || !Readable(object, sizeof(UnitAny)) ||
         object != owned.unit || object->dwUnitId != owned.unitId ||
-        object->dwType != UNIT_OBJECT || object->dwTxtFileNo != 60 ||
+        object->dwType != UNIT_OBJECT ||
+        object->dwTxtFileNo != owned.classId ||
+        (object->dwTxtFileNo == 193 &&
+         (!Readable(object->pObjectData, sizeof(ObjectData)) ||
+          !Readable(object->pObjectData->pTxt, sizeof(ObjectTxt)) ||
+          object->pObjectData->pTxt->nOperateFn != 28)) ||
         object->pObjectPath != owned.path ||
         !Readable(owned.path, sizeof(ObjectPath)) ||
         owned.path->pRoom1 != owned.room ||
@@ -5774,7 +6225,7 @@ json RemoveRunOwnedObjects(void* game, UnitAny* player,
             continue;
         }
         ++attempted;
-        UnitAny* object = FindServerObject(game, owned.unitId);
+        UnitAny* object = FindServerObject(game, owned.unitId, owned.classId);
         if (!object) {
             ++alreadyAbsent;
             if (commit) {
@@ -6152,8 +6603,69 @@ bool RefreshMarketInventory(void* game) {
     return true;
 }
 
+json CreateForgeEvent(void* game, UnitAny* player, int level,
+    ZoneSlot& zone, const RunLayout& layout) {
+    if (!zone.forgeCount || zone.forgeCount > 3) {
+        runEncounters[level] = 3;
+        runError = "Forge outcome set is empty or oversized";
+        return Failure(runError);
+    }
+    if (zone.forgeSelection >= 0) {
+        std::string reconcileError;
+        if (!ReconcileForgeAward(game, player, zone, reconcileError)) {
+            runEncounters[level] = 3;
+            runError = reconcileError;
+            return Failure(runError);
+        }
+        return {{"ok", true}, {"status", "forge_selection_restored"},
+            {"objects", json::array()}};
+    }
+    json event = {{"ok", true}, {"status", "forge_objects_spawned"},
+        {"objects", json::array()}};
+    for (unsigned index = 0; index < zone.forgeCount; ++index) {
+        const unsigned effect = zone.forgeEffects[index];
+        json object = CreateForgeObject(game, player,
+            layout.actors[index], effect, level, layout.portalRoom);
+        event["objects"].push_back(object);
+        if (!object.value("ok", false)) {
+            event["ok"] = false;
+            event["status"] = "partial_forge_event";
+            if (object.value("cleanup_uncertain", false) ||
+                !RollbackForgeObjects(game, player, level, index))
+                event["cleanup_uncertain"] = true;
+            break;
+        }
+        zoneSlots[level].forgeObjectIds[index] =
+            object["object_id"].get<DWORD>();
+    }
+    return event;
+}
+
 json CompleteNonCombatZone(void* game, UnitAny* player, int level,
-    const ZoneSlot& zone) {
+    ZoneSlot& zone) {
+    if (zone.kind == Pending::ZoneKind::Forge && !zone.forgeCount &&
+        zone.forgeSelection < 0) {
+        const DWORD frame = *reinterpret_cast<const DWORD*>(
+            reinterpret_cast<const BYTE*>(game) + 0xA8);
+        const unsigned seed = zone.testOnly ?
+            static_cast<unsigned>(runActiveSerial ^ player->dwUnitId ^
+                (level * 2654435761u)) :
+            GetTickCount() ^ frame ^ (level * 2654435761u);
+        std::minstd_rand random(seed ? seed : 1);
+        Pending::Zone offer{};
+        std::string error;
+        if (!PrepareForgeOffer(player, random, offer, error)) {
+            runEncounters[level] = 3;
+            runError = error.empty() ?
+                "Forge has no eligible Tome upgrades" : error;
+            return Failure(runError);
+        }
+        zone.forgeEffects = offer.forgeEffects;
+        zone.forgeCount = offer.forgeCount;
+        zone.forgeSelection = -1;
+        zone.forgeTokenDropped = false;
+        zone.forgeTokenId = 0;
+    }
     ServerMonsters::Request inspect;
     inspect.operation = ServerMonsters::Operation::Area;
     json census = ServerMonsters::Execute(game, player, inspect);
@@ -6170,15 +6682,21 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
     const unsigned actorCount =
         zone.kind == Pending::ZoneKind::Merchant ? 4u :
         zone.kind == Pending::ZoneKind::Shrine ? 6u :
-        zone.kind == Pending::ZoneKind::Chest ? 3u : 0u;
+        zone.kind == Pending::ZoneKind::Chest ? 3u :
+        zone.kind == Pending::ZoneKind::Forge ? zone.forgeCount : 0u;
     const bool planned = !actorCount || (zone.kind == Pending::ZoneKind::Shrine ?
         PlanSanctuaryLayout(D2COMMON_GetRoomFromUnit(player), player, layout) :
         PlanRunLayout(D2COMMON_GetRoomFromUnit(player), player, actorCount, layout,
-            zone.kind == Pending::ZoneKind::Chest));
+            zone.kind == Pending::ZoneKind::Chest ||
+                zone.kind == Pending::ZoneKind::Forge,
+            zone.kind == Pending::ZoneKind::Forge));
     if (!planned) {
-        if (zone.kind == Pending::ZoneKind::Shrine) {
+        if (zone.kind == Pending::ZoneKind::Shrine ||
+            zone.kind == Pending::ZoneKind::Forge) {
             runEncounters[level] = 3;
-            runError = "no reachable space for the complete sanctuary";
+            runError = zone.kind == Pending::ZoneKind::Forge ?
+                "no reachable space for the complete Forge" :
+                "no reachable space for the complete sanctuary";
             return Failure(runError);
         }
         runEncounters[level] = kEncounterDegraded;
@@ -6223,12 +6741,16 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
                 break;
             }
         }
+    } else if (zone.kind == Pending::ZoneKind::Forge) {
+        event = CreateForgeEvent(game, player, level, zone, layout);
     } else if (zone.kind == Pending::ZoneKind::Shrine) {
         event = CreateSanctuaryEvent(game, player, level, zone, layout);
     }
     if (!event.value("ok", false)) {
         runEncounters[level] = 3;
-        runError = "noncombat event creation uncertain";
+        runError = event.value("cleanup_uncertain", false) ?
+            "Forge object rollback is uncertain" :
+            "noncombat event creation uncertain";
         return event;
     }
     if (zone.kind == Pending::ZoneKind::Chest) {
@@ -6242,9 +6764,16 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
     }
     runEncounters[level] = 2;
     runCleared[level] = true; // Entry progress, never a kill-certified bonus level.
-    const bool choicesOpen = !zoneSlots[level].testOnly;
+    const bool forgeChoiceComplete =
+        zone.kind == Pending::ZoneKind::Forge &&
+        RoguelikeProgression::ForgeChoiceReopensPortals(
+            zone.forgeSelection, zone.forgeTokenDropped);
+    const bool choicesOpen = forgeChoiceComplete ||
+        (!zoneSlots[level].testOnly &&
+         zone.kind != Pending::ZoneKind::Forge);
     if (choicesOpen)
-        ServerSpawns::OfferChoices(game, level, actorCount ? &layout : nullptr);
+        ServerSpawns::OfferChoices(game, level,
+            actorCount && !forgeChoiceComplete ? &layout : nullptr);
     event["choices_open"] = choicesOpen && runError.empty();
     return event;
 }
@@ -6258,10 +6787,11 @@ json CompleteArenaEncounter(void* game, UnitAny* player, int level) {
     }
     if (!runPopulationReady[level] || runEncounters[level])
         return {{"ok", true}, {"status", "awaiting_native_population"}};
-    const ZoneSlot& zone = zoneSlots[level];
+    ZoneSlot& zone = zoneSlots[level];
     if (zone.kind == Pending::ZoneKind::Merchant ||
         zone.kind == Pending::ZoneKind::Shrine ||
-        zone.kind == Pending::ZoneKind::Chest)
+        zone.kind == Pending::ZoneKind::Chest ||
+        zone.kind == Pending::ZoneKind::Forge)
         return CompleteNonCombatZone(game, player, level, zone);
     if (BossZone(zone.kind)) {
         json boss = SpawnBossEncounter(game, player, level, zone);
@@ -6795,16 +7325,159 @@ int __fastcall UseBeltItemHook(void* game, UnitAny* player, BYTE* packet, int si
 json BeginRunResume(void* game, UnitAny* player, const Pending& entry,
     DWORD townEntryId, UnitAny* townEntry);
 void ContinueRunResume(void* game, UnitAny* player);
+int CompleteForgeChoice(void* game, UnitAny* player, int level,
+    DWORD objectId, std::string& rejectionReason) {
+    rejectionReason.clear();
+    auto reject = [&](const std::string& reason) {
+        rejectionReason = reason;
+        if (rejectionReason.size() > 128) rejectionReason.resize(128);
+        return 3;
+    };
+    if (!game || !player || !PortalArea(player, level) ||
+        runStage.load(std::memory_order_acquire) != level ||
+        !zoneSlots[level].configured ||
+        zoneSlots[level].kind != Pending::ZoneKind::Forge ||
+        !runCleared[level] || !runError.empty() ||
+        zoneSlots[level].forgeSelection >= 0 ||
+        zoneSlots[level].forgeTokenDropped ||
+        !zoneSlots[level].forgeCount || zoneSlots[level].forgeCount > 3)
+        return reject("Forge offer is inactive or already committed");
+    ZoneSlot& forge = zoneSlots[level];
+    unsigned selected = forge.forgeCount;
+    for (unsigned index = 0; index < forge.forgeCount; ++index)
+        if (forge.forgeObjectIds[index] == objectId) {
+            selected = index;
+            break;
+        }
+    if (selected == forge.forgeCount ||
+        forge.forgeEffects[selected] >= RoguelikeProgression::forgeEffectCount)
+        return reject("Forge object ID or effect is not offered");
+    UnitAny* object = FindServerObject(game, objectId, 193);
+    if (!object || object->dwType != UNIT_OBJECT ||
+        object->dwTxtFileNo != 193 || object->dwMode != 0 ||
+        !Readable(object->pObjectData, sizeof(ObjectData)) ||
+        !Readable(object->pObjectData->pTxt, sizeof(ObjectTxt)) ||
+        object->pObjectData->pTxt->nOperateFn != 28 ||
+        !Readable(object->pObjectPath, sizeof(ObjectPath)) ||
+        !Readable(object->pObjectPath->pRoom1, sizeof(Room1)) ||
+        !Readable(object->pObjectPath->pRoom1->pRoom2, sizeof(Room2)) ||
+        !Readable(object->pObjectPath->pRoom1->pRoom2->pLevel, sizeof(Level)) ||
+        object->pObjectPath->pRoom1->pRoom2->pLevel->dwLevelNo !=
+            static_cast<DWORD>(level) ||
+        D2COMMON_GetUnitDistance(player, object) >= 9)
+        return reject("Forge object identity, operation, area, or range mismatch");
+    bool owned = false;
+    for (size_t index = 0; index < runOwnedObjectCount; ++index) {
+        const RunOwnedObject& record = runOwnedObjects[index];
+        if (record.game == game && record.unitId == objectId &&
+            record.playerId == player->dwUnitId &&
+            RunOwnedObjectMatches(game, record, object)) {
+            owned = true;
+            break;
+        }
+    }
+    const unsigned effect = forge.forgeEffects[selected];
+    std::array<bool, RoguelikeProgression::forgeEffectCount> excluded{};
+    std::string eligibilityError;
+    if (!ForgeEligibleEffects(player, excluded, eligibilityError)) {
+        return reject(eligibilityError.empty() ?
+            std::string("eligible Tome unavailable") : eligibilityError);
+    }
+    if (excluded[effect])
+        return reject("selected Forge effect is no longer eligible");
+    if (!owned) return reject("Forge object ownership mismatch");
+    if (!ReleaseSelectedTarget(player))
+        return reject("player target release failed");
+    forge.forgeSelection = static_cast<int>(effect);
+    const int playerLevel = MarketCharacterLevel();
+    if (playerLevel < 1 || playerLevel > 99) {
+        forge.forgeSelection = -1;
+        return reject("player character level is invalid");
+    }
+    const DWORD entropy = GetTickCount() ^ player->dwUnitId ^
+        objectId ^ static_cast<DWORD>(runActiveSerial);
+    json token = DropForgeToken(game, player, effect, playerLevel, entropy);
+    if (!token.value("ok", false)) {
+        if (token.value("cleanup_uncertain", false))
+            runError = "Forge token cleanup is uncertain; the run has stopped";
+        else forge.forgeSelection = -1;
+        return reject(token.value("error",
+            std::string("Forge token drop failed")));
+    }
+    forge.forgeTokenDropped = true;
+    forge.forgeTokenId = token["item_id"].get<DWORD>();
+    for (unsigned index = 0; index < forge.forgeCount; ++index) {
+        const DWORD id = forge.forgeObjectIds[index];
+        UnitAny* alternative = FindServerObject(game, id, 193);
+        if (alternative) {
+            const char* reason = nullptr;
+            if (!RemoveOwnedObject(game, player, id, alternative,
+                    &reason, true)) {
+                return reject("Forge alternatives could not be safely disabled");
+            }
+            ForgetRunOwnedObject(game, id, alternative);
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        choiceNames.erase(id);
+    }
+    ServerSpawns::OfferChoices(game, level);
+    return runError.empty() ? 0 : reject(runError);
+}
+void ResolveForgeInteractionReceipts(DWORD objectId, int result,
+    const std::string& failureReason) {
+    const int level = runStage.load(std::memory_order_acquire);
+    if (level < 1 || level >= 255) return;
+    const ZoneSlot& forge = zoneSlots[level];
+    const bool committed = RoguelikeProgression::ForgeChoiceReopensPortals(
+        forge.forgeSelection, forge.forgeTokenDropped);
+    std::lock_guard<std::mutex> lock(mutex);
+    for (auto& entry : portalReceipts) {
+        json& receipt = entry.second.second;
+        if (!receipt.is_object() || receipt.value("status", std::string()) !=
+                "requested" ||
+            receipt.value("expected_epoch", std::string()) != runEpoch ||
+            !receipt.contains("object_id") || receipt["object_id"] != objectId)
+            continue;
+        receipt["ok"] = committed && result == 0;
+        receipt["status"] = committed ?
+            (result == 0 ? "selected" : "committed_with_error") : "rejected";
+        receipt["selected_effect"] = forge.forgeSelection;
+        receipt["token_dropped"] = forge.forgeTokenDropped;
+        receipt["token_id"] = forge.forgeTokenId;
+        if (!failureReason.empty())
+            receipt["failure_reason"] = failureReason.substr(0, 128);
+    }
+}
 // D2Game packet 0x13 callback: intercept only source objects generated by this run.
 int __fastcall ClickHook(void* game, UnitAny* player, BYTE* packet, int size) {
-    if (!hookPairReady.load(std::memory_order_acquire) ||
-        !packet || size != 9 || packet[0] != 0x13)
+    if (!packet || size != 9 || packet[0] != 0x13)
         return originalClick(game, player, packet, size);
     DWORD unitType;
     memcpy(&unitType, packet + 1, sizeof(unitType));
     if (unitType != UNIT_OBJECT) return originalClick(game, player, packet, size);
     DWORD objectId;
     memcpy(&objectId, packet + 5, sizeof(objectId));
+    const int activeLevel = runStage.load(std::memory_order_acquire);
+    if (activeLevel > 0 && activeLevel < 255 &&
+        zoneSlots[activeLevel].kind == Pending::ZoneKind::Forge) {
+        for (unsigned index = 0;
+             index < zoneSlots[activeLevel].forgeCount && index < 3; ++index) {
+            if (zoneSlots[activeLevel].forgeObjectIds[index] != objectId)
+                continue;
+            std::string failureReason;
+            if (!hookPairReady.load(std::memory_order_acquire) || !player) {
+                failureReason = "Forge click interceptor is unavailable";
+                ResolveForgeInteractionReceipts(objectId, 3, failureReason);
+                return 3;
+            }
+            const int result = CompleteForgeChoice(game, player, activeLevel,
+                objectId, failureReason);
+            ResolveForgeInteractionReceipts(objectId, result, failureReason);
+            return result;
+        }
+    }
+    if (!hookPairReady.load(std::memory_order_acquire))
+        return originalClick(game, player, packet, size);
     std::shared_ptr<Pending> choice;
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -7391,6 +8064,26 @@ bool SnapshotInteger(const json& object, const char* key, int minimum,
         return false;
     }
 }
+bool SnapshotDword(const json& object, const char* key, DWORD& value) {
+    if (!object.is_object() || !object.contains(key)) return false;
+    const json& field = object.at(key);
+    try {
+        if (field.is_number_unsigned()) {
+            const std::uint64_t parsed = field.get<std::uint64_t>();
+            if (parsed > UINT32_MAX) return false;
+            value = static_cast<DWORD>(parsed);
+            return true;
+        }
+        if (!field.is_number_integer()) return false;
+        const std::int64_t parsed = field.get<std::int64_t>();
+        if (parsed < 0 || static_cast<std::uint64_t>(parsed) > UINT32_MAX)
+            return false;
+        value = static_cast<DWORD>(parsed);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
 json AffixSnapshot(const RoguelikeAffixes::Roll& roll) {
     if (roll.count > roll.modifiers.size() ||
         roll.statCount > roll.stats.size()) return nullptr;
@@ -7461,6 +8154,9 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
     json monsterClasses = json::array();
     for (unsigned i = 0; i < zone.monsterClassCount; ++i)
         monsterClasses.push_back(zone.monsterClasses[i]);
+    json forgeEffects = json::array();
+    for (unsigned index = 0; index < zone.forgeCount; ++index)
+        forgeEffects.push_back(zone.forgeEffects[index]);
     return {{"level", zone.level}, {"class_id", zone.classId},
         {"monster_level", zone.monsterLevel}, {"density", zone.density},
         {"density_baseline", zone.densityBaseline},
@@ -7474,14 +8170,18 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
         {"test_only", zone.testOnly}, {"cleared", cleared},
         {"chest_settled", std::move(chests)},
         {"chest_unique_ids", std::move(uniqueIds)},
+        {"forge_effects", std::move(forgeEffects)},
+        {"forge_selection", zone.forgeSelection},
+        {"forge_token_dropped", zone.forgeTokenDropped},
+        {"forge_token_id", zone.forgeTokenId},
         {"affixes", AffixSnapshot(zone.affixes)}};
 }
 bool ReadZoneSnapshot(const json& value, int expectedLevel,
     Pending::Zone& zone, bool& cleared,
     std::array<bool, 3>& chestSettled,
     std::array<int, RoguelikeLoot::kMaximumChestUniqueIds>& chestUniqueIds, unsigned& chestUniqueCount) {
-    int level, classId, monsterLevel, density, densityBaseline, magicFind, depth;
     int kind, reward, otherShrine, secondOtherShrine, bossId;
+    int level, classId, monsterLevel, density, magicFind, depth, densityBaseline;
     if (!value.is_object() ||
         !SnapshotInteger(value, "level", expectedLevel, expectedLevel, level) ||
         !SnapshotInteger(value, "class_id", 0, 32767, classId) ||
@@ -7489,7 +8189,7 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel,
         !SnapshotInteger(value, "density", 0, 65535, density) ||
         !SnapshotInteger(value, "magic_find", 0, 10000, magicFind) ||
         !SnapshotInteger(value, "depth", 1, 99, depth) ||
-        !SnapshotInteger(value, "kind", 0, 4, kind) ||
+        !SnapshotInteger(value, "kind", 0, 5, kind) ||
         !SnapshotInteger(value, "reward", 0, 5, reward) ||
         !SnapshotInteger(value, "other_shrine", 0, 255, otherShrine) ||
         !SnapshotInteger(value, "second_other_shrine", 0, 255,
@@ -7501,6 +8201,57 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel,
         !value["chest_settled"].is_array() ||
         value["chest_settled"].size() != chestSettled.size() ||
         !value.contains("affixes")) return false;
+    zone.forgeEffects.fill(0);
+    zone.forgeObjectIds.fill(0);
+    zone.forgeCount = 0;
+    zone.forgeSelection = -1;
+    zone.forgeTokenDropped = false;
+    zone.forgeTokenId = 0;
+    const bool hasForgeState = value.contains("forge_effects") ||
+        value.contains("forge_selection") ||
+        value.contains("forge_token_dropped") ||
+        value.contains("forge_token_id");
+    if (hasForgeState) {
+        if (!value.contains("forge_effects") ||
+            !value["forge_effects"].is_array() ||
+            value["forge_effects"].size() > zone.forgeEffects.size() ||
+            !SnapshotInteger(value, "forge_selection", -1,
+                RoguelikeProgression::forgeEffectCount - 1,
+                zone.forgeSelection) ||
+            !value.contains("forge_token_dropped") ||
+            !value["forge_token_dropped"].is_boolean() ||
+            !SnapshotDword(value, "forge_token_id",
+                zone.forgeTokenId)) return false;
+        zone.forgeTokenDropped =
+            value["forge_token_dropped"].get<bool>();
+        zone.forgeCount = static_cast<unsigned>(
+            value["forge_effects"].size());
+        for (unsigned index = 0; index < zone.forgeCount; ++index) {
+            int effect;
+            if (!SnapshotInteger(json{{"value", value["forge_effects"][index]}},
+                    "value", 0,
+                    RoguelikeProgression::forgeEffectCount - 1, effect))
+                return false;
+            zone.forgeEffects[index] = static_cast<std::uint8_t>(effect);
+            if (std::find(zone.forgeEffects.begin(),
+                    zone.forgeEffects.begin() + index,
+                    zone.forgeEffects[index]) !=
+                zone.forgeEffects.begin() + index) return false;
+        }
+    }
+    if ((kind == static_cast<int>(Pending::ZoneKind::Forge) &&
+            (classId != 5 || density != 0)) ||
+        (kind != static_cast<int>(Pending::ZoneKind::Forge) &&
+            (zone.forgeCount || zone.forgeSelection != -1 ||
+             zone.forgeTokenDropped || zone.forgeTokenId)) ||
+        (zone.forgeSelection >= 0 &&
+            std::find(zone.forgeEffects.begin(),
+                zone.forgeEffects.begin() + zone.forgeCount,
+                static_cast<std::uint8_t>(zone.forgeSelection)) ==
+                zone.forgeEffects.begin() + zone.forgeCount) ||
+        (zone.forgeTokenDropped != (zone.forgeTokenId != 0)) ||
+        (zone.forgeTokenDropped && zone.forgeSelection < 0))
+        return false;
     if (value.contains("density_baseline")) {
         if (!SnapshotInteger(value, "density_baseline", 0, 100000,
                 densityBaseline)) return false;
@@ -7565,6 +8316,8 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel,
     zone.bossSuperuniqueId = bossId;
     zone.testOnly = value["test_only"].get<bool>();
     cleared = value["cleared"].get<bool>();
+    if (kind == static_cast<int>(Pending::ZoneKind::Forge) &&
+        cleared && !zone.forgeCount) return false;
     zone.resumeCleared = cleared;
     if (!ReadAffixSnapshot(value["affixes"], zone.affixes)) return false;
     if (zone.kind == Pending::ZoneKind::Monster &&
@@ -7583,7 +8336,7 @@ bool ParseRunSnapshot(const json& snapshot, const std::string& character,
     RunResumeState& resume, std::string& error) {
     int version, active;
     if (!snapshot.is_object() ||
-        !SnapshotInteger(snapshot, "version", 1, 2, version) ||
+        !SnapshotInteger(snapshot, "version", 1, 3, version) ||
         !snapshot.contains("character") ||
         !snapshot["character"].is_string() ||
         snapshot["character"].get<std::string>() != character ||
@@ -7794,6 +8547,12 @@ bool SaveRunSnapshot(void* game, UnitAny* player, std::string& error) {
         zone.bossSuperuniqueId = slot.bossSuperuniqueId;
         zone.secondOtherShrine = slot.secondOtherShrine;
         zone.testOnly = slot.testOnly;
+        zone.forgeEffects = slot.forgeEffects;
+        zone.forgeObjectIds.fill(0);
+        zone.forgeCount = slot.forgeCount;
+        zone.forgeSelection = slot.forgeSelection;
+        zone.forgeTokenDropped = slot.forgeTokenDropped;
+        zone.forgeTokenId = slot.forgeTokenId;
         if (slot.selectedMonsterClassCount > slot.selectedMonsterClasses.size() ||
             (slot.kind == Pending::ZoneKind::Monster &&
                 (!slot.selectedMonsterClassCount ||
@@ -7829,7 +8588,7 @@ bool SaveRunSnapshot(void* game, UnitAny* player, std::string& error) {
         return false;
     }
     const std::string& character = runCharacterName;
-    json snapshot = {{"version", 2}, {"character", character},
+    json snapshot = {{"version", 3}, {"character", character},
         {"active_level", active}, {"root_cleared", runCleared[runRootLevel]},
         {"starter_settled", runStarterSettled.load(std::memory_order_acquire)},
         {"edges", std::move(edges)}};
@@ -9171,6 +9930,8 @@ Pending::ZoneKind ZoneKindForOffer(RoguelikeProgression::OfferKind kind) {
         return Pending::ZoneKind::Chest;
     case RoguelikeProgression::OfferKind::Boss:
         return Pending::ZoneKind::Boss;
+    case RoguelikeProgression::OfferKind::Forge:
+        return Pending::ZoneKind::Forge;
     }
     return Pending::ZoneKind::Monster;
 }
@@ -9364,6 +10125,9 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
     const DWORD frame = *reinterpret_cast<const DWORD*>(
         reinterpret_cast<const BYTE*>(game) + 0xA8);
     std::minstd_rand random(GetTickCount() ^ frame ^ (level * 2654435761u));
+    // Keep Forge's optional roll from perturbing existing non-Forge choices.
+    std::minstd_rand forgeRandom(
+        GetTickCount() ^ frame ^ (level * 2654435761u) ^ 0x9e3779b9u);
     auto fresh = FreshOfferArenas(runPlayer, random, *table, themed,
         themed ? &layouts : nullptr);
     unsigned progressed = runRootLevel == 20 ? 2 : 1;
@@ -9374,6 +10138,23 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
     std::array<std::uint16_t, 2> primaryClasses{};
     unsigned createdCount = 0;
     bool marketAllowed = true;
+    Pending::Zone forgeOfferZone{};
+    forgeOfferZone.kind = Pending::ZoneKind::Forge;
+    forgeOfferZone.classId = 5;
+    forgeOfferZone.forgeSelection = -1;
+    forgeOfferZone.monsterLevel = 1;
+    forgeOfferZone.depth = static_cast<int>(progressed);
+    std::array<bool, RoguelikeProgression::forgeEffectCount> forgeExcluded{};
+    std::string forgeEligibilityError;
+    const bool forgeHasTome = ForgeEligibleEffects(runPlayer, forgeExcluded,
+        forgeEligibilityError);
+    const bool forgeHasChoices = forgeHasTome &&
+        std::any_of(forgeExcluded.begin(), forgeExcluded.end(),
+            [](bool excluded) { return !excluded; });
+    const bool forgeOffered = forgeHasChoices &&
+        RoguelikeProgression::RollForgeOffer(forgeRandom);
+    const unsigned forgeIndex = forgeOffered ?
+        std::uniform_int_distribution<unsigned>(0, choiceCount - 1)(forgeRandom) : 0;
     for (unsigned index = 0; index < choiceCount; ++index) {
         const unsigned availableActs = fresh.AvailableActs();
         if (!availableActs) {
@@ -9400,6 +10181,7 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
             if (!createdCount) runError = "stock map-affix roll failed: " + rollError;
             return;
         }
+        if (forgeOffered && index == forgeIndex) zone = forgeOfferZone;
         const bool preferNonLarge = zone.kind == Pending::ZoneKind::Monster &&
             RoguelikePortalLabels::IsSparseDensity(zone.density);
         const int target = fresh.TakeLayout(themed ? sourceAct : 0u, random, preferNonLarge);
@@ -11003,8 +11785,9 @@ bool ParseTestZoneKind(const json& args, Pending::ZoneKind& kind,
     else if (type == "merchant") kind = Pending::ZoneKind::Merchant;
     else if (type == "shrine") kind = Pending::ZoneKind::Shrine;
     else if (type == "chest") kind = Pending::ZoneKind::Chest;
+    else if (type == "forge") kind = Pending::ZoneKind::Forge;
     else {
-        error = "zone_type must be monster, boss, merchant, shrine or chest";
+        error = "zone_type must be monster, boss, merchant, shrine, chest or forge";
         return false;
     }
     return true;
@@ -11053,7 +11836,8 @@ bool ValidateTestZoneContents(Pending::ZoneKind kind, int64_t monsterClass,
         return false;
     }
     const bool noncombat = kind == Pending::ZoneKind::Merchant ||
-        kind == Pending::ZoneKind::Shrine || kind == Pending::ZoneKind::Chest;
+        kind == Pending::ZoneKind::Shrine || kind == Pending::ZoneKind::Chest ||
+        kind == Pending::ZoneKind::Forge;
     if (noncombat && (monsterClass != 5 || magicFind != 0)) {
         error = "noncombat test zones require the native noncombat roster";
         return false;
@@ -11465,6 +12249,74 @@ json InteractRoguelikeChest(const json& args) {
     {
         std::lock_guard<std::mutex> lock(mutex);
         portalReceipts.at(id).second = receipt;
+    }
+    return receipt;
+}
+json InteractRoguelikeForge(const json& args) {
+    std::string id, epoch;
+    if (!args.is_object() || args.size() != 4 || !PortalNonce(args, id, epoch))
+        return Failure("request_id, expected_epoch, from_level and object_id required");
+    int64_t from, objectId;
+    if (!args.contains("from_level") || !args.contains("object_id") ||
+        !Integer(args["from_level"], 13, 254, from) ||
+        !Integer(args["object_id"], 1, UINT32_MAX, objectId))
+        return Failure("invalid Forge area or Tome object ID");
+    const std::string fingerprint = "roguelike-open-forge:" + args.dump();
+    json cached = Cached(id, fingerprint);
+    if (!cached.is_null()) return cached;
+    cached = PortalCache(id, fingerprint);
+    if (!cached.is_null()) return cached;
+    UnitAny* player = D2CLIENT_GetPlayerUnit();
+    if (!PortalArea(player, static_cast<int>(from)))
+        return Failure("Forge Tome is not in the current run area");
+    if (!runGame.load(std::memory_order_acquire) ||
+        !Readable(runPlayer, sizeof(UnitAny)) ||
+        runPlayer->dwUnitId != player->dwUnitId || runEpoch != epoch ||
+        runStage.load(std::memory_order_acquire) != from ||
+        zoneSlots[from].kind != Pending::ZoneKind::Forge ||
+        !zoneSlots[from].forgeCount || zoneSlots[from].forgeCount > 3 ||
+        zoneSlots[from].forgeSelection >= 0 ||
+        zoneSlots[from].forgeTokenDropped || !runCleared[from] ||
+        !runError.empty() ||
+        std::find(zoneSlots[from].forgeObjectIds.begin(),
+            zoneSlots[from].forgeObjectIds.begin() +
+                zoneSlots[from].forgeCount,
+            static_cast<DWORD>(objectId)) ==
+            zoneSlots[from].forgeObjectIds.begin() +
+                zoneSlots[from].forgeCount)
+        return Failure("Lam Esen Tome does not belong to this active Forge");
+    UnitAny* object = D2CLIENT_FindServerSideUnit(
+        static_cast<DWORD>(objectId), UNIT_OBJECT);
+    if (!object || object->dwType != UNIT_OBJECT ||
+        object->dwUnitId != objectId || object->dwTxtFileNo != 193 ||
+        object->dwMode != 0 ||
+        !Readable(object->pObjectData, sizeof(ObjectData)) ||
+        !Readable(object->pObjectData->pTxt, sizeof(ObjectTxt)) ||
+        object->pObjectData->pTxt->nOperateFn != 28 ||
+        !Readable(object->pObjectPath, sizeof(ObjectPath)) ||
+        !Readable(object->pObjectPath->pRoom1, sizeof(Room1)) ||
+        !Readable(object->pObjectPath->pRoom1->pRoom2, sizeof(Room2)) ||
+        !Readable(object->pObjectPath->pRoom1->pRoom2->pLevel, sizeof(Level)) ||
+        object->pObjectPath->pRoom1->pRoom2->pLevel->dwLevelNo != from ||
+        D2COMMON_GetUnitDistance(player, object) >= 9)
+        return Failure("owned Lam Esen Tome is invalid or out of reach");
+    json receipt = {{"ok", true}, {"status", "requested"},
+        {"request_id", id}, {"expected_epoch", epoch},
+        {"object_id", objectId}, {"from_level", from}};
+    if (!ReservePortalNonce(id, fingerprint, receipt))
+        return Failure("Forge interaction nonce capacity reached");
+    BYTE packet[9] = {0x13, UNIT_OBJECT, 0, 0, 0};
+    const DWORD number = static_cast<DWORD>(objectId);
+    memcpy(packet + 5, &number, sizeof(number));
+    if (!D2NET_SendPacket(sizeof(packet), 1, packet)) {
+        receipt = Failure("Forge interaction packet was rejected");
+        std::lock_guard<std::mutex> lock(mutex);
+        portalReceipts.at(id).second = receipt;
+        return receipt;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        receipt = portalReceipts.at(id).second;
     }
     return receipt;
 }

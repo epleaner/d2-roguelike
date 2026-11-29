@@ -15,7 +15,7 @@ An offline roguelike mode for Project Diablo 2. Start a run in the Abyss, clear 
 - Visit markets for supplies and hirelings, sanctuaries for shrines and elixirs, and treasure rooms for locked chests. Market inventories refresh for each new market; Akara sells three individual keys for 50,000 gold each.
 - Gain a level on each combat clear, in addition to normal monster experience. Rewards can focus on equipment, sockets, uniques, sets, jewelry, or charms. Unique and set reward zones are rarer, but can drop items up to six levels above the normal reward level. Treasure chests each drop five items from unique, set, rare, and rune pools, with a chance of an additional reroll scroll.
 - Some rings, amulets, and boots can grant magic find or monster experience per run depth. Each affix adds 1% per entered zone, up to 99%; equipped bonuses stack. The experience affix does not increase the guaranteed level from a combat clear.
-- The Tome of Rememberance is a normal-quality charm with its own base item and dark tome artwork. It starts with +1 to all resistances per two run depths, up to +30 at depth 60. Cube the Tome with the runes listed below to add distinct depth-scaled effects, once each and in any order. Keep it in the charm inventory for the effects to work. Its tooltip shows current per-item bonuses, or zero outside a run. Rune costs are experimental.
+- The Tome of Rememberance is a normal-quality charm with its own base item and dark tome artwork. It starts with +1 to all resistances per two run depths, up to +30 at depth 60. Find a Forge portal to choose an inscription, then cube that inscription with the Tome to add its depth-scaled effect. Each effect can be added once, in any order. Keep the Tome in the charm inventory for the effects to work. Its tooltip shows current per-item bonuses, or zero outside a run.
 - Use a reroll item or an Edict on an unopened portal to change that choice without changing the others.
 - After a kill, chat shows how many monsters remain in the area, including monsters you haven't encountered yet. The final kill doesn't print a count.
 
@@ -27,21 +27,23 @@ Town Portal and Identify scrolls and tomes do not drop and are not sold by merch
 
 ### Tome upgrades
 
-| Rune | Effect | Bonus at depths 20 / 40 / 60+ |
+Forge portals appear among the random route choices. A Forge offers up to three distinct upgrades that the Tome does not already have. Activate one to receive its inscription; the other choices become inactive and the next portals open.
+
+| Inscription | Effect | Bonus at depths 20 / 40 / 60+ |
 | --- | --- | --- |
-| El | Magic find | 20% / 40% / 60%, continues to 99% |
-| Eld | Monster experience | 20% / 40% / 60%, continues to 99% |
-| Tir | All attributes | 3 / 6 / 9 |
-| Nef | Maximum life | 5% / 10% / 15% |
-| Eth | Maximum mana | 5% / 10% / 15% |
-| Ith | Faster cast rate | 5% / 10% / 15% |
-| Tal | Increased attack speed | 5% / 10% / 15% |
-| Ral | Faster run/walk | 5% / 10% / 15% |
-| Ort | Faster hit recovery | 8% / 16% / 24% |
-| Thul | Physical damage reduced | 1% / 2% / 3% |
-| Amn | Bonus attack rating | 10% / 20% / 30% |
-| Sol | Life stolen per hit | 1% / 2% / 3% |
-| Shael | Mana stolen per hit | 1% / 2% / 3% |
+| Magic Find | Magic find | 20% / 40% / 60%, continues to 99% |
+| Experience | Monster experience | 20% / 40% / 60%, continues to 99% |
+| All Attributes | All attributes | 3 / 6 / 9 |
+| Maximum Life | Maximum life | 5% / 10% / 15% |
+| Maximum Mana | Maximum mana | 5% / 10% / 15% |
+| Faster Cast Rate | Faster cast rate | 5% / 10% / 15% |
+| Increased Attack Speed | Increased attack speed | 5% / 10% / 15% |
+| Faster Run Walk | Faster run/walk | 5% / 10% / 15% |
+| Faster Hit Recovery | Faster hit recovery | 8% / 16% / 24% |
+| Physical Damage Reduction | Physical damage reduced | 1% / 2% / 3% |
+| Bonus Attack Rating | Bonus attack rating | 10% / 20% / 30% |
+| Life Stolen | Life stolen per hit | 1% / 2% / 3% |
+| Mana Stolen | Mana stolen per hit | 1% / 2% / 3% |
 
 Except for magic find and monster experience, upgrade bonuses cap at depth 60.
 

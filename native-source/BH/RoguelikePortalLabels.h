@@ -6,7 +6,7 @@
 #include <cwchar>
 
 namespace RoguelikePortalLabels {
-enum class Kind { Monster, Boss, Merchant, Shrine, Chest, TownEntry, Resume };
+enum class Kind { Monster, Boss, Merchant, Shrine, Chest, TownEntry, Resume, Forge };
 enum class Unit { None, Number, Percent };
 
 struct Request {
@@ -21,6 +21,7 @@ struct Request {
     const RoguelikeAffixes::NativeStat* stats = nullptr;
     unsigned statCount = 0;
     const wchar_t* reward = nullptr;
+    const wchar_t* forgeOutcome = nullptr;
 };
 
 struct StatEffect {
@@ -266,6 +267,14 @@ inline bool Format(const Request& request, wchar_t* output,
         return false;
     };
     switch (request.kind) {
+    case Kind::Forge:
+        if (!AppendColoredLabel(output, capacity, length, L'4', L"Lam Esen's Forge"))
+            return fail();
+        if (request.forgeOutcome &&
+            (!AppendChar(output, capacity, length, L'\n') ||
+             !AppendColoredLabel(output, capacity, length, L'3',
+                request.forgeOutcome))) return fail();
+        return true;
     case Kind::Merchant:
         return AppendColoredLabel(output, capacity, length, L'2', L"Market") || fail();
     case Kind::Shrine:

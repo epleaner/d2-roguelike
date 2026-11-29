@@ -227,8 +227,71 @@ bool SelectVanillaEncounters(const VanillaArea* areas, std::size_t areaCount,
     selection = {};
     return false;
 }
-enum class OfferKind : std::uint8_t {
-    Monster, Market, Sanctuary, Chest, Boss
+enum class ForgeEffect : std::uint8_t {
+    MagicFind, Experience, Attributes, MaximumLife, MaximumMana, FasterCastRate,
+    IncreasedAttackSpeed, FasterRunWalk, FasterHitRecovery,
+    PhysicalDamageReduction, AttackRating, LifeSteal, ManaSteal
+};
+
+inline constexpr unsigned forgeEffectCount = 13;
+inline constexpr unsigned forgeChanceDenominator = 5;
+
+inline constexpr const char* forgeTokens[] = {
+    "fg1", "fg2", "fg3", "fg4", "fg5", "fg6", "fg7",
+    "fg8", "fg9", "fga", "fgb", "fgc", "fgd"
+};
+inline constexpr const wchar_t* forgeOutcomes[] = {
+    L"Magic Find", L"Experience", L"All Attributes", L"Maximum Life",
+    L"Maximum Mana", L"Faster Cast Rate", L"Increased Attack Speed",
+    L"Faster Run/Walk", L"Faster Hit Recovery",
+    L"Physical Damage Reduction", L"Attack Rating", L"Life Steal",
+    L"Mana Steal"
+};
+
+constexpr const char* ForgeToken(ForgeEffect effect) noexcept {
+    const unsigned index = static_cast<unsigned>(effect);
+    return index < forgeEffectCount ? forgeTokens[index] : nullptr;
+}
+
+constexpr const wchar_t* ForgeOutcome(ForgeEffect effect) noexcept {
+    const unsigned index = static_cast<unsigned>(effect);
+    return index < forgeEffectCount ? forgeOutcomes[index] : nullptr;
+}
+constexpr bool ForgeChoiceReopensPortals(int selection,
+    bool tokenDropped) noexcept {
+    return selection >= 0 && tokenDropped;
+}
+
+template <class Random>
+bool RollForgeOffer(Random& random) {
+    return std::uniform_int_distribution<unsigned>(0,
+        forgeChanceDenominator - 1)(random) == 0;
+}
+
+template <class Random>
+unsigned SelectForgeEffects(const std::array<bool, forgeEffectCount>& excluded,
+    Random& random, std::array<ForgeEffect, 3>& selected) {
+    selected = {};
+    std::array<ForgeEffect, forgeEffectCount> eligible{};
+    unsigned eligibleCount = 0;
+    for (unsigned index = 0; index < forgeEffectCount; ++index)
+        if (!excluded[index])
+            eligible[eligibleCount++] = static_cast<ForgeEffect>(index);
+    const unsigned count = eligibleCount < selected.size() ?
+        eligibleCount : static_cast<unsigned>(selected.size());
+    for (unsigned index = 0; index < count; ++index) {
+        const unsigned swap = std::uniform_int_distribution<unsigned>(
+            index, eligibleCount - 1)(random);
+        const ForgeEffect effect = eligible[index];
+        eligible[index] = eligible[swap];
+        eligible[swap] = effect;
+        selected[index] = eligible[index];
+    }
+    return count;
+}
+
+enum class OfferKind {
+    Monster, Market, Sanctuary, Chest, Boss, Forge
 };
 
 struct OfferWeights {
