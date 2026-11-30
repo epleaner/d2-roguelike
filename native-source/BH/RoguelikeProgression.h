@@ -322,7 +322,7 @@ constexpr OfferWeights OfferWeightsForDepth(unsigned depth, bool allowMarket) {
     const unsigned market = allowMarket ? ramp : 0;
     const unsigned sanctuary = ramp;
     const unsigned chest = depth < 5 ? 0 : 600;
-    const unsigned boss = depth < 5 ? 0 : 1400;
+    const unsigned boss = depth < 5 ? 0 : 2400;
     const unsigned monster = offerBasisPoints - market - sanctuary - chest - boss;
     return {static_cast<std::uint16_t>(monster),
         static_cast<std::uint16_t>(market),

@@ -9,6 +9,7 @@ namespace ServerSpawns {
     nlohmann::json Request(const nlohmann::json& args);
     nlohmann::json Result(const nlohmann::json& args);
     nlohmann::json ConfigureRoguelikeZone(const nlohmann::json& args);
+    int MerchantStorePage(UnitAny* player, UnitAny* npc, UnitAny* item);
     nlohmann::json GetRoguelikeLevels(const nlohmann::json& args);
     void RestoreRoguelikeZones();
     nlohmann::json RunSnapshotStatus();
@@ -23,6 +24,7 @@ namespace ServerSpawns {
     bool PreserveNativeMonsterClass(void* game, int area, int monsterClass);
     void OnPopulationCompleted(int level);
     void OnWorldPopulationCompleted();
+    unsigned TooltipRunDepth();
     void SettleRunFrame();
     nlohmann::json CreateRoguelikePortal(const nlohmann::json& args);
     nlohmann::json CreateRoguelikeTrigger(const nlohmann::json& args);
@@ -32,6 +34,7 @@ namespace ServerSpawns {
     nlohmann::json UseRoguelikeScroll(const nlohmann::json& args);
     nlohmann::json UseRoguelikeAura(const nlohmann::json& args);
     nlohmann::json InteractRoguelikeChest(const nlohmann::json& args);
+    nlohmann::json InteractRoguelikeForge(const nlohmann::json& args);
     nlohmann::json InteractEventShrine(const nlohmann::json& args);
     nlohmann::json RetireRoguelikePortals(const nlohmann::json& args);
     nlohmann::json RequestEnemies(const nlohmann::json& args);

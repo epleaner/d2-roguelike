@@ -11,9 +11,9 @@ An offline roguelike mode for Project Diablo 2. Start a run in the Abyss, clear 
 - The Rogue Encampment is a hub with no wilderness exit. Use the Abyss entrance to start or resume a run.
 - The first Zombie drops a Tome of Rememberance, a Horadric Cube, a Horadric Almanac, and four minor mana potions—and no other loot. Collect them before leaving the area. You do not start with an Almanac, including after death.
 - After a combat clear, pick from up to three one-way portals, arranged together when space permits. Monster labels show the map size, density (when not normal), area level, modifiers, and reward.
-- Fight through compact areas drawn from all five acts. Monsters, layouts, and modifiers vary; boss encounters can appear as you get deeper.
-- Visit markets for supplies and hirelings, sanctuaries for shrines and elixirs, and treasure rooms for locked chests. Market inventories refresh for each new market; Akara sells three individual keys for 50,000 gold each.
-- Gain a level on each combat clear, in addition to normal monster experience. Rewards can focus on equipment, sockets, uniques, sets, jewelry, or charms. Unique and set reward zones are rarer, but can drop items up to six levels above the normal reward level. Treasure chests each drop five items from unique, set, rare, and rune pools, with a chance of an additional reroll scroll.
+- Fight through compact areas drawn from all five acts. Monsters, layouts, and modifiers vary; boss encounters can appear as you get deeper, and each primary boss drops a portal-reroll scroll.
+- Visit markets for supplies and hirelings, sanctuaries for shrines and elixirs, and treasure rooms for locked chests. Each market draws three merchants from a rotating pool, plus Kashya for hirelings. Akara sells supplies and caster weapons; a separate specialist sells class gear. Low-level shops can hide tabs with no eligible stock. Merchants do not sell aura elixirs, portal-reroll scrolls, or PvP arena scrolls.
+- Gain a level on each combat clear, in addition to normal monster experience. Rewards can focus on equipment, sockets, uniques, sets, jewelry, or charms. Unique and set reward zones are rarer, but can drop items up to six levels above the normal reward level. Charm and jewelry rewards in their respective focused zones drop at half the normal rate. Treasure chests each drop five items from unique, set, rare, and rune pools, with a chance of an additional reroll scroll.
 - Some rings, amulets, and boots can grant magic find or monster experience per run depth. Each affix adds 1% per entered zone, up to 99%; equipped bonuses stack. The experience affix does not increase the guaranteed level from a combat clear.
 - The Tome of Rememberance is a normal-quality charm with its own base item and dark tome artwork. It starts with +1 to all resistances per two run depths, up to +30 at depth 60. Find a Forge portal to choose an inscription, then cube that inscription with the Tome to add its depth-scaled effect. Each effect can be added once, in any order. Keep the Tome in the charm inventory for the effects to work. Its tooltip shows current per-item bonuses, or zero outside a run.
 - Use a reroll item or an Edict on an unopened portal to change that choice without changing the others.
@@ -27,7 +27,7 @@ Town Portal and Identify scrolls and tomes do not drop and are not sold by merch
 
 ### Tome upgrades
 
-Forge portals appear among the random route choices. On the Ancients' Summit, choose one of up to three **Inscription of Rememberance** objects, each offering a distinct upgrade the Tome does not already have. Activate one to receive its gold-named inscription; the other choices become inactive and the next portals open.
+Forge portals appear among the random route choices. On the Ancients' Summit, you arrive near the center with up to three **Inscription of Learning** choices around you. Each offers a distinct upgrade the Tome does not already have. Activate one to receive its gold-named, one-slot inscription with Angelic Orb artwork; the other choices become inactive and the next portals open.
 
 | Inscription | Effect | Bonus at depths 20 / 40 / 60+ |
 | --- | --- | --- |
@@ -66,7 +66,7 @@ Except for magic find and monster experience, upgrade bonuses cap at depth 60.
 | Jeweler's Edict | `qjw` | Rings and amulets |
 | Charmwright's Edict | `qcm` | Charms |
 
-**Aura elixirs** grant a level-30 Paladin aura for 30 seconds. Akara can stock them, and they can also drop. Each is named “Elixir of” followed by its aura:
+**Aura elixirs** grant a level-30 Paladin aura for 30 seconds. They can drop, but merchants do not stock them. Each is named “Elixir of” followed by its aura:
 
 - Might `ra1`, Prayer `rpr`, Resist Fire `ra2`, Holy Fire `ra3`, Thorns `ra4`
 - Defiance `ra5`, Resist Cold `ra6`, Blessed Aim `ra7`, Cleansing `ra8`, Resist Lightning `ra9`

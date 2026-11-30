@@ -268,7 +268,7 @@ inline bool Format(const Request& request, wchar_t* output,
     };
     switch (request.kind) {
     case Kind::Forge:
-        if (!AppendColoredLabel(output, capacity, length, L'4', L"Inscription of Rememberance"))
+        if (!AppendColoredLabel(output, capacity, length, L'4', L"Inscription of Learning"))
             return fail();
         if (request.forgeOutcome &&
             (!AppendChar(output, capacity, length, L'\n') ||

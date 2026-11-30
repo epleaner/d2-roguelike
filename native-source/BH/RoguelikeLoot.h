@@ -9,10 +9,13 @@ constexpr std::uint32_t kBasisPoints = 10000;
 constexpr std::uint32_t kDropFlagNeverEthereal = 0x02;
 constexpr std::uint32_t kDropFlagNoSockets = 0x08;
 constexpr std::uint32_t kDropFlagAlwaysSockets = 0x10;
-// Roll once per item; only dedicated unique/set rewards use the lower rate.
+// Roll once per item; focused jewelry and charm rewards can halve their rate.
 constexpr bool KeepCombatDrop(bool designatedBoss, std::uint32_t roll,
-    bool dedicatedReward = false) noexcept {
-    return designatedBoss || roll < (dedicatedReward ? 5000u : 7500u);
+    bool dedicatedReward = false, bool halveRate = false) noexcept {
+    if (designatedBoss && !halveRate) return true;
+    const std::uint32_t chance = designatedBoss ? 10000u :
+        dedicatedReward ? 5000u : 7500u;
+    return roll < (halveRate ? chance / 2u : chance);
 }
 constexpr bool EarlyMagicRoll(int characterLevel, std::uint32_t roll,
     unsigned whiteRange = kBasisPoints) noexcept {

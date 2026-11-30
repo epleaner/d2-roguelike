@@ -273,6 +273,7 @@ GameplayCall GameplayHandler(const std::string& name) {
         {"use_roguelike_scroll", ServerSpawns::UseRoguelikeScroll},
         {"use_roguelike_aura", ServerSpawns::UseRoguelikeAura},
         {"interact_roguelike_chest", ServerSpawns::InteractRoguelikeChest},
+        {"interact_roguelike_forge", ServerSpawns::InteractRoguelikeForge},
         {"interact_event_shrine", ServerSpawns::InteractEventShrine},
         {"retire_roguelike_portals", ServerSpawns::RetireRoguelikePortals},
         {"spawn_enemies", ServerSpawns::RequestEnemies},
@@ -352,7 +353,7 @@ json ToolsList() {
         json::array({"item_id", "direction", "tab"}));
     add("open_shop", "Open the real trade menu of the currently interacting vendor.",
         {{"npc_id", integer}}, json::array({"npc_id"}));
-    add("get_shop_state", "Read bounded native vendor stock, quoted buy prices and player gold.",
+    add("get_shop_state", "Read bounded native vendor stock, actual native store page, quoted buy prices and player gold.",
         {{"max_items", integer}}, json::array());
     add("buy_item", "Submit one real native purchase within an explicit quoted-price cap; observe item and gold.",
         {{"npc_id", integer}, {"item_id", integer}, {"max_price", integer}},
@@ -402,8 +403,9 @@ json ToolsList() {
          {"monster_level", integer}, {"density", integer}, {"magic_find", integer}},
         json::array({"request_id", "expected_epoch", "to_level", "monster_class",
                      "monster_level", "density", "magic_find"}));
-    add("get_roguelike_levels", "Inspect arena 13..16,138..254 Room2 freshness and source monster region without generating rooms.",
-        {{"request_id", text}, {"expected_epoch", text}},
+    add("get_roguelike_levels", "Inspect arena freshness and source monster state; optional Summit lease diagnostics are read-only and do not acquire or release rooms.",
+        {{"request_id", text}, {"expected_epoch", text},
+         {"include_summit_leases", {{"type", "boolean"}}}},
         json::array({"request_id", "expected_epoch"}));
     add("create_roguelike_portal", "Request one offline server portal object; inspect get_spawn_result without replay.",
         {{"request_id", text}, {"expected_epoch", text},
@@ -423,9 +425,14 @@ json ToolsList() {
              {"maxItems", 4}, {"items", {{"type", "integer"},
                  {"minimum", 0}, {"maximum", 32767}}}}},
          {"run_level", {{"type", "integer"}, {"minimum", 1}, {"maximum", 99}}},
-         {"zone_type", {{"type", "string"}, {"enum", {"monster", "boss", "merchant", "shrine", "chest"}}}},
+         {"zone_type", {{"type", "string"}, {"enum", {"monster", "boss", "merchant", "shrine", "chest", "forge"}}}},
          {"boss_superunique_id", {{"type", "integer"}, {"minimum", 0}, {"maximum", 32767}}},
-         {"reward_focus", {{"type", "string"}, {"enum", {"equipment", "socketables", "unique", "set", "jewelry", "charms"}}}}},
+         {"reward_focus", {{"type", "string"}, {"enum", {"equipment", "socketables", "unique", "set", "jewelry", "charms"}}}},
+        {"merchant_roles", {{"type", "array"}, {"minItems", 3},
+            {"maxItems", 3}, {"uniqueItems", true},
+            {"items", {{"type", "integer"},
+                {"enum", {147, 148, 154, 178, 202, 254, 513}}}}}},
+        },
         json::array({"request_id", "expected_epoch", "from_level", "to_level",
                      "monster_class", "monster_level", "density", "magic_find"}));
     add("select_roguelike_trigger", "Select an owned standalone arena choice in reach; server applies its roll and materializes only this destination.",
@@ -444,6 +451,10 @@ json ToolsList() {
         json::array({"request_id", "expected_epoch", "from_level", "item_id"}));
     add("interact_roguelike_chest", "Click one observed owned chest in the current run zone; verify its opening and rewards through native state.",
         {{"request_id", text}, {"expected_epoch", text}, {"from_level", integer}, {"object_id", integer}},
+        json::array({"request_id", "expected_epoch", "from_level", "object_id"}));
+    add("interact_roguelike_forge", "Operate one owned Lam Esen Tome in the active Forge; this replaces its vanilla quest operation and awards only its registered token.",
+        {{"request_id", text}, {"expected_epoch", text},
+         {"from_level", integer}, {"object_id", integer}},
         json::array({"request_id", "expected_epoch", "from_level", "object_id"}));
     add("retire_roguelike_portals", "After arrival, retire the town entrance and Tower return (from_level 1), or the selected round's owned objects.",
         {{"request_id", text}, {"expected_epoch", text},
@@ -501,7 +512,7 @@ json HandleToolCall(const std::string& name, const json& args) {
         // Only nonce submission touches client bindings on the game queue. This
         // worker waits after that closure returns, never inside GameLoop/ChatHook.
         json submission = OnGameThread([args]() {
-            if (!g_offlineMenuChosen || !GameState::IsGameReady()) return Error("offline_game_required");
+            if (!GameState::IsGameReady()) return Error("not_in_game");
             return ServerSpawns::Observe(args);
         });
         if (submission.contains("content")) return submission; // queue/guard error
@@ -513,7 +524,7 @@ json HandleToolCall(const std::string& name, const json& args) {
     }
     if (GameplayCall call = GameplayHandler(name)) {
         return OnGameThread([call, args, name]() {
-            if (!g_offlineMenuChosen || !GameState::IsGameReady()) return Error("offline_game_required");
+            if (!GameState::IsGameReady()) return Error("not_in_game");
             if (name == "spawn_item" || name == "pickup_item" || name == "move_item" ||
                 name == "stash_item" || name == "move_cube_item") {
                 auto epoch = args.find("expected_epoch");

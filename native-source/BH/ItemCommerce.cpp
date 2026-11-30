@@ -6,6 +6,7 @@
 #include "D2Ptrs.h"
 #include "InventoryActions.h"
 #include "WorldState.h"
+#include "ServerSpawns.h"
 
 #include <Windows.h>
 #include <cstdint>
@@ -168,6 +169,12 @@ json Stock(Context ctx, unsigned bound, DWORD wanted = UINT32_MAX,
         if (!D2COMMON_GetItemText(item->dwTxtFileNo))
             return Failure("NPC inventory contains an item with unknown native text");
         if (selected && item->dwUnitId != wanted) continue;
+        const int storePage =
+            ServerSpawns::MerchantStorePage(ctx.player, ctx.npc, item);
+        if (storePage < 0 || (storePage > 3 && storePage != 0xff))
+            return Failure("native trade page is unavailable");
+        if (selected && storePage == 0xff)
+            return Failure("item is excluded from native trade pages");
         // S13 D2Client RVA 47FC2-47FEC computes the trade buy quote with
         // transaction=0 (2 is gamble; 1 is sell), using this exact ordinal.
         const DWORD price = D2COMMON_GetItemPrice(ctx.player, item, D2CLIENT_GetDifficulty(),
@@ -186,6 +193,9 @@ json Stock(Context ctx, unsigned bound, DWORD wanted = UINT32_MAX,
                 return failure;
             }
             row["buy_price"] = price;
+            row["store_page"] = storePage == 0xff ?
+                json(nullptr) : json(storePage);
+            row["store_excluded"] = storePage == 0xff;
             items.push_back(std::move(row));
         }
     }
