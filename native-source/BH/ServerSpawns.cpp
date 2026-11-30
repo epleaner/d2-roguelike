@@ -1540,6 +1540,7 @@ struct MarketRecruit {
     DWORD available = 1;
 };
 static_assert(sizeof(MarketRecruit) == 16);
+constexpr DWORD kMarketHirePrice = 50000;
 struct MarketHireSelection {
     MarketRecruit recruit{};
     int monsterClass = 0;
@@ -1831,7 +1832,7 @@ int __fastcall MarketHireInitializeHook(int expansion, UnitAny* player, DWORD se
         caller == marketHireClient + 0x4EFAD) &&
         IsMarketKashya(player, D2CLIENT_GetCurrentInteractingNPC());
     if (result && (server || client) && act >= 0 && act < 5)
-        *reinterpret_cast<DWORD*>(info + 0x14) = (act + 1) * 1000;
+        *reinterpret_cast<DWORD*>(info + 0x14) = kMarketHirePrice;
     return result;
 }
 bool BindMarketHire(void* server, void* client, HMODULE common) {
@@ -4051,7 +4052,7 @@ json InspectMarketHireNames(void* game, int source) {
         names.push_back(entry.recruit.name);
         recruits.push_back({{"name", entry.recruit.name}, {"act", entry.act + 1},
             {"class_id", entry.monsterClass}, {"variant_id", entry.variant},
-            {"price", (entry.act + 1) * 1000}});
+            {"price", kMarketHirePrice}});
     }
     return {{"ok", true}, {"names", std::move(names)}, {"recruits", std::move(recruits)}};
 }
