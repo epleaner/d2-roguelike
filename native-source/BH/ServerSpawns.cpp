@@ -48,6 +48,7 @@ struct RunLayout {
     std::array<RunTile, 6> actors{};
     std::array<Room1*, 6> actorRooms{};
     std::array<RunTile, 3> portals{};
+    std::array<Room1*, 3> portalRooms{};
     unsigned actorCount = 0;
     Room1* portalRoom = nullptr;
 };
@@ -552,17 +553,11 @@ struct ScopedMarketStock {
 using MarketSetInvPage = void (__stdcall*)(UnitAny*, BYTE);
 MarketSetInvPage originalMarketSetInvPage = nullptr;
 bool MarketMerchantRole(DWORD npcClass, MerchantQuality::Merchant& role) {
-    switch (npcClass) {
-    case 148: role = MerchantQuality::Merchant::Akara; return true;
-    case 154: role = MerchantQuality::Merchant::Charsi; return true;
-    case 178: role = MerchantQuality::Merchant::ClassSpecialist; return true;
-    case 202: role = MerchantQuality::Merchant::Jeweler; return true;
-    case 254: role = MerchantQuality::Merchant::Runeword; return true;
-    case 513: role = MerchantQuality::Merchant::Craft; return true;
-    case 147: role = MerchantQuality::Merchant::Gheed; return true;
-    case 150: role = MerchantQuality::Merchant::Kashya; return true;
-    default: return false;
+    if (npcClass == static_cast<DWORD>(MerchantQuality::NpcClass::Kashya)) {
+        role = MerchantQuality::Merchant::Kashya;
+        return true;
     }
+    return MerchantQuality::RandomMerchantForNpcClass(static_cast<int>(npcClass), role);
 }
 bool IsCustomMarketRole(MerchantQuality::Merchant role) {
     return role != MerchantQuality::Merchant::Gheed &&
@@ -643,9 +638,8 @@ int MarketCharacterLevel() {
         D2COMMON_GetUnitStat(runPlayer, STAT_LEVEL, 0) : 0;
 }
 bool RoguelikeMarketVendor(DWORD vendorId) {
-    return vendorId == 147 || vendorId == 148 || vendorId == 150 ||
-        vendorId == 154 || vendorId == 178 || vendorId == 202 ||
-        vendorId == 254 || vendorId == 513;
+    return vendorId == static_cast<DWORD>(MerchantQuality::NpcClass::Kashya) ||
+        MerchantQuality::IsRandomMerchantNpcClass(static_cast<int>(vendorId));
 }
 bool RoguelikeMarketPriceContext(UnitAny* player, UnitAny* item,
     DWORD vendorId, DWORD transactionType) {
@@ -1186,10 +1180,8 @@ bool MarketStockCall(void* game, UnitAny* npc, int level, const void* caller) {
     if (!image || caller != image + 0xBF352 || level < 1 || level > 104 ||
         game != runGame.load(std::memory_order_acquire) || !npc ||
         !Readable(npc, sizeof(UnitAny)) ||
-        (npc->dwTxtFileNo != 148 && npc->dwTxtFileNo != 154 &&
-         npc->dwTxtFileNo != 147 && npc->dwTxtFileNo != 178 &&
-         npc->dwTxtFileNo != 202 && npc->dwTxtFileNo != 254 &&
-         npc->dwTxtFileNo != 513) || !Readable(npc->pPath, sizeof(Path)) ||
+        !MerchantQuality::IsRandomMerchantNpcClass(static_cast<int>(npc->dwTxtFileNo)) ||
+        !Readable(npc->pPath, sizeof(Path)) ||
         !Readable(npc->pPath->pRoom1, sizeof(Room1)) ||
         !Readable(npc->pPath->pRoom1->pRoom2, sizeof(Room2)) ||
         !Readable(npc->pPath->pRoom1->pRoom2->pLevel, sizeof(Level)))
@@ -2450,27 +2442,23 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
         if (!MarketGridFreeCells(npc->pInventory, page, freeCells)) return false;
         marketEquipmentDiagnostic.freeCells = freeCells;
         if (!freeCells) continue;
-        bool equipmentPage = false;
-        for (unsigned i = 0; i < count; ++i) {
-            const auto& candidate = candidates[pageIndices[page][i]];
-            equipmentPage = equipmentPage ||
-                MerchantQuality::IsEquipment(candidate.category);
-        }
-        for (unsigned i = 0; i < count; ++i) {
-            const int index = MarketNativeRandom(
-                seed, static_cast<int>(i), static_cast<int>(count));
-            if (index < static_cast<int>(i) ||
-                index >= static_cast<int>(count))
-                return MarketEquipmentFailure("invalid_market_random");
-            std::swap(pageIndices[page][i],
-                pageIndices[page][static_cast<unsigned>(index)]);
-        }
-        const unsigned target = (std::min)(20u, count);
+        const bool equipmentPage = [&]() {
+            for (unsigned i = 0; i < count; ++i) {
+                const auto category = candidates[pageIndices[page][i]].category;
+                if (MerchantQuality::IsEquipment(category) ||
+                    MerchantQuality::IsSocketableBase(category)) return true;
+            }
+            return false;
+        }();
+        const unsigned target = equipmentPage ? freeCells : (std::min)(20u, count);
         unsigned placed = 0;
+        unsigned remainingCandidates = count;
         bool normalPlaced = false, superiorPlaced = false;
-        for (unsigned i = 0; i < count && placed < target && freeCells; ++i) {
-            const MarketRoleCandidate& candidate =
-                candidates[pageIndices[page][i]];
+        while (remainingCandidates && placed < target && freeCells) {
+            const int draw = MarketNativeRandom(seed, 0, static_cast<int>(remainingCandidates));
+            if (draw < 0 || static_cast<unsigned>(draw) >= remainingCandidates)
+                return MarketEquipmentFailure("invalid_market_random");
+            const MarketRoleCandidate& candidate = candidates[pageIndices[page][draw]];
             int quality = candidate.quality;
             if (MerchantQuality::IsSocketableBase(candidate.category)) {
                 int randomQuality = 2;
@@ -2483,8 +2471,14 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
                     randomQuality);
             }
             if (!CreateMarketStockItem(game, npc, candidate.code,
-                    quality, itemLevel, playerLevel))
+                    quality, itemLevel, playerLevel)) {
+                std::swap(pageIndices[page][draw], pageIndices[page][--remainingCandidates]);
                 continue;
+            }
+            if (equipmentPage)
+                remainingCandidates = count;
+            else
+                std::swap(pageIndices[page][draw], pageIndices[page][--remainingCandidates]);
             if (quality == 2) normalPlaced = true;
             if (quality == 3) superiorPlaced = true;
             ++placed;
@@ -2498,7 +2492,8 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
             }
             marketEquipmentDiagnostic.placed = placed;
         }
-        if (placed < target && marketEquipmentDiagnostic.unfillablePage == 255) {
+        if ((equipmentPage ? freeCells != 0 : placed < target) &&
+            marketEquipmentDiagnostic.unfillablePage == 255) {
             marketEquipmentDiagnostic.unfillablePage = page;
             marketEquipmentDiagnostic.unfillableFreeCells = freeCells;
             marketEquipmentDiagnostic.status = "no_candidate_fits";
@@ -3415,6 +3410,19 @@ bool DropMonsterLoot(void* game, UnitAny* player, UnitAny* monster,
     }
     const DWORD seed = GetTickCount() ^ (monster->dwUnitId * 2654435761u);
     std::minstd_rand random(seed ? seed : 1);
+    if (runDepth >= 1 && runDepth <= 10) {
+        std::minstd_rand potionRandom((seed ^ 0x85ebca6bu) | 1u);
+        const auto roll = std::uniform_int_distribution<unsigned>(
+            0, RoguelikeLoot::kBasisPoints - 1)(potionRandom);
+        if (RoguelikeLoot::DropsEarlyManaPotion(runDepth, roll)) {
+            const json potion = DropStarterMisc(game, player, monster, itemLevel,
+                static_cast<DWORD>(potionRandom()), "mp1 ");
+            if (!potion.value("ok", false)) {
+                ReportRunDropFailure(game, player, potion);
+                if (!runError.empty()) return false;
+            }
+        }
+    }
     const auto primaryCount = static_cast<std::uint8_t>(
         RoguelikeLoot::MonsterDropCountAtDepth(runDepth,
             static_cast<std::uint32_t>(random()) %
@@ -4256,8 +4264,8 @@ bool ResetZoneRows(std::string& error, void* currentGame,
             const RunOwnedObject& owned = runOwnedObjects[index];
             if (owned.game == currentGame &&
                 owned.area == static_cast<DWORD>(level) &&
-                owned.classId == 193) {
-                error = "Forge objects must be removed before Summit room leases";
+                (owned.classId == 193 || owned.classId == 60)) {
+                error = "Forge objects and portals must be removed before Summit room leases";
                 return false;
             }
         }
@@ -4832,8 +4840,7 @@ bool ForgeEligibleEffects(UnitAny* player,
             return false;
         }
         const ItemData* data = item->pItemData;
-        if (data->NodePage != NODEPAGE_STORAGE ||
-            item->dwMode != ITEM_MODE_INV_STASH_CUBE_STORE) continue;
+        if (item->dwMode != ITEM_MODE_INV_STASH_CUBE_STORE) continue;
         const bool carried = data->ItemLocation == STORAGE_INVENTORY ||
             data->ItemLocation == STORAGE_CUBE;
         if (!carried && data->ItemLocation != STORAGE_STASH) continue;
@@ -4908,8 +4915,7 @@ bool ForgeAwardResolved(UnitAny* player, unsigned effect,
             return false;
         }
         const ItemData* data = item->pItemData;
-        if (data->NodePage != NODEPAGE_STORAGE ||
-            item->dwMode != ITEM_MODE_INV_STASH_CUBE_STORE) continue;
+        if (item->dwMode != ITEM_MODE_INV_STASH_CUBE_STORE) continue;
         if (data->ItemLocation != STORAGE_INVENTORY &&
             data->ItemLocation != STORAGE_CUBE &&
             data->ItemLocation != STORAGE_STASH) continue;
@@ -5038,7 +5044,6 @@ bool PrepareForgeOffer(UnitAny* player, std::minstd_rand& random,
 bool ValidCarriedDepthCharm(UnitAny* item, Inventory* inventory,
     UnitAny* player, const ItemsTxt*& text) {
     if (item->dwMode != ITEM_MODE_INV_STASH_CUBE_STORE ||
-        item->pItemData->NodePage != NODEPAGE_STORAGE ||
         item->pItemData->ItemLocation != STORAGE_INVENTORY) return false;
     text = D2COMMON_GetItemText(item->dwTxtFileNo);
     if (!Readable(text, sizeof(ItemsTxt)) ||
@@ -5113,10 +5118,8 @@ bool OwnedDepthCoefficients(UnitAny* player, DepthValues& coefficients,
             }
         }
     }
-    if (visited != inventory->dwItemCount) {
-        error = "depth modifier inventory chain count mismatch";
-        return false;
-    }
+    // The bounded native iterator defines membership; dwItemCount is not
+    // a reliable cardinality for this traversal during inventory changes.
     return true;
 }
 bool SetDepthDeltas(StatList* state, const DepthValues& previous,
@@ -6263,6 +6266,14 @@ bool PrepareSummitRooms(Act* act, int level, Level* area, ZoneSlot& zone,
                 zone, actorRoom, error))
             goto rollback;
     }
+    for (const auto& tile : RoguelikeSummitGeometry::PortalTriangle(authored)) {
+        Room1* portalRoom = nullptr;
+        if (!AcquireSummitRoom(act, level, area,
+                tile.x / RoguelikeSummitGeometry::kSubtilesPerTile,
+                tile.y / RoguelikeSummitGeometry::kSubtilesPerTile,
+                zone, portalRoom, error))
+            goto rollback;
+    }
     if (!FindSummitLanding(centerRoom, center, landing)) {
         error = "authenticated Summit center has no safe landing within one subtile";
         goto rollback;
@@ -6453,12 +6464,18 @@ bool ChoicePortalsAccessible(const ChoiceFloor& floor, const RunTile& entry,
 }
 bool PlanSummitForgeLayout(Room1* room, UnitAny* player, int level,
     unsigned actorCount, RunLayout& layout) {
-    RunTile center{};
-    if (level < 13 || level >= 255 || !actorCount ||
+    if (level < 13 || level >= 255 ||
         actorCount > RoguelikeSummitGeometry::kTomeOffsets.size() ||
         !player || !Readable(player->pPath, sizeof(Path)) ||
-        !SummitCenter(room, level, center) ||
-        !Readable(room->pRoom2->pLevel, sizeof(Level))) return false;
+        !Readable(room, sizeof(Room1)) ||
+        !Readable(room->pRoom2, sizeof(Room2)) ||
+        !Readable(room->pRoom2->pLevel, sizeof(Level)) ||
+        room->pRoom2->pLevel->dwLevelNo != static_cast<DWORD>(level) ||
+        !ServerSpawns::SummitMapBound(level)) return false;
+    Level* area = room->pRoom2->pLevel;
+    RoguelikeSummitGeometry::Tile center{};
+    if (!RoguelikeSummitGeometry::WorldCenter(area->dwPosX, area->dwPosY,
+            area->dwSizeX, area->dwSizeY, center)) return false;
     const RunTile entry{player->pPath->xPos, player->pPath->yPos};
     ChoiceFloor floor;
     if (!BuildChoiceFloor(room->pRoom2->pLevel, entry, floor) ||
@@ -6471,29 +6488,48 @@ bool PlanSummitForgeLayout(Room1* room, UnitAny* player, int level,
     layout = {};
     layout.portalRoom = room;
     layout.actorCount = actorCount;
-    const auto triangle = RoguelikeSummitGeometry::Triangle(
-        {center.x, center.y});
-    for (unsigned index = 0; index < actorCount; ++index) {
-        const RunTile tile{triangle[index].x, triangle[index].y};
-        if (!floor.Contains(tile.x, tile.y)) return false;
-        const uint16_t owner = floor.owners[floor.Index(tile.x, tile.y)];
-        if (!owner || owner == UINT16_MAX) return false;
-        const ChoiceFloor::Room& target = floor.rooms[owner - 1];
-        if (!RunTileFree(target.room, target.map, tile.x, tile.y))
-            return false;
-        bool leased = false;
-        for (unsigned lease = 0;
-             lease < zoneSlots[level].summitRoomLeaseCount; ++lease)
-            if (zoneSlots[level].summitRoomLeases[lease].room2 ==
-                    target.room->pRoom2 &&
-                zoneSlots[level].summitRoomLeases[lease].held)
-                leased = true;
-        if (!leased) return false;
-        layout.actors[index] = tile;
-        layout.actorRooms[index] = target.room;
+    const auto triangle = actorCount ? RoguelikeSummitGeometry::Triangle(center) :
+        RoguelikeSummitGeometry::PortalTriangle(center);
+    const unsigned count = actorCount ? actorCount : static_cast<unsigned>(triangle.size());
+    for (unsigned index = 0; index < count; ++index) {
+        const auto ideal = triangle[index];
+        bool placed = false;
+        // Prefer the reflected vertex; allow a small nudge for room-edge clearance.
+        const int radius = actorCount ? 0 : 3;
+        for (int distance = 0; distance <= radius && !placed; ++distance) {
+            for (int dy = -distance; dy <= distance && !placed; ++dy) {
+                const int dx = distance - std::abs(dy);
+                for (int sign = -1; sign <= (dx ? 1 : -1); sign += 2) {
+                    const RunTile tile{ideal.x + sign * dx, ideal.y + dy};
+                    if (!floor.Contains(tile.x, tile.y)) continue;
+                    const auto cell = floor.Index(tile.x, tile.y);
+                    const uint16_t owner = floor.owners[cell];
+                    if (!reachable[cell] || !owner || owner == UINT16_MAX) continue;
+                    const ChoiceFloor::Room& target = floor.rooms[owner - 1];
+                    bool leased = false;
+                    for (unsigned lease = 0;
+                         lease < zoneSlots[level].summitRoomLeaseCount; ++lease) {
+                        const auto& held = zoneSlots[level].summitRoomLeases[lease];
+                        if (held.held && held.room2 == target.room->pRoom2)
+                            leased = true;
+                    }
+                    if (!leased || !RunTileFree(target.room, target.map, tile.x, tile.y))
+                        continue;
+                    if (actorCount) {
+                        layout.actors[index] = tile;
+                        layout.actorRooms[index] = target.room;
+                    } else {
+                        layout.portals[index] = tile;
+                        layout.portalRooms[index] = target.room;
+                    }
+                    placed = true;
+                    break;
+                }
+            }
+        }
+        if (!placed) return false;
     }
-    return ChoicePortalsAccessible(
-        floor, entry, layout, checked, checkedQueue);
+    return ChoicePortalsAccessible(floor, entry, layout, checked, checkedQueue);
 }
 
 bool PlanSanctuaryLayout(Room1* current, UnitAny* player, RunLayout& layout) {
@@ -7342,14 +7378,14 @@ json RemoveRunOwnedObjects(void* game, UnitAny* player,
         for (int area = 13; area <= 254; ++area) {
             if ((source && source != area) ||
                 !zoneSlots[area].summitRoomLeaseCount) continue;
-            const bool hasTome = std::any_of(runOwnedObjects.begin(),
+            const bool hasSummitObject = std::any_of(runOwnedObjects.begin(),
                 runOwnedObjects.begin() + runOwnedObjectCount,
                 [&](const RunOwnedObject& owned) {
                     return owned.game == game &&
                         owned.area == static_cast<DWORD>(area) &&
-                        owned.classId == 193;
+                        (owned.classId == 193 || owned.classId == 60);
                 });
-            if (!hasTome) {
+            if (!hasSummitObject) {
                 std::string leaseError;
                 if (!ReleaseSummitRoomLeases(zoneSlots[area], leaseError))
                     failObject(0, "summit_room_lease_release_failed");
@@ -10241,15 +10277,8 @@ void SettleSanctuaryChest(void* game, UnitAny* player, int level) {
     runChestSettled[level][0] = true; // Never replay an uncertain reward.
     DropSanctuaryChestRewards(game, player, level, id);
 }
-json DropTreasureScroll(void* game, UnitAny* player, int playerLevel,
-    DWORD seed, std::minstd_rand& random) {
-    // Half Talismans, half Edicts; Edict types are equiprobable.
-    constexpr const char* edicts[] = {
-        "qbs ", "qmt ", "qsh ", "qch ", "qeq ",
-        "qso ", "qun ", "qse ", "qjw ", "qcm "
-    };
-    const char* code = static_cast<unsigned>(random()) % 2u ?
-        edicts[static_cast<unsigned>(random()) % 10u] : "rrl ";
+json DropRerollConsumable(void* game, UnitAny* player, int playerLevel,
+    DWORD seed, const char* code) {
     D2ItemDataTbl* bases = nullptr;
     sgptDataTable* records = nullptr;
     if (!RewardTables(bases, records))
@@ -10262,6 +10291,17 @@ json DropTreasureScroll(void* game, UnitAny* player, int playerLevel,
         base != bases->pItemsTxt + baseId || base->dwcode != itemCode)
         return Failure("reroll consumable base unavailable");
     return DropSanctuaryItem(game, player, baseId, playerLevel, seed);
+}
+json DropTreasureScroll(void* game, UnitAny* player, int playerLevel,
+    DWORD seed, std::minstd_rand& random) {
+    // Half Talismans, half Edicts; Edict types are equiprobable.
+    constexpr const char* edicts[] = {
+        "qbs ", "qmt ", "qsh ", "qch ", "qeq ",
+        "qso ", "qun ", "qse ", "qjw ", "qcm "
+    };
+    const char* code = static_cast<unsigned>(random()) % 2u ?
+        edicts[static_cast<unsigned>(random()) % 10u] : "rrl ";
+    return DropRerollConsumable(game, player, playerLevel, seed, code);
 }
 json DropTreasureItem(void* game, UnitAny* player, int itemLevel,
     int playerLevel, DWORD seed, RoguelikeLoot::ChestReward kind,
@@ -11273,9 +11313,14 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
     if (!runPlayer || !runPlayer->pPath) {
         runError = "choice layout has no current run player"; return;
     }
+    const bool summit = zoneSlots[level].kind == Pending::ZoneKind::Forge;
+    Room1* current = D2COMMON_GetRoomFromUnit(runPlayer);
     RunLayout planned{};
-    const unsigned choiceCount = supplied ? 3 : PlanClearChoices(
-        D2COMMON_GetRoomFromUnit(runPlayer), runPlayer, planned);
+    // Summit symmetry is cosmetic. Use the ordinary clear planner if the
+    // mirrored layout cannot fit; it can certify even a single reachable exit.
+    const unsigned choiceCount = supplied ||
+        (summit && PlanSummitForgeLayout(current, runPlayer, level, 0, planned))
+        ? 3 : PlanClearChoices(current, runPlayer, planned);
     if (!choiceCount) {
         runChoicePlacementPending.store(true, std::memory_order_release);
         return;
@@ -11384,7 +11429,8 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
         choice->triggerJob = target;
         choice->zoneJob = zone;
         json result = CreateTrigger(game, runPlayer, *choice,
-            &supplied->portals[index], supplied->portalRoom);
+            &supplied->portals[index], supplied->portalRooms[index] ?
+                supplied->portalRooms[index] : supplied->portalRoom);
         if (!result.value("ok", false) || !result.contains("object_id") ||
             !result["object_id"].is_number_unsigned()) {
             if (result.value("status", "") == "tile_obstructed") {
@@ -11829,6 +11875,20 @@ void ReportRemainingMonsters(void* game, int level, UnitAny* defender) {
         (std::uint64_t(remaining) + 1), std::memory_order_release);
 }
 
+void DropBossRerollScrolls(void* game, UnitAny* player, const UnitAny* boss) {
+    const DWORD seed = GetTickCount() ^ (boss->dwUnitId * 2654435761u);
+    std::minstd_rand random(seed ? seed : 1);
+    const unsigned count = std::uniform_int_distribution<unsigned>(1, 3)(random);
+    const int playerLevel = MarketCharacterLevel();
+    for (unsigned i = 0; i < count; ++i) {
+        const json scroll = DropRerollConsumable(
+            game, player, playerLevel, static_cast<DWORD>(random()), "rrl ");
+        if (scroll.value("ok", false)) continue;
+        ReportRunDropFailure(game, player, scroll);
+        if (!runError.empty()) return;
+    }
+}
+
 void OnNaturalKill(void* game, UnitAny* defender) {
     if (runGame.load(std::memory_order_acquire) != game || !game || !runPlayer ||
         !defender || defender->dwType != UNIT_MONSTER ||
@@ -11893,7 +11953,7 @@ void OnNaturalKill(void* game, UnitAny* defender) {
             return;
         }
         constexpr const char* starterCodes[] = {
-            "box ", "rid ", "mp1 ", "mp1 ", "mp1 ", "mp1 "
+            "box ", "rid "
         };
         for (unsigned i = 0; i < sizeof(starterCodes) / sizeof(starterCodes[0]); ++i) {
             const json reward = DropStarterMisc(game, runPlayer, defender,
@@ -11910,27 +11970,17 @@ void OnNaturalKill(void* game, UnitAny* defender) {
         runError = "boss zone primary identity is unavailable";
         return;
     }
-    const unsigned failuresBefore = runDropFailureCount;
-    const bool normalDropsOk = DropMonsterLoot(game, runPlayer, defender, itemLevel,
-        zoneSlots[level].depth, zoneSlots[level].reward,
-        DesignatedBossDrop(level, defender));
+    const bool designatedBoss = DesignatedBossDrop(level, defender);
+    if (designatedBoss || (Readable(defender->pMonsterData, sizeof(MonsterData)) &&
+        defender->pMonsterData->fBoss && !defender->pMonsterData->fMinion))
+        DropBossRerollScrolls(game, runPlayer, defender);
     if (!runError.empty()) return;
-    const bool primaryBoss = BossZone(zoneSlots[level].kind) &&
-        defender->dwUnitId == runBossUnit[level];
-    const bool corruptedDropsOk = !primaryBoss ||
+    DropMonsterLoot(game, runPlayer, defender, itemLevel,
+        zoneSlots[level].depth, zoneSlots[level].reward, designatedBoss);
+    if (!runError.empty()) return;
+    if (BossZone(zoneSlots[level].kind) && designatedBoss)
         DropBossCorruptedUniques(game, runPlayer, defender, itemLevel, level);
     if (!runError.empty()) return;
-    if (primaryBoss && normalDropsOk && corruptedDropsOk &&
-        runDropFailureCount == failuresBefore) {
-        const DWORD seed = GetTickCount() ^ (defender->dwUnitId * 2654435761u);
-        std::minstd_rand random(seed ? seed : 1);
-        const json scroll = DropTreasureScroll(game, runPlayer,
-            MarketCharacterLevel(), static_cast<DWORD>(random()), random);
-        if (!scroll.value("ok", false) || scroll.value("omitted", false))
-            ReportRunDropFailure(game, runPlayer, scroll.value("omitted", false) ?
-                Failure("boss reroll scroll was unexpectedly omitted") : scroll);
-        if (!runError.empty()) return;
-    }
     TryCompleteClear(game, level);
 }
 json DropFocusedClearPrimary(void* game, UnitAny* player, int itemLevel,

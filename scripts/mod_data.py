@@ -53,12 +53,13 @@ _MONSTER_ANIMDATA = "data/global/AnimData.d2"
 _VISUAL_ASSET_PATHS = frozenset({
     "data/global/items/invhaxhf.dc6",
     "data/global/items/invrmt.dc6",
+    "data/global/items/invfgs.dc6",
     "data/global/items/invxtphf.dc6",
     "data/global/items/invjewel.dc6",
     "data/global/ui/spells/BaSkillicon.DC6",
 })
-# Existing published V29 revisions contain 48 authenticated maps; Tome adds one sprite.
-_MAX_VISUAL_ASSET_FILES = 49
+# Existing published V29 revisions contain 48 authenticated maps; Tome and Scroll add two sprites.
+_MAX_VISUAL_ASSET_FILES = 50
 ASSET_PACKAGE_TARGET = "Project Diablo II S14 patch #2, LoD engine; not D2R"
 _DS1_MAP_PATH = re.compile(
     rf"data/global/tiles/(?:{_DS1_MAP_SEGMENT}/)*{_DS1_MAP_SEGMENT}\.ds1\Z")

@@ -87,35 +87,33 @@ constexpr bool ForbiddenCode(std::uint32_t code) {
          (second == 'j' && third == 'w'));
 }
 enum class Merchant : std::uint8_t {
-    Akara, Charsi, ClassSpecialist, Jeweler, Runeword, Craft, Gheed, Kashya
+    Akara, Charsi, ClassSpecialist, Runeword, Craft, Gheed, Kashya
 };
 enum class NpcClass : int {
     Gheed = 147, Akara = 148, Kashya = 150, Charsi = 154,
-    Fara = 178, Lysander = 202, Alkor = 254, Malah = 513
+    Alkor = 254, Larzuk = 511, Anya = 512
 };
 // Gheed and Kashya keep their native map-event and hireling identities.
 constexpr int NpcClassForMerchant(Merchant merchant) {
     switch (merchant) {
     case Merchant::Akara: return static_cast<int>(NpcClass::Akara);
     case Merchant::Charsi: return static_cast<int>(NpcClass::Charsi);
-    case Merchant::ClassSpecialist: return static_cast<int>(NpcClass::Fara);
-    case Merchant::Jeweler: return static_cast<int>(NpcClass::Lysander);
-    case Merchant::Runeword: return static_cast<int>(NpcClass::Alkor);
-    case Merchant::Craft: return static_cast<int>(NpcClass::Malah);
+    case Merchant::ClassSpecialist: return static_cast<int>(NpcClass::Anya);
+    case Merchant::Runeword: return static_cast<int>(NpcClass::Larzuk);
+    case Merchant::Craft: return static_cast<int>(NpcClass::Alkor);
     case Merchant::Gheed: return static_cast<int>(NpcClass::Gheed);
     case Merchant::Kashya: return static_cast<int>(NpcClass::Kashya);
     }
     return -1;
 }
-inline constexpr std::array<Merchant, 7> kRandomMerchantPool{{
+inline constexpr std::array<Merchant, 6> kRandomMerchantPool{{
     Merchant::Akara, Merchant::Charsi, Merchant::ClassSpecialist,
-    Merchant::Jeweler, Merchant::Runeword, Merchant::Craft, Merchant::Gheed
+    Merchant::Runeword, Merchant::Craft, Merchant::Gheed
 }};
-inline constexpr std::array<int, 7> kRandomMerchantNpcClasses{{
+inline constexpr std::array<int, 6> kRandomMerchantNpcClasses{{
     static_cast<int>(NpcClass::Akara), static_cast<int>(NpcClass::Charsi),
-    static_cast<int>(NpcClass::Fara), static_cast<int>(NpcClass::Lysander),
-    static_cast<int>(NpcClass::Alkor), static_cast<int>(NpcClass::Malah),
-    static_cast<int>(NpcClass::Gheed)
+    static_cast<int>(NpcClass::Anya), static_cast<int>(NpcClass::Larzuk),
+    static_cast<int>(NpcClass::Alkor), static_cast<int>(NpcClass::Gheed)
 }};
 constexpr bool IsRandomMerchantNpcClass(int classId) {
     for (int candidate : kRandomMerchantNpcClasses)
@@ -158,8 +156,8 @@ constexpr int SocketableBaseQuality(bool normalPlaced, bool superiorPlaced,
 
 inline constexpr std::array<int, 5> kMerchantClassesRequiringSelection{{
     static_cast<int>(NpcClass::Charsi), static_cast<int>(NpcClass::Kashya),
-    static_cast<int>(NpcClass::Fara), static_cast<int>(NpcClass::Alkor),
-    static_cast<int>(NpcClass::Malah)
+    static_cast<int>(NpcClass::Alkor), static_cast<int>(NpcClass::Larzuk),
+    static_cast<int>(NpcClass::Anya)
 }};
 
 constexpr bool RandomMerchantPoolIsUnique() {
@@ -402,10 +400,9 @@ constexpr bool CandidateForMerchant(Merchant merchant, Category category,
             category == Category::Armor || category == Category::ThrowingKnife ||
             category == Category::Quiver;
     case Merchant::ClassSpecialist:
-        return IsClassGear(category) && itemClass >= 0 &&
-            itemClass == playerClass;
-    case Merchant::Jeweler:
-        return category == Category::Jewelry || category == Category::Jewel ||
+        return (IsClassGear(category) && itemClass >= 0 &&
+            itemClass == playerClass) ||
+            category == Category::Jewelry || category == Category::Jewel ||
             category == Category::Charm || category == Category::Circlet;
     case Merchant::Runeword:
         return IsSocketableBase(category) || category == Category::Gem ||
@@ -423,28 +420,22 @@ constexpr bool CandidateForMerchant(Merchant merchant, Category category,
 constexpr int StoreTab(Merchant merchant, Category category) {
     switch (merchant) {
     case Merchant::Akara:
-        if (category == Category::Wand) return 0;
-        if (category == Category::StaffScepter) return 1;
-        if (category == Category::NonthrowingDaggerClub) return 2;
+        if (category == Category::Wand ||
+            category == Category::StaffScepter ||
+            category == Category::NonthrowingDaggerClub) return 1;
         if (category == Category::Supply) return 3;
         break;
     case Merchant::Charsi:
-        if (category == Category::GeneralWeapon) return 0;
-        if (category == Category::Armor) return 1;
+        if (category == Category::Armor) return 0;
+        if (category == Category::GeneralWeapon) return 1;
         if (category == Category::ThrowingKnife) return 2;
         if (category == Category::Quiver) return 3;
         break;
     case Merchant::ClassSpecialist:
-        if (category == Category::ClassWeapon) return 0;
-        if (category == Category::ClassArmor) return 1;
-        if (category == Category::ClassOffhand) return 2;
-        if (category == Category::ClassSpecialWeapon) return 3;
-        break;
-    case Merchant::Jeweler:
-        if (category == Category::Jewelry) return 0;
-        if (category == Category::Jewel) return 1;
-        if (category == Category::Charm) return 2;
-        if (category == Category::Circlet) return 3;
+        if (category == Category::Jewelry || category == Category::Jewel) return 0;
+        if (category == Category::Charm) return 1;
+        if (category == Category::Circlet) return 2;
+        if (IsClassGear(category)) return 3;
         break;
     case Merchant::Runeword:
         if (category == Category::SocketableWeaponBase) return 0;

@@ -177,15 +177,18 @@ namespace {
         if (length == capacity) return;
         UnitAny* player = D2CLIENT_GetPlayerUnit();
         const ItemData* data = item->pItemData;
-        const bool carried = player && player->dwType == UNIT_PLAYER &&
+        const bool ownedStorage = player && player->dwType == UNIT_PLAYER &&
             player->pInventory &&
             data->pOwnerInventory == player->pInventory &&
-            item->dwMode == ITEM_MODE_INV_STASH_CUBE_STORE &&
-            data->NodePage == NODEPAGE_STORAGE &&
+            item->dwMode == ITEM_MODE_INV_STASH_CUBE_STORE;
+        const bool carried = ownedStorage &&
             data->ItemLocation == STORAGE_INVENTORY;
-        const ItemsTxt* text = carried ? D2COMMON_GetItemText(item->dwTxtFileNo) : nullptr;
+        const bool inCube = ownedStorage && data->ItemLocation == STORAGE_CUBE;
+        const ItemsTxt* text = carried || inCube ?
+            D2COMMON_GetItemText(item->dwTxtFileNo) : nullptr;
+        const bool bankedTome = IsBankedTomeTooltipItem(data, text);
+        if (inCube && !bankedTome) return;
         const bool charm = text && RoguelikeDepthMagic::CharmCode(text->szCode);
-        const bool bankedTome = charm && IsBankedTomeTooltipItem(data, text);
         const unsigned legacyMask = charm && !bankedTome ?
             RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
                 item, RoguelikeDepthMagic::kLegacyCharmStatId, 0)) : 0;

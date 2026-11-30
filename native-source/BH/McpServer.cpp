@@ -431,7 +431,7 @@ json ToolsList() {
         {"merchant_roles", {{"type", "array"}, {"minItems", 3},
             {"maxItems", 3}, {"uniqueItems", true},
             {"items", {{"type", "integer"},
-                {"enum", {147, 148, 154, 178, 202, 254, 513}}}}}},
+                {"enum", {147, 148, 154, 254, 511, 512}}}}}},
         },
         json::array({"request_id", "expected_epoch", "from_level", "to_level",
                      "monster_class", "monster_level", "density", "magic_find"}));

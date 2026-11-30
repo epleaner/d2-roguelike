@@ -61,5 +61,11 @@ constexpr std::array<Tile, 3> Triangle(Tile center) noexcept {
         {center.x + kTomeOffsets[1].x, center.y + kTomeOffsets[1].y},
         {center.x + kTomeOffsets[2].x, center.y + kTomeOffsets[2].y}}};
 }
+constexpr std::array<Tile, 3> PortalTriangle(Tile center) noexcept {
+    auto vertices = Triangle(center);
+    for (auto& tile : vertices)
+        tile = {center.x - (tile.x - center.x), center.y - (tile.y - center.y)};
+    return vertices;
+}
 
 } // namespace RoguelikeSummitGeometry

@@ -207,9 +207,9 @@ json DescribeItem(UnitAny* item) {
     if (item->dwMode == ITEM_MODE_ON_CURSOR) result["location"] = "cursor";
     else if (item->dwMode == ITEM_MODE_ON_GROUND) result["location"] = "ground";
     else if (item->dwMode == ITEM_MODE_SOCKETED_IN_ITEM) result["location"] = "socket";
-    else if (data->NodePage == NODEPAGE_EQUIP) result["location"] = "equipped";
+    else if (item->dwMode == ITEM_MODE_EQUIPPED) result["location"] = "equipped";
     else if (data->NodePage == NODEPAGE_BELTSLOTS) result["location"] = "belt";
-    else if (data->NodePage == NODEPAGE_STORAGE) {
+    else if (item->dwMode == ITEM_MODE_INV_STASH_CUBE_STORE) {
         switch (data->ItemLocation) {
         case 0: result["location"] = "inventory"; break;
         case 3: result["location"] = "cube"; break;

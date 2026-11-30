@@ -6,6 +6,11 @@
 
 namespace RoguelikeLoot {
 constexpr std::uint32_t kBasisPoints = 10000;
+
+constexpr bool DropsEarlyManaPotion(int runDepth, std::uint32_t roll) noexcept {
+    return runDepth >= 1 && runDepth <= 10 &&
+        roll < static_cast<unsigned>(11 - runDepth) * 250u;
+}
 constexpr std::uint32_t kDropFlagNeverEthereal = 0x02;
 constexpr std::uint32_t kDropFlagNoSockets = 0x08;
 constexpr std::uint32_t kDropFlagAlwaysSockets = 0x10;
