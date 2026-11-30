@@ -629,6 +629,14 @@ bool RestoreLevelOneLife(void* game, UnitAny* player, std::string& error) {
     if (GetDeathMode(player) != DeathMode::Softcore ||
         D2COMMON_GetUnitStat(player, STAT_LEVEL, 0) != 1 ||
         D2COMMON_GetUnitStat(player, STAT_HP, 0) != 0) return true;
+    return RestoreLivingOrStarterLife(game, player, error);
+}
+bool RestoreLivingOrStarterLife(void* game, UnitAny* player, std::string& error) {
+    error.clear();
+    if (!ValidLifeRestoreContext(game, player)) {
+        error = "invalid life restoration context";
+        return false;
+    }
     const DWORD maximumLife = D2COMMON_GetUnitStat(player, STAT_MAXHP, 0);
     if (!maximumLife || maximumLife > INT32_MAX) {
         error = "level-one maximum life is invalid";

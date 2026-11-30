@@ -14,6 +14,7 @@ namespace CharacterState {
     DeathMode GetDeathMode(UnitAny* player);
     bool ResetToLevelOne(void* game, UnitAny* player, std::string& error);
     bool RestoreLevelOneLife(void* game, UnitAny* player, std::string& error);
+    bool RestoreLivingOrStarterLife(void* game, UnitAny* player, std::string& error);
     bool AwardClearLevel(void* game, UnitAny* player);
     nlohmann::json Catalog(const nlohmann::json& args);
     nlohmann::json Inspect(const nlohmann::json& args);

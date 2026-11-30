@@ -1494,6 +1494,267 @@ void __stdcall StockFillHook(void* game, UnitAny* player, UnitAny* npc,
 }
 Create originalNaturalDrop = nullptr;
 UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags);
+void* originalMarketCaption = nullptr;
+void* marketCaptionContinue = nullptr;
+DWORD marketCaptionFirst = 0;
+const wchar_t* __fastcall MarketCaption(WORD stockLabel, DWORD record) {
+    const DWORD offset = record - marketCaptionFirst;
+    if (offset <= 3 * 0x12 && offset % 0x12 == 0 &&
+        D2CLIENT_GetUIState(UI_NPCSHOP)) {
+        const int area = runStage.load(std::memory_order_acquire);
+        UnitAny* player = D2CLIENT_GetPlayerUnit();
+        UnitAny* npc = D2CLIENT_GetCurrentInteractingNPC();
+        MerchantQuality::Merchant role{};
+        if (area >= 13 && area < 255 &&
+            runGame.load(std::memory_order_acquire) && PortalArea(player, area) &&
+            zoneSlots[area].kind == Pending::ZoneKind::Merchant &&
+            Readable(npc, sizeof(UnitAny)) && npc->dwType == UNIT_MONSTER &&
+            MerchantQuality::RandomMerchantForNpcClass(npc->dwTxtFileNo, role)) {
+            static constexpr const wchar_t* captions[][4] = {
+                {nullptr, L"Caster", nullptr, L"Supplies"},
+                {L"Armor", L"Weapons", L"Knives", L"Quivers"},
+                {L"Jewelry", L"Charms", L"Circlets", L"Class Gear"},
+                {L"Wpn Bases", L"Arm Bases", L"Gems", L"Runes"},
+                {L"B/H/V", L"Caster", L"Safety", L"Bounty/Prism"},
+                {L"Uniques", nullptr, nullptr, nullptr},
+            };
+            if (const wchar_t* label = captions[static_cast<unsigned>(role)][offset / 0x12])
+                return label;
+        }
+    }
+    return D2LANG_GetLocaleText(stockLabel);
+}
+__declspec(naked) void MarketCaptionHook() {
+    __asm {
+        mov cx, word ptr [esi-6]
+        mov edx, esi
+        call MarketCaption
+        jmp dword ptr [marketCaptionContinue]
+    }
+}
+struct MarketRecruit {
+    WORD name = 0;
+    WORD padding = 0;
+    DWORD seed = 0;
+    DWORD hired = 0;
+    DWORD available = 1;
+};
+static_assert(sizeof(MarketRecruit) == 16);
+struct MarketHireSelection {
+    MarketRecruit recruit{};
+    int monsterClass = 0;
+};
+struct MarketHireRecord {
+    BYTE reserved[0x10]{};
+    MarketRecruit* candidate = nullptr;
+};
+using HireRow = const BYTE* (__stdcall*)(int, int, int, int);
+using HireAct = int (__fastcall*)(int, int, WORD);
+using HireInitialize = int (__fastcall*)(int, UnitAny*, DWORD, int, int, BYTE*);
+using HireTransaction = void (__stdcall*)(void*, UnitAny*, UnitAny*, unsigned);
+HireRow marketHireRow = nullptr;
+HireAct marketHireAct = nullptr;
+HireInitialize originalMarketHireInitialize = nullptr;
+HireTransaction originalMarketHireTransaction = nullptr;
+void* originalMarketHireList = nullptr;
+void* originalMarketHireLookupCall = nullptr;
+void* marketHireLookupContinue = nullptr;
+void* originalMarketHireGate = nullptr;
+void* marketHireGateAllowed = nullptr;
+void* originalMarketHireMenuGate = nullptr;
+void* marketHireMenuAllowed = nullptr;
+const BYTE* marketHireSend = nullptr;
+uintptr_t marketHireServer = 0, marketHireClient = 0;
+thread_local const MarketHireSelection* selectedMarketHire = nullptr;
+thread_local MarketHireRecord marketHireRecord{};
+bool IsMarketKashya(UnitAny* player, UnitAny* npc) {
+    const int area = runStage.load(std::memory_order_acquire);
+    return area >= 13 && area < 255 && runGame.load(std::memory_order_acquire) &&
+        zoneSlots[area].configured && zoneSlots[area].kind == Pending::ZoneKind::Merchant &&
+        runCleared[area] && PortalArea(player, area) &&
+        Readable(npc, sizeof(UnitAny)) && npc->dwType == UNIT_MONSTER &&
+        npc->dwTxtFileNo == static_cast<DWORD>(MerchantQuality::NpcClass::Kashya);
+}
+bool BuildMarketRecruitRoster(std::array<MarketHireSelection, 5>& roster) {
+    constexpr int sellers[] = {150, 198, 252, 367, 515};
+    constexpr int classes[] = {271, 338, 359, 1056, 561};
+    for (unsigned act = 0; act < roster.size(); ++act) {
+        const BYTE* row = marketHireRow(1, sellers[act], 0, 0);
+        if (!Readable(row, 0x118) || *reinterpret_cast<const int*>(row + 8) != classes[act])
+            return false;
+        const WORD first = *reinterpret_cast<const WORD*>(row + 0x114);
+        if (!first || marketHireAct(1, 0, first) != static_cast<int>(act))
+            return false;
+        roster[act].recruit.name = first;
+        roster[act].recruit.seed = 0x39a73bc1u + 0x159a29a1u * act;
+        roster[act].monsterClass = classes[act];
+    }
+    return true;
+}
+void SendMarketHirePacket(void* client, BYTE* packet, unsigned packetSize) {
+    const BYTE* sender = marketHireSend;
+    __asm {
+        push packetSize
+        push packet
+        mov eax, client
+        call sender
+    }
+}
+bool __fastcall SendMarketHireList(void* game, UnitAny* npc, void* client) {
+    if (!client || game != runGame.load(std::memory_order_acquire) ||
+        !IsMarketKashya(runPlayer, npc) || !runPlayer->pPlayerData ||
+        runPlayer->pPlayerData->pClient != client) return false;
+    std::array<MarketHireSelection, 5> roster{};
+    if (!BuildMarketRecruitRoster(roster)) return false;
+    BYTE reset = 0x4f;
+    SendMarketHirePacket(client, &reset, 1);
+    for (const auto& entry : roster) {
+        BYTE packet[7] = {0x4e};
+        memcpy(packet + 1, &entry.recruit.name, sizeof(WORD));
+        memcpy(packet + 3, &entry.recruit.seed, sizeof(DWORD));
+        SendMarketHirePacket(client, packet, sizeof(packet));
+    }
+    return true;
+}
+__declspec(naked) void MarketHireListHook() {
+    __asm {
+        // The native list also initializes the vendor's persistent roster,
+        // which the post-hire cleanup still reads.
+        push eax
+        push dword ptr [esp+12]
+        push dword ptr [esp+12]
+        call dword ptr [originalMarketHireList]
+        pop edx
+        mov ecx, [esp+4]
+        push dword ptr [esp+8]
+        call SendMarketHireList
+        ret 8
+    }
+}
+void __stdcall MarketHireTransactionHook(void* game, UnitAny* player, UnitAny* npc,
+    unsigned name) {
+    if (game != runGame.load(std::memory_order_acquire) || player != runPlayer ||
+        !IsMarketKashya(player, npc))
+        return originalMarketHireTransaction(game, player, npc, name);
+    std::array<MarketHireSelection, 5> roster{};
+    if (!BuildMarketRecruitRoster(roster))
+        return originalMarketHireTransaction(game, player, npc, name);
+    for (auto& entry : roster) {
+        if (entry.recruit.name != static_cast<WORD>(name)) continue;
+        selectedMarketHire = &entry;
+        marketHireRecord.candidate = &entry.recruit;
+        originalMarketHireTransaction(game, player, npc, name);
+        marketHireRecord.candidate = nullptr;
+        selectedMarketHire = nullptr;
+        return;
+    }
+}
+bool __fastcall OverrideMarketHireLookup(int* first, int* last, int* monsterClass,
+    MarketHireRecord** record) {
+    if (!selectedMarketHire) return false;
+    *record = &marketHireRecord;
+    *first = *last = selectedMarketHire->recruit.name;
+    *monsterClass = selectedMarketHire->monsterClass;
+    return true;
+}
+__declspec(naked) void MarketHireLookupHook() {
+    __asm {
+        push eax
+        // Detours jumps from the callsite; no native call return is on the stack.
+        lea ecx, [esp+0x1c]
+        push ecx
+        push ebx
+        mov ecx, edi
+        mov edx, esi
+        call OverrideMarketHireLookup
+        test al, al
+        pop eax
+        jz stock
+        add esp, 4
+        mov eax, 1
+        jmp dword ptr [marketHireLookupContinue]
+    stock:
+        jmp dword ptr [originalMarketHireLookupCall]
+    }
+}
+bool __stdcall IsSelectedMarketHire() {
+    return selectedMarketHire != nullptr;
+}
+__declspec(naked) void MarketHireGateHook() {
+    __asm {
+        pushad
+        call IsSelectedMarketHire
+        test al, al
+        popad
+        jz stock
+        jmp dword ptr [marketHireGateAllowed]
+    stock:
+        jmp dword ptr [originalMarketHireGate]
+    }
+}
+bool __fastcall IsClientMarketHireMenu(UnitAny* npc) {
+    return IsMarketKashya(D2CLIENT_GetPlayerUnit(), npc);
+}
+__declspec(naked) void MarketHireMenuGateHook() {
+    __asm {
+        pushad
+        mov ecx, ebp
+        call IsClientMarketHireMenu
+        test al, al
+        popad
+        jz stock
+        jmp dword ptr [marketHireMenuAllowed]
+    stock:
+        jmp dword ptr [originalMarketHireMenuGate]
+    }
+}
+int __fastcall MarketHireInitializeHook(int expansion, UnitAny* player, DWORD seed,
+    int act, int difficulty, BYTE* info) {
+    const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const int result = originalMarketHireInitialize(expansion, player, seed, act, difficulty, info);
+    const bool server = caller == marketHireServer + 0xC16DD && selectedMarketHire;
+    const bool client = (caller == marketHireClient + 0x496D8 ||
+        caller == marketHireClient + 0x4EFAD) &&
+        IsMarketKashya(player, D2CLIENT_GetCurrentInteractingNPC());
+    if (result && (server || client) && act >= 0 && act < 5)
+        *reinterpret_cast<DWORD*>(info + 0x14) = (act + 1) * 1000;
+    return result;
+}
+bool BindMarketHire(void* server, void* client, HMODULE common) {
+    auto* image = static_cast<BYTE*>(server);
+    const auto matches = [image](DWORD rva, auto const& bytes) {
+        return image && Readable(image + rva, sizeof(bytes)) &&
+            memcmp(image + rva, bytes, sizeof(bytes)) == 0;
+    };
+    const BYTE list[] = {0x83,0xec,0x10,0x55,0x8b,0x6c,0x24,0x1c,0x57,0x8b,0xf8};
+    const BYTE transaction[] = {0x83,0xec,0x5c,0x53,0x55,0x8b,0x6c,0x24,0x6c,0x56,0x57};
+    const BYTE lookup[] = {0xe8,0x8e,0xb1,0xff,0xff,0x66,0x8b,0x54,0x24,0x7c};
+    const BYTE gate[] = {0x83,0xff,0x08,0x7d,0x5f};
+    const BYTE menuGate[] = {0x83,0xf8,0x08,0x7c,0x05,0xe8,0xc3,0xfb,0xff,0xff};
+    auto* menu = client ? static_cast<BYTE*>(client) + 0x4A643 : nullptr;
+    if (!Readable(menu, sizeof(menuGate)) || memcmp(menu, menuGate, sizeof(menuGate)))
+        return false;
+    const BYTE send[] = {0x53,0x55,0x8b,0x6c,0x24,0x10,0x56,0x8b,0xf0};
+    if (!matches(0xBD330, list) || !matches(0xC1510, transaction) ||
+        !matches(0xC163D, lookup) || !matches(0xC1576, gate) ||
+        !matches(0x8A3E0, send)) return false;
+    marketHireServer = reinterpret_cast<uintptr_t>(server);
+    marketHireClient = reinterpret_cast<uintptr_t>(client);
+    marketHireRow = reinterpret_cast<HireRow>(GetProcAddress(common, MAKEINTRESOURCEA(10427)));
+    marketHireAct = reinterpret_cast<HireAct>(GetProcAddress(common, MAKEINTRESOURCEA(10988)));
+    originalMarketHireInitialize = reinterpret_cast<HireInitialize>(
+        GetProcAddress(common, MAKEINTRESOURCEA(10458)));
+    originalMarketHireTransaction = reinterpret_cast<HireTransaction>(image + 0xC1510);
+    originalMarketHireList = image + 0xBD330;
+    originalMarketHireLookupCall = image + 0xC163D;
+    marketHireLookupContinue = image + 0xC1642;
+    originalMarketHireGate = image + 0xC1576;
+    marketHireGateAllowed = image + 0xC15DA;
+    originalMarketHireMenuGate = menu;
+    marketHireMenuAllowed = menu + 5;
+    marketHireSend = image + 0x8A3E0;
+    return marketHireRow && marketHireAct && originalMarketHireInitialize;
+}
 bool InstallChoiceNames(std::string& error) {
     if (unitNameInstalled) return true;
     if (!LabProfile::VerifyClient(error) || !LabProfile::VerifyServer(error) ||
@@ -1509,6 +1770,20 @@ bool InstallChoiceNames(std::string& error) {
     }
     setVendorItemStat = reinterpret_cast<SetUnitStat>(quantitySetter);
     BYTE* client = reinterpret_cast<BYTE*>(GetModuleHandleA("D2Client.dll"));
+    if (!BindMarketHire(GetModuleHandleA("D2Game.dll"), client, common)) {
+        error = "unrecognized native market hire bindings";
+        return false;
+    }
+    const BYTE captionSignature[] = {0x66,0x8b,0x4e,0xfa,0xe8,0x4d,0x73,0xf7,0xff,0x8b,0xd8};
+    BYTE* caption = client ? client + 0x95E96 : nullptr;
+    if (!Readable(caption, sizeof(captionSignature)) ||
+        memcmp(caption, captionSignature, sizeof(captionSignature))) {
+        error = "unrecognized market tab caption callsite";
+        return false;
+    }
+    originalMarketCaption = caption;
+    marketCaptionContinue = caption + 9;
+    marketCaptionFirst = reinterpret_cast<DWORD>(client) + 0xE1186;
     const BYTE signature[] = {0x83,0xec,0x08,0x56,0x8b,0xf0,0x85,0xf6};
     BYTE* gameImage = reinterpret_cast<BYTE*>(GetModuleHandleA("D2Game.dll"));
     const BYTE capSignature[] = {0x8a,0x51,0x6d,0x83,0xec,0x18,0x84,0xd2};
@@ -1697,6 +1972,15 @@ bool InstallChoiceNames(std::string& error) {
     CloseHandle(snapshot);
     if (!ok || endError != ERROR_NO_MORE_FILES ||
         DetourAttach(&originalUnitName, reinterpret_cast<void*>(UnitNameHook)) != NO_ERROR ||
+        DetourAttach(&originalMarketCaption, reinterpret_cast<void*>(MarketCaptionHook)) != NO_ERROR ||
+        DetourAttach(&originalMarketHireList, reinterpret_cast<void*>(MarketHireListHook)) != NO_ERROR ||
+        DetourAttach(&originalMarketHireLookupCall, reinterpret_cast<void*>(MarketHireLookupHook)) != NO_ERROR ||
+        DetourAttach(&originalMarketHireGate, reinterpret_cast<void*>(MarketHireGateHook)) != NO_ERROR ||
+        DetourAttach(&originalMarketHireMenuGate, reinterpret_cast<void*>(MarketHireMenuGateHook)) != NO_ERROR ||
+        DetourAttach(reinterpret_cast<void**>(&originalMarketHireTransaction),
+            reinterpret_cast<void*>(MarketHireTransactionHook)) != NO_ERROR ||
+        DetourAttach(reinterpret_cast<void**>(&originalMarketHireInitialize),
+            reinterpret_cast<void*>(MarketHireInitializeHook)) != NO_ERROR ||
         (originalEntryBanner && DetourAttach(reinterpret_cast<void**>(&originalEntryBanner),
             reinterpret_cast<void*>(AbyssEntryBanner)) != NO_ERROR) ||
         DetourAttach(&originalHoverCall, reinterpret_cast<void*>(PortalHoverHook)) != NO_ERROR ||
@@ -3598,69 +3882,23 @@ json TargetFailure(UnitAny* player, int target, const std::string& id) {
         {"target_generated", status.generated}, {"list_verified", status.listVerified},
         {"compiled_target", std::move(compiled)}, {"candidates", std::move(candidates)}};
 }
-// Observe Kashya's generated hire candidates on the owning server thread. The
-// pinned S13 hire service uses these same NPC-record and Hireling.txt offsets;
-// never manufacture a name from localized text or a guessed numeric range.
+// Expose the same authenticated candidates used by the market's native menu.
 json InspectMarketHireNames(void* game, int source) {
     if (source >= 255 || zoneGame != game || !zoneSlots[source].configured ||
         zoneSlots[source].kind != Pending::ZoneKind::Merchant ||
         runGame.load(std::memory_order_acquire) != game)
         return nullptr;
-    const BYTE* module = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2Game.dll"));
-    // The absolute IAT operand is relocated with D2Game's image base.
-    if (!module || !Readable(module + 0xAC40, 6) ||
-        module[0xAC40] != 0xFF || module[0xAC41] != 0x25 ||
-        *reinterpret_cast<const DWORD*>(module + 0xAC42) !=
-            reinterpret_cast<DWORD>(module + 0xF8814))
-        return {{"ok", false}, {"reason", "pinned hireling thunk unavailable"}};
-    if (!Readable(game, 0x1D28))
-        return {{"ok", false}, {"reason", "game NPC context unavailable"}};
-    using HirelingRow = const BYTE* (__stdcall*)(int, int, int, int);
-    const int expansion = *reinterpret_cast<const int*>(
-        reinterpret_cast<const BYTE*>(game) + 0x70);
-    if (expansion != 1) return {{"ok", false}, {"reason", "not an expansion game"}};
-    const BYTE* row = reinterpret_cast<HirelingRow>(
-        const_cast<BYTE*>(module) + 0xAC40)(expansion, 150, 0, 0);
-    if (!Readable(row, 0x118))
-        return {{"ok", false}, {"reason", "compiled Kashya hireling row unavailable"}};
-    const WORD first = *reinterpret_cast<const WORD*>(row + 0x114);
-    const WORD last = *reinterpret_cast<const WORD*>(row + 0x116);
-    if (!first || last < first || last - first >= 41)
-        return {{"ok", false}, {"reason", "unexpected compiled Kashya name range"}};
-    const BYTE* gameBytes = reinterpret_cast<const BYTE*>(game);
-    if (!Readable(gameBytes + 0x1D24, sizeof(void*)))
-        return {{"ok", false}, {"reason", "NPC control slot unavailable"}};
-    const BYTE* control = *reinterpret_cast<const BYTE* const*>(gameBytes + 0x1D24);
-    if (!Readable(control, 8))
-        return {{"ok", false}, {"reason", "NPC control unavailable"}};
-    const BYTE* records = *reinterpret_cast<const BYTE* const*>(control + 4);
-    if (!Readable(records, 64 * 0x44))
-        return {{"ok", false}, {"reason", "NPC records unavailable"}};
-    const BYTE* record = nullptr;
-    for (unsigned i = 0; i < 64; ++i) {
-        const BYTE* candidate = records + i * 0x44;
-        if (*reinterpret_cast<const DWORD*>(candidate) == 150) {
-            record = candidate; break;
-        }
+    std::array<MarketHireSelection, 5> roster{};
+    if (!BuildMarketRecruitRoster(roster))
+        return {{"ok", false}, {"reason", "cross-act recruit data unavailable"}};
+    json names = json::array(), recruits = json::array();
+    for (unsigned act = 0; act < roster.size(); ++act) {
+        const auto& entry = roster[act];
+        names.push_back(entry.recruit.name);
+        recruits.push_back({{"name", entry.recruit.name}, {"act", act + 1},
+            {"class_id", entry.monsterClass}, {"price", (act + 1) * 1000}});
     }
-    if (!record)
-        return {{"ok", false}, {"reason", "Kashya NPC record absent"}};
-    const BYTE* mercs = *reinterpret_cast<const BYTE* const*>(record + 0x10);
-    const unsigned count = last - first + 1;
-    if (!Readable(mercs, count * 16))
-        return {{"ok", false}, {"reason", "generated mercenary list unavailable"}};
-    json available = json::array();
-    for (unsigned i = 0; i < count; ++i) {
-        const BYTE* candidate = mercs + i * 16;
-        const WORD name = *reinterpret_cast<const WORD*>(candidate);
-        const DWORD hired = *reinterpret_cast<const DWORD*>(candidate + 8);
-        const DWORD enabled = *reinterpret_cast<const DWORD*>(candidate + 12);
-        if (name != first + i || hired > 1 || enabled > 1)
-            return {{"ok", false}, {"reason", "generated mercenary record mismatch"}};
-        if (enabled && !hired) available.push_back(name);
-    }
-    return {{"ok", true}, {"names", std::move(available)},
-        {"name_first", first}, {"name_last", last}};
+    return {{"ok", true}, {"names", std::move(names)}, {"recruits", std::move(recruits)}};
 }
 
 std::string ArenaRegionMismatchDetail(int cave, const BYTE* region,
@@ -8631,10 +8869,34 @@ int __fastcall ClickHook(void* game, UnitAny* player, BYTE* packet, int size) {
         return originalClick(game, player, packet, size);
     DWORD unitType;
     memcpy(&unitType, packet + 1, sizeof(unitType));
-    if (unitType != UNIT_OBJECT) return originalClick(game, player, packet, size);
     DWORD objectId;
     memcpy(&objectId, packet + 5, sizeof(objectId));
     const int activeLevel = runStage.load(std::memory_order_acquire);
+    if (unitType == UNIT_MONSTER) {
+        const int result = originalClick(game, player, packet, size);
+        if (result == 0 && player && player == runPlayer &&
+            game == runGame.load(std::memory_order_acquire) && zoneGame == game &&
+            activeLevel >= 13 && activeLevel < 255 && runCleared[activeLevel] &&
+            zoneSlots[activeLevel].kind == Pending::ZoneKind::Merchant &&
+            PortalArea(player, activeLevel)) {
+            UnitAny* npc = FindServerMonster(game, objectId);
+            Room1* npcRoom = npc ? D2COMMON_GetRoomFromUnit(npc) : nullptr;
+            if (npc && RoguelikeMarketVendor(npc->dwTxtFileNo) &&
+                Readable(npcRoom, sizeof(Room1)) &&
+                Readable(npcRoom->pRoom2, sizeof(Room2)) &&
+                npcRoom->pRoom2->pLevel == player->pPath->pRoom1->pRoom2->pLevel &&
+                D2COMMON_GetUnitDistance(player, npc) < 9) {
+                const DWORD life = D2COMMON_GetUnitStat(player, STAT_HP, 0);
+                const DWORD maximum = D2COMMON_GetUnitStat(player, STAT_MAXHP, 0);
+                if (life && life < maximum) {
+                    std::string error;
+                    CharacterState::RestoreLivingOrStarterLife(game, player, error);
+                }
+            }
+        }
+        return result;
+    }
+    if (unitType != UNIT_OBJECT) return originalClick(game, player, packet, size);
     if (activeLevel > 0 && activeLevel < 255 &&
         zoneSlots[activeLevel].kind == Pending::ZoneKind::Forge) {
         for (unsigned index = 0;
