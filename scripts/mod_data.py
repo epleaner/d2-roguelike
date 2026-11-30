@@ -535,10 +535,16 @@ def _validated_row_templates(operations, baseline):
                     is_inscription = (
                         bool(re.fullmatch(r"fg(?:[1-9]|[a-d])", key)) and
                         cells.get("type") == "rmin")
-                    if (display_name != "\u00ffc4" + cells["*name"] or
+                    heading, separator, effect = cells["*name"].partition(": ")
+                    split_inscription = (
+                        is_inscription and separator and heading == "Forgotton Inscription" and
+                        display_name == f"\u00ffc4{heading}\n\u00ffc3{effect}\u00ffc0")
+                    if not split_inscription and (
+                            display_name != "\u00ffc4" + cells["*name"] or
                             not (is_tome or is_inscription)):
                         raise ValueError("Colored misc name requires the dedicated Tome or inscription type")
-                    _localized_text(display_name, "misc display name", 63)
+                    _localized_text(display_name, "misc display name", 63,
+                                    multiline=bool(split_inscription))
                 localizations = entry.get("localizations")
                 if localizations is not None:
                     description_key = f"d2lab_misc_{key}_desc"
@@ -1932,6 +1938,10 @@ class Store:
             for localized in entry.get("localizations", [])
             if "\n" in localized["value"]
         }
+        multiline_keys.update(
+            entry["cells"]["namestr"]
+            for operation in row_templates if operation["table"] == "data/global/excel/misc.txt"
+            for entry in operation["additions"] if "\n" in entry.get("display_name", ""))
         return mod_strings.add_english(
             source, entries, allow_multiline_keys=multiline_keys)
 

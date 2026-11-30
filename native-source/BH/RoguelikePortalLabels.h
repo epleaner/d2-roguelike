@@ -6,6 +6,8 @@
 #include <cwchar>
 
 namespace RoguelikePortalLabels {
+inline constexpr wchar_t ForgeZoneName[] = L"Altar of Rememberance";
+
 enum class Kind { Monster, Boss, Merchant, Shrine, Chest, TownEntry, Resume, Forge };
 enum class Unit { None, Number, Percent };
 
@@ -268,7 +270,8 @@ inline bool Format(const Request& request, wchar_t* output,
     };
     switch (request.kind) {
     case Kind::Forge:
-        if (!AppendColoredLabel(output, capacity, length, L'4', L"Forgotton Inscription"))
+        if (!AppendColoredLabel(output, capacity, length, request.forgeOutcome ? L'4' : L'3',
+                request.forgeOutcome ? L"Forgotton Inscription" : ForgeZoneName))
             return fail();
         if (request.forgeOutcome &&
             (!AppendChar(output, capacity, length, L'\n') ||

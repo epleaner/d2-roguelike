@@ -397,7 +397,8 @@ void __cdecl AbyssEntryBanner() {
     constexpr wchar_t prefix[] = L"The Abyss - Level ";
     const wchar_t* name = D2CLIENT_GetLevelName(area);
     if (!Readable(name, 40 * sizeof(wchar_t)) ||
-        wcsncmp(name, prefix, _countof(prefix) - 1) ||
+        (wcsncmp(name, prefix, _countof(prefix) - 1) &&
+         wcsncmp(name, RoguelikePortalLabels::ForgeZoneName, 40)) ||
         !wmemchr(name, L'\0', 40)) {
         originalEntryBanner();
         return;
@@ -5609,7 +5610,9 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
             replacement.wUMon[index] = classId;
         }
     }
-    if (zone.depth > 0 && wcscmp(row.wszLevelName, L"The Abyss") == 0)
+    if (zone.kind == Pending::ZoneKind::Forge)
+        wcscpy_s(replacement.wszLevelName, RoguelikePortalLabels::ForgeZoneName);
+    else if (zone.depth > 0 && wcscmp(row.wszLevelName, L"The Abyss") == 0)
         swprintf_s(replacement.wszLevelName, L"The Abyss - Level %d", zone.depth);
     slot.original = row;
     if (!UpdateLevelRow(row, replacement)) {

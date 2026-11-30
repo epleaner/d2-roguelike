@@ -27,7 +27,7 @@ Town Portal and Identify scrolls and tomes do not drop and are not sold by merch
 
 ### Tome upgrades
 
-Forge portals appear among the random route choices. On the Ancients' Summit, activate one of up to three **Forgotton Inscription** choices to receive the corresponding one-slot inscription, shown as a dark grayscale Town Portal scroll. The other choices become inactive. Exit portals favor the opposite triangle inside the circle; if that layout is blocked, they use reachable positions instead, with fewer exits if space is tight.
+Look for the blue **Altar of Rememberance** portal among the random route choices. On the Ancients' Summit, activate one of up to three **Forgotton Inscription** choices to receive a one-slot inscription with dark grayscale Town Portal scroll art. Its effect appears in blue below the item name. The other choices become inactive. Exit portals favor the opposite triangle inside the circle; if that layout is blocked, they use reachable positions instead, with fewer exits if space is tight.
 
 | Inscription | Effect | Bonus at depths 20 / 40 / 60+ |
 | --- | --- | --- |
