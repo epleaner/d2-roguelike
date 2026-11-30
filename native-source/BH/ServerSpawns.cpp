@@ -1543,7 +1543,10 @@ static_assert(sizeof(MarketRecruit) == 16);
 struct MarketHireSelection {
     MarketRecruit recruit{};
     int monsterClass = 0;
+    unsigned act = 0;
+    DWORD variant = 0;
 };
+using MarketHireRoster = std::array<MarketHireSelection, 13>;
 struct MarketHireRecord {
     BYTE reserved[0x10]{};
     MarketRecruit* candidate = nullptr;
@@ -1575,21 +1578,132 @@ bool IsMarketKashya(UnitAny* player, UnitAny* npc) {
         Readable(npc, sizeof(UnitAny)) && npc->dwType == UNIT_MONSTER &&
         npc->dwTxtFileNo == static_cast<DWORD>(MerchantQuality::NpcClass::Kashya);
 }
-bool BuildMarketRecruitRoster(std::array<MarketHireSelection, 5>& roster) {
+bool BuildMarketRecruitRoster(MarketHireRoster& roster) {
     constexpr int sellers[] = {150, 198, 252, 367, 515};
     constexpr int classes[] = {271, 338, 359, 1056, 561};
-    for (unsigned act = 0; act < roster.size(); ++act) {
+    constexpr unsigned variants[] = {3, 3, 3, 2, 2};
+    unsigned total = 0;
+    for (unsigned act = 0; act < std::size(sellers); ++act) {
         const BYTE* row = marketHireRow(1, sellers[act], 0, 0);
         if (!Readable(row, 0x118) || *reinterpret_cast<const int*>(row + 8) != classes[act])
             return false;
-        const WORD first = *reinterpret_cast<const WORD*>(row + 0x114);
-        if (!first || marketHireAct(1, 0, first) != static_cast<int>(act))
-            return false;
-        roster[act].recruit.name = first;
-        roster[act].recruit.seed = 0x39a73bc1u + 0x159a29a1u * act;
-        roster[act].monsterClass = classes[act];
+        const unsigned first = *reinterpret_cast<const WORD*>(row + 0x114);
+        const unsigned last = *reinterpret_cast<const WORD*>(row + 0x116);
+        if (!first || first + variants[act] - 1 > last) return false;
+        const unsigned start = total;
+        // The client receives a name and seed, not a Hireling.txt row ID.
+        // Use the same initializer as client and server to pick one seed per variant.
+        for (DWORD seed = 1; seed <= 128 && total - start < variants[act]; ++seed) {
+            std::array<DWORD, 15> info{};
+            if (!originalMarketHireInitialize(1, nullptr, seed, act, 0,
+                    reinterpret_cast<BYTE*>(info.data()))) return false;
+            if (std::any_of(roster.begin() + start, roster.begin() + total,
+                    [&](const auto& entry) { return entry.variant == info[0]; })) continue;
+            const WORD name = static_cast<WORD>(first + total - start);
+            if (marketHireAct(1, 0, name) != static_cast<int>(act)) return false;
+            roster[total++] = {{name, 0, seed, 0, 1}, classes[act], act, info[0]};
+        }
+        if (total - start != variants[act]) return false;
     }
     return true;
+}
+// Materialize the same authenticated roster in separate client storage.
+// The native 0x4e receiver and resets continue to own their ten stock slots.
+std::array<MarketRecruit, 13> clientMarketRecruits{};
+bool clientMarketRosterActive = false;
+void* marketHireClientBase = nullptr;
+void* marketHireClientBaseNext = nullptr;
+void* marketHireClientCap = nullptr;
+void* marketHireClientCapNext = nullptr;
+void* marketHireClientName = nullptr;
+void* marketHireClientNameNext = nullptr;
+void* marketHireSelectedCheck = nullptr;
+void* marketHireSelectedNext = nullptr;
+void* marketHireConfirmedCheck = nullptr;
+void* marketHireConfirmedNext = nullptr;
+void* marketHireInvalidSelection = nullptr;
+DWORD* marketHireNpcId = nullptr;
+const MarketRecruit* stockClientRecruits = nullptr;
+const MarketRecruit* __stdcall PrepareClientMarketRecruits() {
+    clientMarketRosterActive = false;
+    if (!IsMarketKashya(D2CLIENT_GetPlayerUnit(), D2CLIENT_GetCurrentInteractingNPC()))
+        return stockClientRecruits;
+    MarketHireRoster roster{};
+    if (!BuildMarketRecruitRoster(roster)) return stockClientRecruits;
+    for (size_t i = 0; i < roster.size(); ++i) {
+        clientMarketRecruits[i] = roster[i].recruit;
+        clientMarketRecruits[i].hired = 1; // Client record +8 is the present flag.
+    }
+    clientMarketRosterActive = true;
+    return clientMarketRecruits.data();
+}
+__declspec(naked) void MarketHireClientBaseHook() {
+    __asm {
+        pushad
+        call PrepareClientMarketRecruits
+        mov [esp+28], eax
+        popad
+        jmp dword ptr [marketHireClientBaseNext]
+    }
+}
+__declspec(naked) void MarketHireClientCapHook() {
+    __asm {
+        cmp byte ptr [clientMarketRosterActive], 0
+        je stock
+        cmp ecx, 13
+        jmp done
+    stock:
+        cmp ecx, 10
+    done:
+        mov [esp+0x18], eax
+        jmp dword ptr [marketHireClientCapNext]
+    }
+}
+WORD __fastcall ResolveClientHireName(unsigned recordOffset) {
+    const unsigned index = recordOffset / sizeof(MarketRecruit);
+    if (clientMarketRosterActive && index < clientMarketRecruits.size() &&
+        IsMarketKashya(D2CLIENT_GetPlayerUnit(), D2CLIENT_GetCurrentInteractingNPC()))
+        return clientMarketRecruits[index].name;
+    return index < 10 ? stockClientRecruits[index].name : 0;
+}
+__declspec(naked) void MarketHireClientNameHook() {
+    __asm {
+        pushad
+        call ResolveClientHireName
+        movzx eax, ax
+        mov [esp+20], eax
+        popad
+        jmp dword ptr [marketHireClientNameNext]
+    }
+}
+__declspec(naked) void MarketHireSelectedHook() {
+    __asm {
+        cmp byte ptr [clientMarketRosterActive], 0
+        je stock
+        cmp eax, 13
+        jmp done
+    stock:
+        cmp eax, 10
+    done:
+        mov ecx, dword ptr [marketHireNpcId]
+        mov ecx, [ecx]
+        jmp dword ptr [marketHireSelectedNext]
+    }
+}
+__declspec(naked) void MarketHireConfirmedHook() {
+    __asm {
+        cmp byte ptr [clientMarketRosterActive], 0
+        je stock
+        cmp eax, 13
+        jmp done
+    stock:
+        cmp eax, 10
+    done:
+        jae invalid
+        jmp dword ptr [marketHireConfirmedNext]
+    invalid:
+        jmp dword ptr [marketHireInvalidSelection]
+    }
 }
 void SendMarketHirePacket(void* client, BYTE* packet, unsigned packetSize) {
     const BYTE* sender = marketHireSend;
@@ -1604,7 +1718,7 @@ bool __fastcall SendMarketHireList(void* game, UnitAny* npc, void* client) {
     if (!client || game != runGame.load(std::memory_order_acquire) ||
         !IsMarketKashya(runPlayer, npc) || !runPlayer->pPlayerData ||
         runPlayer->pPlayerData->pClient != client) return false;
-    std::array<MarketHireSelection, 5> roster{};
+    MarketHireRoster roster{};
     if (!BuildMarketRecruitRoster(roster)) return false;
     BYTE reset = 0x4f;
     SendMarketHirePacket(client, &reset, 1);
@@ -1636,7 +1750,7 @@ void __stdcall MarketHireTransactionHook(void* game, UnitAny* player, UnitAny* n
     if (game != runGame.load(std::memory_order_acquire) || player != runPlayer ||
         !IsMarketKashya(player, npc))
         return originalMarketHireTransaction(game, player, npc, name);
-    std::array<MarketHireSelection, 5> roster{};
+    MarketHireRoster roster{};
     if (!BuildMarketRecruitRoster(roster))
         return originalMarketHireTransaction(game, player, npc, name);
     for (auto& entry : roster) {
@@ -1731,6 +1845,42 @@ bool BindMarketHire(void* server, void* client, HMODULE common) {
     const BYTE lookup[] = {0xe8,0x8e,0xb1,0xff,0xff,0x66,0x8b,0x54,0x24,0x7c};
     const BYTE gate[] = {0x83,0xff,0x08,0x7d,0x5f};
     const BYTE menuGate[] = {0x83,0xf8,0x08,0x7c,0x05,0xe8,0xc3,0xfb,0xff,0xff};
+    auto* clientImage = static_cast<BYTE*>(client);
+    const DWORD stock = reinterpret_cast<DWORD>(clientImage) + 0x11967D;
+    const BYTE baseCode[] = {0xb8};
+    const BYTE capCode[] = {0x83,0xf9,0x0a,0x89,0x44,0x24,0x18};
+    const BYTE nameCode[] = {0x0f,0xb7,0x91};
+    const auto referencesStock = [stock](const BYTE* site, const BYTE* prefix, size_t count) {
+        return Readable(site, count + sizeof(stock)) && !memcmp(site, prefix, count) &&
+            !memcmp(site + count, &stock, sizeof(stock));
+    };
+    if (!clientImage || !referencesStock(clientImage + 0x49679, baseCode, sizeof(baseCode)) ||
+        !referencesStock(clientImage + 0x46C12, nameCode, sizeof(nameCode)) ||
+        !Readable(clientImage + 0x49BBA, sizeof(capCode)) ||
+        memcmp(clientImage + 0x49BBA, capCode, sizeof(capCode))) return false;
+    stockClientRecruits = reinterpret_cast<const MarketRecruit*>(stock);
+    marketHireClientBase = clientImage + 0x49679;
+    marketHireClientBaseNext = clientImage + 0x4967E;
+    marketHireClientCap = clientImage + 0x49BBA;
+    marketHireClientCapNext = clientImage + 0x49BC1;
+    marketHireClientName = clientImage + 0x46C12;
+    marketHireClientNameNext = clientImage + 0x46C19;
+    const BYTE selectedCode[] = {0x83,0xf8,0x0a,0x8b,0x0d};
+    const BYTE confirmedCode[] = {0x83,0xf8,0x0a,0x73,0x6a};
+    const DWORD npcIdSlot = reinterpret_cast<DWORD>(clientImage) + 0x11971D;
+    const BYTE* selected = clientImage + 0x4787E;
+    const BYTE* confirmed = clientImage + 0x478A0;
+    if (!Readable(selected, sizeof(selectedCode) + sizeof(npcIdSlot)) ||
+        memcmp(selected, selectedCode, sizeof(selectedCode)) ||
+        memcmp(selected + sizeof(selectedCode), &npcIdSlot, sizeof(npcIdSlot)) ||
+        !Readable(confirmed, sizeof(confirmedCode)) ||
+        memcmp(confirmed, confirmedCode, sizeof(confirmedCode))) return false;
+    marketHireNpcId = reinterpret_cast<DWORD*>(npcIdSlot);
+    marketHireSelectedCheck = clientImage + 0x4787E;
+    marketHireSelectedNext = clientImage + 0x47887;
+    marketHireConfirmedCheck = clientImage + 0x478A0;
+    marketHireConfirmedNext = clientImage + 0x478A5;
+    marketHireInvalidSelection = clientImage + 0x4790F;
     auto* menu = client ? static_cast<BYTE*>(client) + 0x4A643 : nullptr;
     if (!Readable(menu, sizeof(menuGate)) || memcmp(menu, menuGate, sizeof(menuGate)))
         return false;
@@ -1977,6 +2127,11 @@ bool InstallChoiceNames(std::string& error) {
         DetourAttach(&originalMarketHireLookupCall, reinterpret_cast<void*>(MarketHireLookupHook)) != NO_ERROR ||
         DetourAttach(&originalMarketHireGate, reinterpret_cast<void*>(MarketHireGateHook)) != NO_ERROR ||
         DetourAttach(&originalMarketHireMenuGate, reinterpret_cast<void*>(MarketHireMenuGateHook)) != NO_ERROR ||
+        DetourAttach(&marketHireClientBase, reinterpret_cast<void*>(MarketHireClientBaseHook)) != NO_ERROR ||
+        DetourAttach(&marketHireClientCap, reinterpret_cast<void*>(MarketHireClientCapHook)) != NO_ERROR ||
+        DetourAttach(&marketHireClientName, reinterpret_cast<void*>(MarketHireClientNameHook)) != NO_ERROR ||
+        DetourAttach(&marketHireSelectedCheck, reinterpret_cast<void*>(MarketHireSelectedHook)) != NO_ERROR ||
+        DetourAttach(&marketHireConfirmedCheck, reinterpret_cast<void*>(MarketHireConfirmedHook)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalMarketHireTransaction),
             reinterpret_cast<void*>(MarketHireTransactionHook)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalMarketHireInitialize),
@@ -3888,15 +4043,15 @@ json InspectMarketHireNames(void* game, int source) {
         zoneSlots[source].kind != Pending::ZoneKind::Merchant ||
         runGame.load(std::memory_order_acquire) != game)
         return nullptr;
-    std::array<MarketHireSelection, 5> roster{};
+    MarketHireRoster roster{};
     if (!BuildMarketRecruitRoster(roster))
         return {{"ok", false}, {"reason", "cross-act recruit data unavailable"}};
     json names = json::array(), recruits = json::array();
-    for (unsigned act = 0; act < roster.size(); ++act) {
-        const auto& entry = roster[act];
+    for (const auto& entry : roster) {
         names.push_back(entry.recruit.name);
-        recruits.push_back({{"name", entry.recruit.name}, {"act", act + 1},
-            {"class_id", entry.monsterClass}, {"price", (act + 1) * 1000}});
+        recruits.push_back({{"name", entry.recruit.name}, {"act", entry.act + 1},
+            {"class_id", entry.monsterClass}, {"variant_id", entry.variant},
+            {"price", (entry.act + 1) * 1000}});
     }
     return {{"ok", true}, {"names", std::move(names)}, {"recruits", std::move(recruits)}};
 }
