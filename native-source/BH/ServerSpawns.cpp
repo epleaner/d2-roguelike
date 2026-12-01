@@ -690,11 +690,11 @@ DWORD SameBaseRareStockPrice(UnitAny* player, UnitAny* item, DWORD difficulty,
 }
 
 using SetUnitStat = void (__stdcall*)(UnitAny*, DWORD, int, WORD);
-SetUnitStat setVendorItemStat = nullptr;
+SetUnitStat setNativeItemStat = nullptr;
 // Akara's temporary shop Key uses the stack quantity in its native quote.
 // Clamp only the actual vendor-owned Key before pricing; leave player stacks untouched.
 void ClampAkaraKeyQuote(UnitAny* player, UnitAny* item, DWORD vendorId) {
-    if (vendorId != 148 || !setVendorItemStat || !item ||
+    if (vendorId != 148 || !setNativeItemStat || !item ||
         !Readable(item, sizeof(UnitAny)) || item->dwType != UNIT_ITEM ||
         !Readable(item->pItemData, sizeof(ItemData)))
         return;
@@ -721,7 +721,7 @@ void ClampAkaraKeyQuote(UnitAny* player, UnitAny* item, DWORD vendorId) {
         return;
     if (D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0) <= 1)
         return;
-    setVendorItemStat(item, STAT_AMMOQUANTITY, 1, 0);
+    setNativeItemStat(item, STAT_AMMOQUANTITY, 1, 0);
 }
 DWORD __stdcall MarketItemPriceHook(UnitAny* player, UnitAny* item,
     DWORD difficulty, DWORD questInfo, DWORD vendorId, DWORD transactionType) {
@@ -1912,14 +1912,14 @@ bool InstallChoiceNames(std::string& error) {
         !LabProfile::VerifyCommon(error) || !LabProfile::VerifyMod(error)) return false;
     HMODULE common = GetModuleHandleA("D2Common.dll");
     BYTE* commonImage = reinterpret_cast<BYTE*>(common);
-    FARPROC quantitySetter = common ?
+    FARPROC itemStatSetter = common ?
         GetProcAddress(common, MAKEINTRESOURCEA(10887)) : nullptr;
-    if (!commonImage || !quantitySetter ||
-        quantitySetter != reinterpret_cast<FARPROC>(commonImage + 0x3A740)) {
-        error = "unexpected pinned S13 vendor quantity setter";
+    if (!commonImage || !itemStatSetter ||
+        itemStatSetter != reinterpret_cast<FARPROC>(commonImage + 0x3A740)) {
+        error = "unexpected pinned native item stat setter";
         return false;
     }
-    setVendorItemStat = reinterpret_cast<SetUnitStat>(quantitySetter);
+    setNativeItemStat = reinterpret_cast<SetUnitStat>(itemStatSetter);
     BYTE* client = reinterpret_cast<BYTE*>(GetModuleHandleA("D2Client.dll"));
     if (!BindMarketHire(GetModuleHandleA("D2Game.dll"), client, common)) {
         error = "unrecognized native market hire bindings";
@@ -2675,7 +2675,7 @@ unsigned MaximumNativeSockets(const D2ItemDataTbl* bases,
     const unsigned typeMaximum = RoguelikeLoot::SocketTypeMaximum(
         itemLevel, type.nMaxSock1, type.nMaxSock25, type.nMaxSock40);
     return RoguelikeLoot::MaximumSockets(base.bgemsockets, typeMaximum,
-        RoguelikeLoot::kNormalSocketDifficultyCap);
+        RoguelikeLoot::kNormalSocketDifficultyCap, base.binvwidth * base.binvheight);
 }
 bool RewardQualityAllowed(const D2ItemDataTbl* bases,
     const sgptDataTable* itemTypes, int baseId, int quality) {
@@ -3242,6 +3242,12 @@ UnitAny* NativeCombatDrop(void* game, Drop* drop, int flags, bool designatedBoss
     return originalNaturalDrop(game, drop, flags);
 }
 UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags) {
+    // The pinned data revision still contains the legacy potion treasure
+    // classes. Suppress only the shelved elixirs, not other potion/Edict rolls.
+    const ItemsTxt* base = drop && drop->baseId >= 0 ?
+        D2COMMON_GetItemText(drop->baseId) : nullptr;
+    if (base && base->szCode[0] == 'r' &&
+        RoguelikeAura::FindByCode(base->szCode)) return nullptr;
     int chestArea = 0;
     if (RoguelikeOwnedChestDropContext(game, drop, chestArea))
         return nullptr; // All owned chest rewards are placed by settlement.
@@ -3467,7 +3473,7 @@ json DropForgeToken(void* game, UnitAny* player, unsigned effect,
     return dropped;
 }
 json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
-    int quality, bool starter, DWORD entropy, int sockets = 0,
+    int quality, bool starter, DWORD entropy, bool socketed = false,
     UnitAny* dropper = nullptr,
     RoguelikeLoot::BaseKind baseKind = RoguelikeLoot::BaseKind::Equipment,
     int charmSize = 0, bool corruptedUnique = false,
@@ -3475,8 +3481,7 @@ json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
     unsigned excludedUniqueCount = 0, bool includeDiagnostics = false,
     bool dedicatedReward = false, std::minstd_rand* combatRandom = nullptr,
     bool halveRate = false, bool designatedBoss = false) {
-    if (sockets < 0 || sockets > 3)
-        return Failure("requested socket count is outside the supported range");
+    constexpr int kMinimumRewardSockets = 2;
     if (corruptedUnique && quality != 7)
         return Failure("boss corruption requires a unique item");
     if (dedicatedReward && !RetainCombatItem(combatRandom, true))
@@ -3490,7 +3495,8 @@ json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
     reward.baseId = reward.uniqueId = reward.setId = -1;
     reward.seed = entropy ? entropy : 1;
     reward.expectedEpoch = runEpoch;
-    if (!SelectReward(reward, itemLevel, playerLevel, starter, entropy, sockets,
+    if (!SelectReward(reward, itemLevel, playerLevel, starter, entropy,
+            socketed ? kMinimumRewardSockets : 0,
             baseKind, charmSize, &maximumSockets, uniqueLevelBonus,
             excludedUniqueIds, excludedUniqueCount, dedicatedReward))
         return Failure("no compiled level-eligible reward base and quality");
@@ -3499,11 +3505,10 @@ json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
         return {{"ok", true}, {"omitted", true}};
     WssCorruptionSelection corruption{};
     std::string corruptionError;
-    const DWORD socketSeed = sockets ?
-        RoguelikeLoot::SeedForMaximumSockets(reward.seed,
-            static_cast<std::uint32_t>(maximumSockets)) : 0;
+    if (socketed && !setNativeItemStat)
+        return Failure("native socket stat setter unavailable");
     const GroundItemResult generated = CreateGroundItem(
-        game, player, reward, dropper, sockets != 0, socketSeed, false);
+        game, player, reward, dropper, socketed, reward.seed, false);
     if (generated.error) {
         json failure = Failure(generated.error);
         if (generated.item)
@@ -3512,6 +3517,21 @@ json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
         return failure;
     }
     UnitAny* item = generated.item;
+    if (socketed) {
+        // Force the native socketed item structure during construction; the
+        // engine's seed is not a reliable selector for its actual socket count.
+        std::minstd_rand socketRandom(reward.seed);
+        const DWORD count = std::uniform_int_distribution<DWORD>(
+            kMinimumRewardSockets, maximumSockets)(socketRandom);
+        if (D2COMMON_GetUnitStat(item, STAT_SOCKETS, 0) != count)
+            setNativeItemStat(item, STAT_SOCKETS, count, 0);
+        if (!(item->pItemData->dwFlags & ITEM_HASSOCKETS) ||
+            D2COMMON_GetUnitStat(item, STAT_SOCKETS, 0) != count) {
+            json failure = Failure("native socket reward did not retain the rolled count");
+            failure["cleanup_uncertain"] = !RemoveRolledItem(game, player, item);
+            return failure;
+        }
+    }
     if (dedicatedReward &&
         (item->dwMode != ITEM_MODE_ON_GROUND ||
          item->pItemData->dwItemLevel != static_cast<DWORD>(itemLevel) ||
@@ -3785,7 +3805,7 @@ json DropMonsterItem(void* game, UnitAny* player, UnitAny* monster,
     }
     case RoguelikeLoot::DropKind::SocketedEquipment:
         return DropRunReward(game, player, itemLevel, playerLevel,
-            2, false, entropy, 1, monster,
+            2, false, entropy, true, monster,
             RoguelikeLoot::BaseKind::Equipment, 0, false, 0, nullptr, 0,
             false, false, combatRandom);
     case RoguelikeLoot::DropKind::Gem:
@@ -6331,13 +6351,14 @@ bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
     const auto choose = [&](unsigned index, unsigned count, bool portal,
                             RunTile& output) {
         const bool sanctuaryActor = !portal && actorCount == 6;
-        const unsigned column = sanctuaryActor ? index % 3 : index;
-        const unsigned columns = sanctuaryActor ? 3 : count;
-        const int anchorX = columns == 1 ? minX + (maxX - minX) / 2 :
-            minX + (maxX - minX) * int(column) / int(columns - 1);
-        const int rowOffset = sanctuaryActor ?
-            (index < 3 ? -2 : 2) * (playerSouth ? 1 : -1) : 0;
-        const int anchorY = portal ? portalY : actorY + rowOffset;
+        static constexpr RunTile sanctuaryOffsets[] = {
+            {0, 0}, {-5, 0}, {0, -5}, {5, 0}, {0, 5}, {5, 5}
+        };
+        const int centerX = minX + (maxX - minX) / 2;
+        const int anchorX = sanctuaryActor ? centerX + sanctuaryOffsets[index].x :
+            count == 1 ? centerX : minX + (maxX - minX) * int(index) / int(count - 1);
+        const int anchorY = portal ? portalY : sanctuaryActor ?
+            actorY + sanctuaryOffsets[index].y * (playerSouth ? 1 : -1) : actorY;
         // Merchant feet need four tiles; the legacy line fallback retains
         // its wider seven-tile portal separation.
         const int actorSpacing = portal ? 7 : (actorCount >= 4 ? 4 : 5);
@@ -7211,11 +7232,13 @@ bool FormatChoiceName(wchar_t (&text)[2048], const wchar_t* monsterName,
     return RoguelikePortalLabels::Format(request, text, 2048);
 }
 
+constexpr int kSanctuaryWellClass = 111;
 json CreateZoneShrine(void* game, Room1* room, int objectClass,
     BYTE shrineType, const RunTile& tile) {
-    if (objectClass != 77 && objectClass != 2 ||
-        (shrineType != 1 && (shrineType < 6 || shrineType > 15)))
-        return Failure("shrine type outside verified nonhazardous S13 set");
+    const bool well = objectClass == kSanctuaryWellClass;
+    if ((!well && objectClass != 2) ||
+        (well ? shrineType != 0 : shrineType < 6 || shrineType > 15))
+        return Failure("unsupported sanctuary object");
     HMODULE server = GetModuleHandleA("D2Game.dll");
     const BYTE* factory = server ? reinterpret_cast<const BYTE*>(server) + 0xE1D90 : nullptr;
     const BYTE signature[] = {0x83, 0xec, 0x08, 0x56, 0x57, 0x8b, 0xf9};
@@ -7248,6 +7271,14 @@ json CreateZoneShrine(void* game, Room1* room, int objectClass,
         object->pObjectPath->pRoom1 != room ||
         !Readable(object->pObjectData, sizeof(ObjectData)))
         return Failure("neutral shrine creation uncertain; inspect room before retry");
+    if (well) {
+        const ObjectTxt* text = object->pObjectData->pTxt;
+        if (!Readable(text, sizeof(ObjectTxt)) || text->nOperateFn != 22)
+            return Failure("native well operation unavailable");
+        return {{"ok", true}, {"status", "well_created"},
+            {"object_id", object->dwUnitId}, {"class_id", objectClass},
+            {"x", x}, {"y", y}};
+    }
     // The interaction type controls the label; the server dispatches the
     // effect through the separate Shrines.txt record initialized by the factory.
     const BYTE originalType = object->pObjectData->Type;
@@ -8096,8 +8127,9 @@ json SpawnBossEncounter(void* game, UnitAny* player, int level,
 }
 json CreateSanctuaryEvent(void* game, UnitAny* player, int level,
     const ZoneSlot& zone, const RunLayout& layout) {
-    json healing = CreateZoneShrine(game, layout.portalRoom, 77, 1, layout.actors[0]);
-    if (!healing.value("ok", false)) return healing;
+    json well = CreateZoneShrine(game, layout.portalRoom,
+        kSanctuaryWellClass, 0, layout.actors[0]);
+    if (!well.value("ok", false)) return well;
     json others = json::array();
     const BYTE types[] = {15, 14, 12, zone.otherShrine};
     for (unsigned index = 0; index < 4; ++index) {
@@ -8106,18 +8138,18 @@ json CreateSanctuaryEvent(void* game, UnitAny* player, int level,
         if (!shrine.value("ok", false)) return shrine;
         others.push_back(std::move(shrine));
     }
-    json event = healing;
+    json event = well;
     if (!runChestSettled[level][0]) {
         json chest = CreateZoneChest(game, player, layout.actors[5], false, layout.portalRoom);
         if (!chest.value("ok", false)) return chest;
         runChestIds[level][0] = chest["object_id"].get<DWORD>();
         event["chest"] = std::move(chest);
     }
-    runShrineIds[level][0] = healing["object_id"].get<DWORD>();
+    runShrineIds[level][0] = well["object_id"].get<DWORD>();
     for (unsigned i = 0; i < 4; ++i)
         runShrineIds[level][i + 1] = others[i]["object_id"].get<DWORD>();
     event["status"] = "shrines_spawned";
-    event["healing"] = std::move(healing);
+    event["well"] = std::move(well);
     event["other"] = others[0];
     event["others"] = std::move(others);
     return event;
@@ -10590,20 +10622,6 @@ json DropSanctuaryItem(void* game, UnitAny* player,
     }
     return {{"ok", true}, {"item_id", generated.item->dwUnitId}};
 }
-json DropSanctuaryElixir(void* game, UnitAny* player,
-    const RoguelikeAura::Config& aura, int playerLevel, DWORD seed) {
-    D2ItemDataTbl* bases = nullptr;
-    sgptDataTable* records = nullptr;
-    if (!RewardTables(bases, records)) return Failure("elixir item tables unavailable");
-    DWORD code = 0;
-    memcpy(&code, aura.itemCode, sizeof(code));
-    int baseId = -1;
-    const ItemsTxt* base = D2COMMON_GetItemTextFromItemCode(code, &baseId);
-    if (!base || baseId < 0 || baseId >= bases->nItemsTxtRecordCount ||
-        base != bases->pItemsTxt + baseId || base->dwcode != code)
-        return Failure("elixir item base unavailable");
-    return DropSanctuaryItem(game, player, baseId, playerLevel, seed);
-}
 int SanctuaryPotionBase(bool full) {
     D2ItemDataTbl* bases = nullptr;
     sgptDataTable* records = nullptr;
@@ -10624,37 +10642,7 @@ void DropSanctuaryChestRewards(void* game, UnitAny* player, int level, DWORD id)
         ReportRunDropFailure(game, player, Failure("sanctuary chest has no valid character level"));
         return;
     }
-    constexpr unsigned count = sizeof(RoguelikeAura::kElixirsOfAuras) /
-        sizeof(RoguelikeAura::kElixirsOfAuras[0]);
-    std::array<int, count> requirements{};
-    for (unsigned i = 0; i < count; ++i) {
-        const SkillsTxt* skill = RunAuraSkill(&RoguelikeAura::kElixirsOfAuras[i]);
-        if (!skill) {
-            ReportRunDropFailure(game, player, Failure("elixir skill table unavailable"));
-            return;
-        }
-        requirements[i] = skill->wReqLevel;
-    }
     std::minstd_rand random(GetTickCount() ^ id ^ (level * 2654435761u));
-    const unsigned rewardCount = 1u + static_cast<unsigned>(random()) % 5u;
-    for (unsigned i = 0; i < rewardCount; ++i) {
-        const int selected = RoguelikeAura::SelectEligibleElixir(
-            playerLevel, static_cast<unsigned>(random()), requirements.data());
-        if (selected < 0) {
-            ReportRunDropFailure(game, player, Failure("no level-eligible elixir"));
-            return;
-        }
-        const json reward = DropSanctuaryElixir(game, player,
-            RoguelikeAura::kElixirsOfAuras[selected], playerLevel,
-            static_cast<DWORD>(random()));
-        if (!reward.value("ok", false)) {
-            ReportRunDropFailure(game, player, reward);
-            if (!runError.empty()) return;
-            continue;
-        }
-        runChestRewardIds[level][0][runChestRewardCounts[level][0]++] =
-            reward["item_id"].get<DWORD>();
-    }
     const int regularBase = SanctuaryPotionBase(false);
     const int fullBase = SanctuaryPotionBase(true);
     if (regularBase < 0 || fullBase < 0) {
@@ -12430,7 +12418,7 @@ json DropFocusedClearPrimary(void* game, UnitAny* player, int itemLevel,
         dedicatedReward ? RoguelikeLoot::SpecialRewardItemLevel(itemLevel) : itemLevel,
         playerLevel, quality,
         zone.depth == 1 && focus == Pending::RewardFocus::Equipment,
-        seed, sockets ? 1 : 0, nullptr, RoguelikeLoot::BaseKind::Equipment,
+        seed, sockets, nullptr, RoguelikeLoot::BaseKind::Equipment,
         0, false, 0, nullptr, 0, false, dedicatedReward, combatRandom);
 }
 bool AwardFocusedClearLoot(void* game, UnitAny* player, int level) {
@@ -14180,7 +14168,7 @@ json InteractEventShrine(const json& args) {
         return Failure("shrine is not owned by the current cleared event zone");
     UnitAny* object = D2CLIENT_FindServerSideUnit(static_cast<DWORD>(objectId), UNIT_OBJECT);
     if (!object || object->dwType != UNIT_OBJECT || object->dwUnitId != objectId ||
-        (object->dwTxtFileNo != 2 && object->dwTxtFileNo != 77) ||
+        (object->dwTxtFileNo != 2 && object->dwTxtFileNo != kSanctuaryWellClass) ||
         !object->pObjectData || !object->pObjectPath ||
         !object->pObjectPath->pRoom1 || !object->pObjectPath->pRoom1->pRoom2 ||
         !object->pObjectPath->pRoom1->pRoom2->pLevel ||

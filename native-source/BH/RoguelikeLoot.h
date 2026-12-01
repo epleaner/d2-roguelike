@@ -58,17 +58,13 @@ constexpr unsigned SocketTypeMaximum(int itemLevel, unsigned maxAt1,
     return itemLevel <= 25 ? maxAt1 : itemLevel <= 40 ? maxAt25 : maxAt40;
 }
 constexpr unsigned MaximumSockets(unsigned baseMaximum,
-    unsigned itemTypeMaximum, unsigned difficultyMaximum) noexcept {
+    unsigned itemTypeMaximum, unsigned difficultyMaximum,
+    unsigned inventoryArea) noexcept {
     const unsigned typeLimit = baseMaximum < itemTypeMaximum ?
         baseMaximum : itemTypeMaximum;
-    return typeLimit < difficultyMaximum ? typeLimit : difficultyMaximum;
-}
-constexpr std::uint32_t SeedForMaximumSockets(std::uint32_t seed,
-    unsigned maximum) noexcept {
-    if (!maximum) return seed;
-    const unsigned delta = maximum - 1u - seed % maximum;
-    const std::uint32_t maxSeed = ~std::uint32_t(0);
-    return seed > maxSeed - delta ? seed - (maximum - delta) : seed + delta;
+    const unsigned nativeLimit = typeLimit < difficultyMaximum ?
+        typeLimit : difficultyMaximum;
+    return nativeLimit < inventoryArea ? nativeLimit : inventoryArea;
 }
 constexpr int RewardItemLevel(int monsterLevel, int zoneDepth,
     bool testZone) noexcept {
@@ -103,8 +99,8 @@ constexpr int ChestUniqueItemLevel(int itemLevel) noexcept {
         kChestMinimumUniqueItemLevel : itemLevel;
 }
 constexpr int kChestUniqueSearchBonus = 12;
-constexpr unsigned kSanctuaryRejuvenations = 10;
-constexpr unsigned kMaximumChestRewardIds = 5 + kSanctuaryRejuvenations;
+constexpr unsigned kSanctuaryRejuvenations = 20;
+constexpr unsigned kMaximumChestRewardIds = kSanctuaryRejuvenations;
 constexpr bool SanctuaryFullRejuvenation(int playerLevel,
     std::uint32_t roll) noexcept {
     return playerLevel >= 40 ||

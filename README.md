@@ -15,12 +15,13 @@ An offline roguelike mode for Project Diablo 2. Start a run in the Abyss, clear 
 - Each market draws three merchants plus Kashya for hirelings. Akara sells supplies and caster weapons; Anya sells jewelry, jewels, charms, circlets, and current-class gear; Larzuk sells runeword supplies; Alkor sells Craft Infusions. Low-level shops can hide tabs with no eligible stock. Merchants do not sell aura elixirs, portal-reroll scrolls, or PvP arena scrolls.
 - Speaking to a market merchant restores your life. Kashya always offers all 13 native hireling variants: three each from Acts I–III and two each from Acts IV–V. Each costs 50,000 gold. Hiring a new recruit replaces your current hireling.
 - Gain a level on each combat clear, in addition to normal monster experience. Rewards can focus on equipment, sockets, uniques, sets, jewelry, or charms. Unique and set reward zones are rarer, but can drop items up to six levels above the normal reward level. Charm and jewelry rewards in their respective focused zones drop at half the normal rate. Treasure chests each drop five items from unique, set, rare, and rune pools, with a chance of an additional reroll scroll.
+- Socket-focused gear rolls uniformly from two sockets through the base’s current native maximum. Bases that cannot have two sockets are excluded.
 - Some rings, amulets, and boots can grant magic find or monster experience per run depth. Each affix adds 1% per entered zone, up to 99%; equipped bonuses stack. The experience affix does not increase the guaranteed level from a combat clear.
 - The Tome of Rememberance is a normal-quality charm with its own base item and dark tome artwork. It starts with +1 to all resistances per two run depths, up to +30 at depth 60. Find a Forge portal to choose an inscription, then cube that inscription with the Tome to add its depth-scaled effect. Each effect can be added once, in any order. Keep the Tome in the charm inventory for the effects to work. Its tooltip shows current per-item bonuses, or zero outside a run.
 - Use a reroll item or an Edict on an unopened portal to change that choice without changing the others.
 - After a kill, chat shows how many monsters remain in the area, including monsters you haven't encountered yet. The final kill doesn't print a count.
 
-Each sanctuary has healing, experience, stamina, and skill shrines, plus one random shrine. An unlocked chest holds 1–5 aura elixirs and 10 rejuvenation potions. Elixir availability scales with character level; full rejuvenation potions gradually replace regular ones and make up the entire supply from level 40.
+Each sanctuary groups experience, stamina, skill, and random shrines around a well. An unlocked chest holds 20 rejuvenation potions. Full rejuvenation potions gradually replace regular ones and make up the entire supply from level 40.
 
 Softcore death ends the run and resets the character to level one with its starting attributes and no invested or unspent stat or skill points. Run equipment and inventory are lost; the character receives and equips its class starting gear again. The current pool of areas is finite.
 
@@ -67,16 +68,11 @@ Except for magic find and monster experience, upgrade bonuses cap at depth 60.
 | Jeweler's Edict | `qjw` | Rings and amulets |
 | Charmwright's Edict | `qcm` | Charms |
 
-**Aura elixirs** grant a level-30 Paladin aura for 30 seconds. They can drop, but merchants do not stock them. Each is named “Elixir of” followed by its aura:
-
-- Might `ra1`, Prayer `rpr`, Resist Fire `ra2`, Holy Fire `ra3`, Thorns `ra4`
-- Defiance `ra5`, Resist Cold `ra6`, Blessed Aim `ra7`, Cleansing `ra8`, Resist Lightning `ra9`
-- Concentration `rb1`, Holy Freeze `rb2`, Vigor `rb3`, Holy Shock `rb4`, Sanctuary `rb5`
-- Meditation `rb6`, Fanaticism `rb7`, Conviction `rb8`, Redemption `rb9`, Salvation `rc1`
+**Aura elixirs** are paused. They do not drop and are not sold.
 
 ### Loot filters
 
-The default filter has no hide rules. A third-party filter may hide or rename these items: aura elixirs use the healing-potion item type, while the Talisman and Edicts use the scroll type.
+The default filter has no hide rules. A third-party filter may hide or rename these items; the Talisman and Edicts use the scroll type.
 
 To keep all **31 Roguelike items** visible with their normal names in your existing custom filter, use the opt-in [copy-paste rules](roguelike-filter-rules.txt):
 
