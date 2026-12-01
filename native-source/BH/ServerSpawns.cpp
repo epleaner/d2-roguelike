@@ -293,6 +293,9 @@ std::atomic<bool> runStarterSettled{false};
 std::atomic<bool> runBossKillWitness{false}; // Server-certified death; client only requests a later census.
 std::atomic<bool> runClearRetry{false}; // A witnessed clear awaits a stable room snapshot.
 std::atomic<bool> runChoicePlacementPending{false};
+constexpr int kAbyssVoicePending = -1;
+constexpr int kAbyssVoiceAttempted = -2;
+std::atomic<int> abyssEntryVoice{0};
 int runArrivalLevel = 0; // Server-thread-only target while the fresh room is constructed.
 int runRootLevel = 0; // First active run area; 20 is the authored Tower.
 void* runAreaUsageGame = nullptr;
@@ -4374,6 +4377,7 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
             {"run_serial", runActiveSerial},
             {"skill_shrine_state", D2COMMON_GetUnitState(player, 0x86) != 0},
             {"root_level", runRootLevel},
+            {"abyss_entry_voice", abyssEntryVoice.load(std::memory_order_acquire)},
             {"stage", runStage.load(std::memory_order_acquire)},
             {"cleared", source < 255 && runCleared[source]},
             {"population_ready", source < 255 && runPopulationReady[source]},
@@ -8471,6 +8475,7 @@ void CancelTownArm() {
     runStage.store(0, std::memory_order_release);
     runRootLevel = 0;
     runArrivalLevel = 0;
+    abyssEntryVoice.store(0, std::memory_order_release);
     runItemUsePackets = 0;
     runItemUseStatus = 0;
 }
@@ -9261,6 +9266,8 @@ int __fastcall ClickHook(void* game, UnitAny* player, BYTE* packet, int size) {
                         runBossKillWitness.store(false, std::memory_order_release);
                         runClearRetry.store(false, std::memory_order_release);
                         runStage.store(destination, std::memory_order_release);
+                        if (choice->townEntry)
+                            abyssEntryVoice.store(kAbyssVoicePending, std::memory_order_release);
                         runBossDamageCount = 0;
                         runDamageNativeLevel = 0;
                         runBossProjectileHits = 0;
@@ -9600,6 +9607,7 @@ json ArmRun(void* game, UnitAny* player, const Pending& request) {
     runClearRetry.store(false, std::memory_order_release);
     runChoicePlacementPending.store(false, std::memory_order_release);
     runArrivalLevel = 0;
+    abyssEntryVoice.store(0, std::memory_order_release);
     runKillLootLedger.fill(0);
     runKillLootLedgerLevel = 0;
     runRetiredDestinations.fill(false);
@@ -10478,6 +10486,7 @@ json BeginRunResume(void* game, UnitAny* player, const Pending& entry,
     runBossProjectileHits = 0;
     runBossProjectileOriginal = runBossProjectileApplied = 0;
     runStage.store(rootLevel, std::memory_order_release);
+    abyssEntryVoice.store(kAbyssVoicePending, std::memory_order_release);
     if (PortalArea(player, rootLevel)) {
         if (rootLevel == 20) CompleteStarterEncounter(game, player);
         else CompleteArenaEncounter(game, player, rootLevel);
@@ -12637,8 +12646,30 @@ void RequestAutomaticEntrance() {
     if (!eligible) return;
     QueueAutomaticEntrance();
 }
+void PlayAbyssEntryVoice() {
+    int pending = kAbyssVoicePending;
+    if (abyssEntryVoice.load(std::memory_order_acquire) != pending || runResume.active)
+        return;
+    const int area = runStage.load(std::memory_order_acquire);
+    UnitAny* player = D2CLIENT_GetPlayerUnit();
+    if (area < 13 || !PortalArea(player, area)) return;
+    // S14 Sounds.txt *_act1_find_den rows, in native character class order.
+    constexpr int voices[] = {2969, 3281, 3125, 3203, 3047, 3437, 3359};
+    if (!abyssEntryVoice.compare_exchange_strong(pending, kAbyssVoiceAttempted) ||
+        player->dwTxtFileNo >= std::size(voices)) return;
+    HMODULE pd2 = GetModuleHandleA("ProjectDiablo.dll");
+    using PlaySound = BOOL (__stdcall*)(UnitAny*, int, int, int, BOOL);
+    const auto play = pd2 ? reinterpret_cast<PlaySound>(
+        GetProcAddress(pd2, "_D2Client_PlaySoundWithCustomVolumeOrPriority@20")) : nullptr;
+    const int sound = voices[player->dwTxtFileNo];
+    if (play && play(player, sound, 255, 255, FALSE)) {
+        int attempted = kAbyssVoiceAttempted;
+        abyssEntryVoice.compare_exchange_strong(attempted, sound);
+    }
+}
 void SettleRunFrame() {
     RequestAutomaticEntrance();
+    PlayAbyssEntryVoice();
     RequestDepthMagicPulse();
     HandleRunDeath();
     FlushRemainingMonstersChat();
@@ -12756,6 +12787,7 @@ void RestoreRoguelikeZones(bool saveSnapshot) {
     runOtherAttackerDamage = 0;
     runMissileDamageSample = {};
     runArrivalLevel = 0;
+    abyssEntryVoice.store(0, std::memory_order_release);
     runPlayer = nullptr;
     armedReroll = {};
     runEpoch.clear();

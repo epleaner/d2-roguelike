@@ -8,7 +8,7 @@ An offline roguelike mode for Project Diablo 2. Start a run in the Abyss, clear 
 
 ## The run
 
-- The Rogue Encampment is a hub with no wilderness exit. Use the Abyss entrance to start or resume a run.
+- The Rogue Encampment is a hub with no wilderness exit. Use the Abyss entrance to start or resume a run. Your character plays their original Den of Evil entry line when they arrive.
 - The first Zombie drops a Tome of Rememberance, a Horadric Cube, and a Horadric Almanac. Other monsters have an extra chance to drop a Minor Mana Potion through depth 10, highest at depth 1. You do not start with an Almanac, including after death.
 - After a combat clear, pick from up to three one-way portals, arranged together when space permits. Monster labels show the map size, density (when not normal), area level, modifiers, and reward.
 - Fight through compact areas drawn from all five acts. Monsters, layouts, and modifiers vary; each boss in a boss encounter drops 1–3 portal-reroll scrolls.
