@@ -45,8 +45,8 @@
 
 struct RunTile { int x = 0, y = 0; };
 struct RunLayout {
-    std::array<RunTile, 6> actors{};
-    std::array<Room1*, 6> actorRooms{};
+    std::array<RunTile, 7> actors{};
+    std::array<Room1*, 7> actorRooms{};
     std::array<RunTile, 3> portals{};
     std::array<Room1*, 3> portalRooms{};
     unsigned actorCount = 0;
@@ -323,7 +323,7 @@ int runDamageOriginal = 0, runDamageApplied = 0;
 unsigned runDamageComponent = 0;
 WORD runDamageNativeLevel = 0;
 bool runDamageMissile = false;
-std::array<std::array<DWORD, 5>, 255> runShrineIds{};
+std::array<std::array<DWORD, 6>, 255> runShrineIds{};
 std::array<std::array<DWORD, 2>, 255> runClearRewardIds{};
 std::array<std::array<DWORD, 3>, 255> runChestIds{};
 std::array<std::array<std::array<DWORD, RoguelikeLoot::kMaximumChestRewardIds>, 3>, 255> runChestRewardIds{};
@@ -6272,11 +6272,11 @@ bool ChestTileHasApproachSpace(const CollMap* map,
 }
 // Five tiles between portal centers leave their 3x3 footprints and
 // approach lanes separate. Prefer a compact triangle before the line fallback.
-template <typename Choose>
+template <typename Choose, typename Accept>
 bool TryCompactPortals(const CollMap* map, const std::vector<BYTE>& occupied,
     const RunTile& entry, const RunTile& center, bool playerSouth,
     RunLayout& layout, std::vector<BYTE>& reachable, std::vector<size_t>& queue,
-    const Choose& choose) {
+    const Choose& choose, const Accept& accept) {
     for (int radius = 0; radius <= 4; ++radius) {
         for (int dy = -radius; dy <= radius; ++dy) {
             for (int dx = -radius; dx <= radius; ++dx) {
@@ -6304,7 +6304,8 @@ bool TryCompactPortals(const CollMap* map, const std::vector<BYTE>& occupied,
                             actorsFit = false;
                             break;
                         }
-                    if (actorsFit && RunLayoutAccessible(map, entry, layout, reachable, queue))
+                    if (actorsFit && accept() &&
+                        RunLayoutAccessible(map, entry, layout, reachable, queue))
                         return true;
                 }
             }
@@ -6345,14 +6346,15 @@ bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
         maxX - minX < 12 || maxY - minY < 10) return false;
     layout.actorCount = actorCount;
     const bool playerSouth = entry.y >= minY + (maxY - minY) / 2;
+    const bool sanctuary = actorCount == 7;
     const int actorY = minY + (maxY - minY) *
-        (forgeActors ? 2 : (playerSouth ? 1 : 3)) / 4;
+        (forgeActors || sanctuary ? 2 : (playerSouth ? 1 : 3)) / 4;
     const int portalY = minY + (maxY - minY) * (playerSouth ? 3 : 1) / 4;
     const auto choose = [&](unsigned index, unsigned count, bool portal,
                             RunTile& output) {
-        const bool sanctuaryActor = !portal && actorCount == 6;
+        const bool sanctuaryActor = !portal && sanctuary;
         static constexpr RunTile sanctuaryOffsets[] = {
-            {0, 0}, {-5, 0}, {0, -5}, {5, 0}, {0, 5}, {5, 5}
+            {2, 0}, {-2, 0}, {0, -7}, {7, -2}, {4, 6}, {-4, 6}, {-7, -2}
         };
         const int centerX = minX + (maxX - minX) / 2;
         const int anchorX = sanctuaryActor ? centerX + sanctuaryOffsets[index].x :
@@ -6371,7 +6373,7 @@ bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
                 (tile.x < minX + 2 || tile.x > maxX - 2 ||
                  tile.y < minY + 3 || tile.y > maxY - 4))
                 continue;
-            if (!portal && safeChestActors && (!sanctuaryActor || index == 5) &&
+            if (!portal && safeChestActors && (!sanctuaryActor || index == 1) &&
                 (!RoguelikeLoot::InsideRoomMargin(
                     tile.x, tile.y, minX, minY, maxX, maxY, 3) ||
                  !ChestTileHasApproachSpace(map, occupied, tile)))
@@ -6384,7 +6386,7 @@ bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
             }
             if (!clear) continue;
             for (const RunTile& choice : layout.portals)
-                if (choice.x && RunTileDistance(tile, choice) < 7)
+                if (choice.x && RunTileDistance(tile, choice) < (sanctuaryActor ? 5 : 7))
                     { clear = false; break; }
             if (!clear) continue;
             const int score = 2 * std::abs(tile.x - anchorX) +
@@ -6393,9 +6395,23 @@ bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
         }
         return found;
     };
+    const auto surroundsCenter = [&] {
+        if (!sanctuary) return true;
+        for (unsigned i = 0; i < 5; ++i) {
+            const RunTile a = layout.actors[2 + i];
+            const RunTile b = layout.actors[2 + (i + 1) % 5];
+            for (unsigned j = 0; j < 2; ++j) {
+                const RunTile center = layout.actors[j];
+                const int side = (b.x - a.x) * (center.y - a.y) -
+                    (b.y - a.y) * (center.x - a.x);
+                if (playerSouth ? side <= 0 : side >= 0) return false;
+            }
+        }
+        return true;
+    };
     if (TryCompactPortals(map, occupied, entry,
             {minX + (maxX - minX) / 2, portalY}, playerSouth,
-            layout, reachable, queue, choose)) return true;
+            layout, reachable, queue, choose, surroundsCenter)) return true;
     layout.portals = {};
     layout.actors = {};
     // Reserve the choice side first: four merchants must not displace the
@@ -6405,7 +6421,7 @@ bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
                     layout.portals[i])) return false;
     for (unsigned i = 0; i < actorCount; ++i)
         if (!choose(i, actorCount, false, layout.actors[i])) return false;
-    return RunLayoutAccessible(map, entry, layout, reachable, queue);
+    return surroundsCenter() && RunLayoutAccessible(map, entry, layout, reachable, queue);
 }
 bool PlanRunLayout(Room1* room, UnitAny* player, unsigned actorCount,
     RunLayout& layout, bool safeChestActors = false, bool forgeActors = false) {
@@ -6951,7 +6967,7 @@ bool PlanSummitForgeLayout(Room1* room, UnitAny* player, int level,
 }
 
 bool PlanSanctuaryLayout(Room1* current, UnitAny* player, RunLayout& layout) {
-    if (PlanRunLayout(current, player, 6, layout, true)) return true;
+    if (PlanRunLayout(current, player, 7, layout, true)) return true;
     if (!player || !player->pPath || !Readable(current, sizeof(Room1)) ||
         !Readable(current->pRoom2, sizeof(Room2)) ||
         !Readable(current->pRoom2->pLevel, sizeof(Level))) return false;
@@ -6967,7 +6983,7 @@ bool PlanSanctuaryLayout(Room1* current, UnitAny* player, RunLayout& layout) {
         const unsigned ordinal = seen[index]++;
         if (attempts[index] >= 16 || (ordinal && ordinal % 24)) continue;
         ++attempts[index];
-        if (PlanRunLayoutFrom(floor.rooms[index].room, floor.Tile(cell), 6, layout, true) &&
+        if (PlanRunLayoutFrom(floor.rooms[index].room, floor.Tile(cell), 7, layout, true) &&
             ChoicePortalsAccessible(floor, entry, layout, check, checked)) return true;
     }
     return false;
@@ -8131,22 +8147,24 @@ json CreateSanctuaryEvent(void* game, UnitAny* player, int level,
         kSanctuaryWellClass, 0, layout.actors[0]);
     if (!well.value("ok", false)) return well;
     json others = json::array();
-    const BYTE types[] = {15, 14, 12, zone.otherShrine};
-    for (unsigned index = 0; index < 4; ++index) {
+    const BYTE second = zone.secondOtherShrine >= 6 && zone.secondOtherShrine <= 15 ?
+        zone.secondOtherShrine : (zone.otherShrine == 6 ? 7 : 6);
+    const BYTE types[] = {15, 14, 12, zone.otherShrine, second};
+    for (unsigned index = 0; index < 5; ++index) {
         json shrine = CreateZoneShrine(game, layout.portalRoom, 2, types[index],
-            layout.actors[index + 1]);
+            layout.actors[index + 2]);
         if (!shrine.value("ok", false)) return shrine;
         others.push_back(std::move(shrine));
     }
     json event = well;
     if (!runChestSettled[level][0]) {
-        json chest = CreateZoneChest(game, player, layout.actors[5], false, layout.portalRoom);
+        json chest = CreateZoneChest(game, player, layout.actors[1], false, layout.portalRoom);
         if (!chest.value("ok", false)) return chest;
         runChestIds[level][0] = chest["object_id"].get<DWORD>();
         event["chest"] = std::move(chest);
     }
     runShrineIds[level][0] = well["object_id"].get<DWORD>();
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < 5; ++i)
         runShrineIds[level][i + 1] = others[i]["object_id"].get<DWORD>();
     event["status"] = "shrines_spawned";
     event["well"] = std::move(well);

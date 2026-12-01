@@ -21,7 +21,7 @@ An offline roguelike mode for Project Diablo 2. Start a run in the Abyss, clear 
 - Use a reroll item or an Edict on an unopened portal to change that choice without changing the others.
 - After a kill, chat shows how many monsters remain in the area, including monsters you haven't encountered yet. The final kill doesn't print a count.
 
-Each sanctuary groups experience, stamina, skill, and random shrines around a well. An unlocked chest holds 20 rejuvenation potions. Full rejuvenation potions gradually replace regular ones and make up the entire supply from level 40.
+Each Sanctuary has five shrines—experience, stamina, skill, and two random shrines—in a ring around the well and chest. The unlocked chest holds 20 rejuvenation potions. Full rejuvenation potions gradually replace regular ones and make up the entire supply from level 40.
 
 Softcore death ends the run and resets the character to level one with its starting attributes and no invested or unspent stat or skill points. Run equipment and inventory are lost; the character receives and equips its class starting gear again. The current pool of areas is finite.
 
