@@ -11363,7 +11363,7 @@ unsigned CampaignBossAct(int classId, int superuniqueId) {
             superuniqueId == 39 || superuniqueId == 40) return 0;
         if (superuniqueId <= 19) return 1;
         if (superuniqueId <= 31) return 2;
-        if ((superuniqueId >= 36 && superuniqueId <= 38) || superuniqueId == 41) return 3;
+        if ((superuniqueId >= 32 && superuniqueId <= 38) || superuniqueId == 41) return 3;
         if (superuniqueId >= 42 && superuniqueId <= 65) return 4;
         return 5;
     }
@@ -11378,8 +11378,8 @@ unsigned CampaignBossAct(int classId, int superuniqueId) {
 }
 void ChooseBossCandidate(BossSelection& selection, BossCandidate candidate) {
     candidate.act = CampaignBossAct(candidate.classId, candidate.superuniqueId);
-    if (selection.availableActs &&
-        !(selection.availableActs & RoguelikeProgression::ActBit(candidate.act))) return;
+    if (!RoguelikeBosses::HasEligibleArena(
+            candidate.classId, candidate.act, selection.availableActs)) return;
     if ((*selection.random)() % ++selection.candidates == 0)
         selection.selected = candidate;
 }
@@ -11734,10 +11734,11 @@ int TakeZoneArena(RoguelikeProgression::FreshArenas& fresh,
     const Pending::Zone& zone, bool themed, unsigned sourceAct,
     std::minstd_rand& random) {
     const auto usage = ArenaUsageForZone(zone.kind);
-    const bool sparse = zone.kind == Pending::ZoneKind::Monster &&
-        RoguelikePortalLabels::IsSparseDensity(zone.density);
+    const bool preferCompact = BossZone(zone.kind) ||
+        (zone.kind == Pending::ZoneKind::Monster &&
+            RoguelikePortalLabels::IsSparseDensity(zone.density));
     return fresh.TakeLayout(usage == RoguelikeProgression::ArenaUsage::Combat ?
-        (themed ? sourceAct : 0u) : 5u, random, sparse, usage);
+        (themed ? sourceAct : 0u) : 5u, random, preferCompact, usage);
 }
 
 
@@ -12063,11 +12064,7 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
                 encounter, densityBaseline, random, newZone, error,
                 !marketAlreadyOffered, std::nullopt, themed ? acts : 0,
                 &sourceAct)) return false;
-        const bool preferNonLarge = newZone.kind == Pending::ZoneKind::Monster &&
-            RoguelikePortalLabels::IsSparseDensity(newZone.density);
-        const auto usage = ArenaUsageForZone(newZone.kind);
-        newTarget = fresh.TakeLayout(usage == RoguelikeProgression::ArenaUsage::Combat ?
-            (themed ? sourceAct : 0u) : 5u, random, preferNonLarge, usage);
+        newTarget = TakeZoneArena(fresh, newZone, themed, sourceAct, random);
         if (!newTarget) return false;
         newZone.level = newTarget;
     } else {
