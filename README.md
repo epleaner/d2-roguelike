@@ -90,7 +90,7 @@ The Roguelike launcher does **not** automatically modify your selected filter or
 4. Run the launcher and select the copied folder if it isn't already selected. Click **Play**. The first install needs an internet connection.
 5. On the **The Abyss** title screen, choose **Single Player**. The entrance appears automatically in town. Click **Enter the Abyss** to begin.
 
-Windows may warn about the launcher because it is unsigned. **If you have v0.8.33 or earlier, download the new executable:** older launchers cannot install the branded title screen or update themselves.
+Windows may warn about the launcher because it is unsigned. **If you have v0.8.34 or earlier, download the new executable:** older launchers cannot install the new title artwork or update themselves.
 
 ## Save and resume
 

@@ -27,6 +27,7 @@ SOURCE_FILES = (
     "scripts/mod_strings.py", "standalone/install.py", "standalone/launcher.py",
     "standalone/mod_data_plan.py", "standalone/map_recipes.py", "standalone/ds1_reconstruct.py",
     "standalone/title_art.py", "standalone/tome_art.py", "standalone/releases.py",
+    "standalone/assets/abyss-title.dc6",
     "standalone/licenses/Python.txt", "standalone/licenses/PyInstaller.txt",
     "standalone/licenses/DS1-Studio.txt",
     "standalone/licenses/OpenSSL.txt", "standalone/licenses/zlib.txt",
@@ -87,6 +88,7 @@ def build(stormlib: Path, artwork: Path, output: Path) -> dict:
                        "--add-data", str(licenses) + ";licenses",
                        "--add-data", str(assets / "red-portal.png") + ";assets",
                        "--add-data", str(assets / "red-portal.ico") + ";assets",
+                       "--add-data", str(ROOT / "standalone/assets/abyss-title.dc6") + ";assets",
                        "--workpath", str(temporary / "build"), "--distpath", str(output),
                        "--specpath", str(temporary), str(ROOT / "standalone/launcher.py")]
             subprocess.run(command, env=env, check=True)

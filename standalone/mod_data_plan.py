@@ -42,6 +42,8 @@ _MAP_TOME_SCROLL_RECORDS = sorted([*_MAP_TOME_RECORDS, _SCROLL_RECORD],
                                  key=lambda record: record["path"])
 _BRANDED_RECORDS = sorted([*_MAP_TOME_SCROLL_RECORDS, title_art.RECORD],
                           key=lambda record: record["path"])
+_CUSTOM_TITLE_RECORDS = sorted([*_MAP_TOME_SCROLL_RECORDS, title_art.ARTWORK_RECORD],
+                               key=lambda record: record["path"])
 _ARCHIVE_BYTES = {"d2data.mpq": 269191615, "d2exp.mpq": 250156780,
                   "pd2maps.mpq": 5240233}
 _PATCH_ARCHIVES = {2108703: "b976e7847dda696f54198a9477819f96579c4894f54381c72afb4937e919e0a9",
@@ -121,7 +123,8 @@ def _validate_revision(baseline, revision):
     assets = revision.get("visual_assets", [])
     if (revision.get("monsters") or assets not in
             ([], [_ARENA_RECORD], _MAP_RECORDS, _MAP_TOME_RECORDS,
-             _MAP_SCROLL_RECORDS, _MAP_TOME_SCROLL_RECORDS, _BRANDED_RECORDS)):
+             _MAP_SCROLL_RECORDS, _MAP_TOME_SCROLL_RECORDS, _BRANDED_RECORDS,
+             _CUSTOM_TITLE_RECORDS)):
         raise ValueError("Plan includes non-derivable game assets")
     if "monsters" in revision or any(field in revision and not revision[field] for field in
                                       ("recipes", "unique_items", "skills", "visual_assets", "row_templates")):
@@ -178,7 +181,12 @@ class _AuthenticatedRender(mod_data.Store):
         return self.localization
 
     def _checked_file(self, path, record):
-        expected = (title_art.RECORD if record["path"] == title_art.OUTPUT_PATH else
+        if record["path"] == title_art.OUTPUT_PATH:
+            data = self.assets.get(record["path"])
+            if data is None or record not in (title_art.RECORD, title_art.ARTWORK_RECORD):
+                raise ValueError("Unexpected game title asset")
+            return data
+        expected = (
                     _SCROLL_RECORD if record["path"] == tome_art.SCROLL_OUTPUT_PATH else
                     _TOME_RECORD if record["path"] == tome_art.OUTPUT_PATH else
                     _ARENA_RECORD if record["path"] == ARENA_PATH else
@@ -284,7 +292,8 @@ def render_plan(plan: dict, pd2_archive: Path, classic_archive: Path, output_dir
         mod_strings._parse(localization)
     visual_assets = revision.get("visual_assets", [])
     branded = visual_assets == _BRANDED_RECORDS
-    if branded:
+    custom_title = visual_assets == _CUSTOM_TITLE_RECORDS
+    if branded or custom_title:
         visual_assets = _MAP_TOME_SCROLL_RECORDS
     assets = (_map_assets(classic_archive, expansion_archive, patch_archive, maps_archive,
                           include_tome=visual_assets in (_MAP_TOME_RECORDS, _MAP_TOME_SCROLL_RECORDS),
@@ -300,6 +309,13 @@ def render_plan(plan: dict, pd2_archive: Path, classic_archive: Path, output_dir
         if (len(asset), mod_data._hash(asset)) != (
                 title_art.RECORD["bytes"], title_art.RECORD["sha256"]):
             raise ValueError("Derived title backdrop differs from pinned revision")
+        assets[title_art.OUTPUT_PATH] = asset
+    if custom_title:
+        root = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+        record = title_art.ARTWORK_RECORD
+        asset = (root / title_art.ARTWORK).read_bytes()
+        if (len(asset), mod_data._hash(asset)) != (record["bytes"], record["sha256"]):
+            raise ValueError("Bundled title artwork differs from the release")
         assets[title_art.OUTPUT_PATH] = asset
     renderer = _AuthenticatedRender(tables, localization, assets, output_dir)
     rendered = renderer._render(baseline, revision["changes"], revision.get("recipes", []),
