@@ -26,7 +26,7 @@ SOURCE_FILES = (
     "scripts/portal_art/go.mod", "scripts/portal_art/go.sum", "scripts/portal_art/LICENSE",
     "scripts/mod_strings.py", "standalone/install.py", "standalone/launcher.py",
     "standalone/mod_data_plan.py", "standalone/map_recipes.py", "standalone/ds1_reconstruct.py",
-    "standalone/tome_art.py", "standalone/releases.py",
+    "standalone/title_art.py", "standalone/tome_art.py", "standalone/releases.py",
     "standalone/licenses/Python.txt", "standalone/licenses/PyInstaller.txt",
     "standalone/licenses/DS1-Studio.txt",
     "standalone/licenses/OpenSSL.txt", "standalone/licenses/zlib.txt",

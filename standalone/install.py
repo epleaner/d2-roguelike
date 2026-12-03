@@ -464,7 +464,7 @@ def _stage_release(folder: Path, transaction: Path, package: Package) -> tuple[d
     result = mod_data_plan.render_plan(
         package.plan, project / "pd2data.mpq", folder / "d2data.mpq", transaction / "rendered",
         expansion_archive=folder / "d2exp.mpq", patch_archive=folder / "patch_d2.mpq",
-        maps_archive=project / "pd2maps.mpq")
+        maps_archive=project / "pd2maps.mpq", assets_archive=project / "pd2assets.mpq")
     if result["revision"] != package.revision:
         raise ValueError("Rendered revision differs from the downloaded release")
     (transaction / "new-BH.dll").write_bytes(package.dll)

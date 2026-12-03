@@ -88,9 +88,9 @@ The Roguelike launcher does **not** automatically modify your selected filter or
 2. Close the game. Make a copy of the entire Diablo II folder, including `ProjectD2`. The launcher modifies the folder you select, so use the copy if you want to keep your original installation unchanged.
 3. Download **[PD2-Roguelike.exe](https://github.com/epleaner/d2-roguelike/releases/latest)** from the latest release and put it in the copied Diablo II folder, alongside `ProjectD2`.
 4. Run the launcher and select the copied folder if it isn't already selected. Click **Play**. The first install needs an internet connection.
-5. Choose **Single Player**. The entrance appears automatically in town. Click **Enter the Abyss** to begin.
+5. On the **The Abyss** title screen, choose **Single Player**. The entrance appears automatically in town. Click **Enter the Abyss** to begin.
 
-Windows may warn about the launcher because it is unsigned. **If you have v0.8.3 or earlier, download the new executable:** older launchers cannot install this update or update themselves.
+Windows may warn about the launcher because it is unsigned. **If you have v0.8.33 or earlier, download the new executable:** older launchers cannot install the branded title screen or update themselves.
 
 ## Save and resume
 

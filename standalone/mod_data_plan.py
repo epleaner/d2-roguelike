@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import mod_archive
 import mod_data
 import mod_strings
-from standalone import ds1_reconstruct, map_recipes, tome_art
+from standalone import ds1_reconstruct, map_recipes, title_art, tome_art
 
 PINNED_SOURCE = {"path": r"C:\D2Lab\working\pd2-s14-patch2\game\ProjectD2\pd2data.mpq",
                  "sha256": "7e41718ef7b737464d13ee82f4e7093c63bc3797eed6f76953e1c7b406e08d09",
@@ -40,6 +40,8 @@ _SCROLL_RECORD = {"path": tome_art.SCROLL_OUTPUT_PATH, "bytes": tome_art.SCROLL_
 _MAP_SCROLL_RECORDS = sorted([*_MAP_RECORDS, _SCROLL_RECORD], key=lambda record: record["path"])
 _MAP_TOME_SCROLL_RECORDS = sorted([*_MAP_TOME_RECORDS, _SCROLL_RECORD],
                                  key=lambda record: record["path"])
+_BRANDED_RECORDS = sorted([*_MAP_TOME_SCROLL_RECORDS, title_art.RECORD],
+                          key=lambda record: record["path"])
 _ARCHIVE_BYTES = {"d2data.mpq": 269191615, "d2exp.mpq": 250156780,
                   "pd2maps.mpq": 5240233}
 _PATCH_ARCHIVES = {2108703: "b976e7847dda696f54198a9477819f96579c4894f54381c72afb4937e919e0a9",
@@ -119,7 +121,7 @@ def _validate_revision(baseline, revision):
     assets = revision.get("visual_assets", [])
     if (revision.get("monsters") or assets not in
             ([], [_ARENA_RECORD], _MAP_RECORDS, _MAP_TOME_RECORDS,
-             _MAP_SCROLL_RECORDS, _MAP_TOME_SCROLL_RECORDS)):
+             _MAP_SCROLL_RECORDS, _MAP_TOME_SCROLL_RECORDS, _BRANDED_RECORDS)):
         raise ValueError("Plan includes non-derivable game assets")
     if "monsters" in revision or any(field in revision and not revision[field] for field in
                                       ("recipes", "unique_items", "skills", "visual_assets", "row_templates")):
@@ -176,7 +178,8 @@ class _AuthenticatedRender(mod_data.Store):
         return self.localization
 
     def _checked_file(self, path, record):
-        expected = (_SCROLL_RECORD if record["path"] == tome_art.SCROLL_OUTPUT_PATH else
+        expected = (title_art.RECORD if record["path"] == title_art.OUTPUT_PATH else
+                    _SCROLL_RECORD if record["path"] == tome_art.SCROLL_OUTPUT_PATH else
                     _TOME_RECORD if record["path"] == tome_art.OUTPUT_PATH else
                     _ARENA_RECORD if record["path"] == ARENA_PATH else
                     _MAP_RECIPES[record["path"]]["output"])
@@ -252,7 +255,7 @@ def _map_assets(classic_archive, expansion_archive, patch_archive, maps_archive,
 
 def render_plan(plan: dict, pd2_archive: Path, classic_archive: Path, output_dir: Path, *,
                 expansion_archive: Path | None = None, patch_archive: Path | None = None,
-                maps_archive: Path | None = None) -> dict:
+                maps_archive: Path | None = None, assets_archive: Path | None = None) -> dict:
     """Preflight every source and output byte before writing a fresh staging directory."""
     baseline, revision = _validated(plan)
     output_dir = Path(output_dir).absolute()
@@ -280,6 +283,9 @@ def render_plan(plan: dict, pd2_archive: Path, classic_archive: Path, output_dir
             raise ValueError("Authenticated PD2 localization differs")
         mod_strings._parse(localization)
     visual_assets = revision.get("visual_assets", [])
+    branded = visual_assets == _BRANDED_RECORDS
+    if branded:
+        visual_assets = _MAP_TOME_SCROLL_RECORDS
     assets = (_map_assets(classic_archive, expansion_archive, patch_archive, maps_archive,
                           include_tome=visual_assets in (_MAP_TOME_RECORDS, _MAP_TOME_SCROLL_RECORDS),
                           include_scroll=visual_assets in (_MAP_SCROLL_RECORDS, _MAP_TOME_SCROLL_RECORDS))
@@ -287,6 +293,14 @@ def render_plan(plan: dict, pd2_archive: Path, classic_archive: Path, output_dir
                                    _MAP_TOME_SCROLL_RECORDS)
               else {ARENA_PATH: _arena_from_classic(classic_archive)}
               if visual_assets else {})
+    if branded:
+        if assets_archive is None:
+            raise ValueError("Required authenticated S14 backdrop archive is missing: pd2assets.mpq")
+        asset = title_art.from_archives(assets_archive, expansion_archive)
+        if (len(asset), mod_data._hash(asset)) != (
+                title_art.RECORD["bytes"], title_art.RECORD["sha256"]):
+            raise ValueError("Derived title backdrop differs from pinned revision")
+        assets[title_art.OUTPUT_PATH] = asset
     renderer = _AuthenticatedRender(tables, localization, assets, output_dir)
     rendered = renderer._render(baseline, revision["changes"], revision.get("recipes", []),
         revision.get("unique_items", []), revision.get("skills", []), [],
