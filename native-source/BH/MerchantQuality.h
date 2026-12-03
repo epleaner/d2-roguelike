@@ -376,6 +376,13 @@ constexpr bool IsEquipment(Category category) {
         category == Category::Circlet;
 }
 
+// Vendor gear is magic unless the compiled base permits rare quality.
+// Keep this separate from AtLevel(): monster loot has its own five-tier odds.
+constexpr unsigned ShopRarePercent(int playerLevel) {
+    const int level = playerLevel < 1 ? 1 : playerLevel > 99 ? 99 : playerLevel;
+    return 5u + 75u * static_cast<unsigned>(level - 1) / 98u;
+}
+
 constexpr bool IsSocketableBase(Category category) {
     return category == Category::SocketableWeaponBase ||
         category == Category::SocketableArmorBase;
@@ -402,11 +409,11 @@ constexpr bool CandidateForMerchant(Merchant merchant, Category category,
     case Merchant::ClassSpecialist:
         return (IsClassGear(category) && itemClass >= 0 &&
             itemClass == playerClass) ||
-            category == Category::Jewelry || category == Category::Jewel ||
+            category == Category::Jewelry ||
             category == Category::Charm || category == Category::Circlet;
     case Merchant::Runeword:
         return IsSocketableBase(category) || category == Category::Gem ||
-            category == Category::Rune;
+            category == Category::Rune || category == Category::Jewel;
     case Merchant::Craft:
         return IsCraftInfusion(category);
     case Merchant::Gheed:
@@ -420,9 +427,9 @@ constexpr bool CandidateForMerchant(Merchant merchant, Category category,
 constexpr int StoreTab(Merchant merchant, Category category) {
     switch (merchant) {
     case Merchant::Akara:
-        if (category == Category::Wand ||
-            category == Category::StaffScepter ||
-            category == Category::NonthrowingDaggerClub) return 1;
+        if (category == Category::Wand) return 0;
+        if (category == Category::StaffScepter) return 1;
+        if (category == Category::NonthrowingDaggerClub) return 2;
         if (category == Category::Supply) return 3;
         break;
     case Merchant::Charsi:
@@ -432,7 +439,7 @@ constexpr int StoreTab(Merchant merchant, Category category) {
         if (category == Category::Quiver) return 3;
         break;
     case Merchant::ClassSpecialist:
-        if (category == Category::Jewelry || category == Category::Jewel) return 0;
+        if (category == Category::Jewelry) return 0;
         if (category == Category::Charm) return 1;
         if (category == Category::Circlet) return 2;
         if (IsClassGear(category)) return 3;
@@ -440,7 +447,7 @@ constexpr int StoreTab(Merchant merchant, Category category) {
     case Merchant::Runeword:
         if (category == Category::SocketableWeaponBase) return 0;
         if (category == Category::SocketableArmorBase) return 1;
-        if (category == Category::Gem) return 2;
+        if (category == Category::Gem || category == Category::Jewel) return 2;
         if (category == Category::Rune) return 3;
         break;
     case Merchant::Craft:

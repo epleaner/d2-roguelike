@@ -1536,10 +1536,10 @@ const wchar_t* __fastcall MarketCaption(WORD stockLabel, DWORD record) {
             Readable(npc, sizeof(UnitAny)) && npc->dwType == UNIT_MONSTER &&
             MerchantQuality::RandomMerchantForNpcClass(npc->dwTxtFileNo, role)) {
             static constexpr const wchar_t* captions[][4] = {
-                {nullptr, L"Caster", nullptr, L"Supplies"},
+                {L"Wands", L"Staves/Scep.", L"Daggers/Clubs", L"Supplies"},
                 {L"Armor", L"Weapons", L"Knives", L"Quivers"},
                 {L"Jewelry", L"Charms", L"Circlets", L"Class Gear"},
-                {L"Wpn Bases", L"Arm Bases", L"Gems", L"Runes"},
+                {L"Wpn Bases", L"Arm Bases", L"Gems/Jewels", L"Runes"},
                 {L"B/H/V", L"Caster", L"Safety", L"Bounty/Prism"},
                 {L"Uniques", nullptr, nullptr, nullptr},
             };
@@ -2809,6 +2809,7 @@ struct MarketRoleCandidate {
     MerchantQuality::Category category = MerchantQuality::Category::Unknown;
     int quality = 2;
     bool superiorAllowed = false;
+    bool rareAllowed = false;
 };
 bool MarketRoleCandidateForBase(const D2ItemDataTbl* bases,
     const sgptDataTable* records, int baseId, int itemLevel, int playerLevel,
@@ -2854,7 +2855,9 @@ bool MarketRoleCandidateForBase(const D2ItemDataTbl* bases,
             playerClass, 3, base.dwcode) &&
         MerchantQuality::AllowsQuality(category, 3) &&
         RewardQualityAllowed(bases, records, baseId, 3);
-    candidate = {base.dwcode, category, quality, superiorAllowed};
+    const bool rareAllowed = MerchantQuality::IsEquipment(category) &&
+        RewardQualityAllowed(bases, records, baseId, 6);
+    candidate = {base.dwcode, category, quality, superiorAllowed, rareAllowed};
     return true;
 }
 bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
@@ -2892,6 +2895,8 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
     std::array<std::array<unsigned, 2048>, 4> pageIndices;
     std::array<unsigned, 4> pageCounts{};
     unsigned totalCandidates = 0;
+    const int jewelTab = MerchantQuality::StoreTab(role, MerchantQuality::Category::Jewel);
+    int jewelDraw = -1;
     for (int baseId = 0;
          baseId < stockMarketBases->nItemsTxtRecordCount; ++baseId) {
         MarketRoleCandidate candidate{};
@@ -2904,6 +2909,8 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
         if (totalCandidates == candidates.size() ||
             pageCounts[page] == pageIndices[page].size())
             return MarketEquipmentFailure("candidate_capacity_exceeded");
+        if (candidate.category == MerchantQuality::Category::Jewel)
+            jewelDraw = static_cast<int>(pageCounts[page]);
         candidates[totalCandidates] = candidate;
         pageIndices[page][pageCounts[page]++] = totalCandidates++;
     }
@@ -2931,7 +2938,10 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
         unsigned remainingCandidates = count;
         bool normalPlaced = false, superiorPlaced = false;
         while (remainingCandidates && placed < target && freeCells) {
-            const int draw = MarketNativeRandom(seed, 0, static_cast<int>(remainingCandidates));
+            // Reserve one eligible jewel before filling the shared gems tab.
+            const int draw = placed == 0 && remainingCandidates == count &&
+                static_cast<int>(page) == jewelTab && jewelDraw >= 0 ? jewelDraw :
+                MarketNativeRandom(seed, 0, static_cast<int>(remainingCandidates));
             if (draw < 0 || static_cast<unsigned>(draw) >= remainingCandidates)
                 return MarketEquipmentFailure("invalid_market_random");
             const MarketRoleCandidate& candidate = candidates[pageIndices[page][draw]];
@@ -2945,6 +2955,12 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
                 quality = MerchantQuality::SocketableBaseQuality(
                     normalPlaced, superiorPlaced, candidate.superiorAllowed,
                     randomQuality);
+            } else if (candidate.rareAllowed) {
+                const int roll = MarketNativeRandom(seed, 0, 100);
+                if (roll < 0 || roll >= 100)
+                    return MarketEquipmentFailure("invalid_market_random");
+                if (static_cast<unsigned>(roll) < MerchantQuality::ShopRarePercent(playerLevel))
+                    quality = 6;
             }
             if (!CreateMarketStockItem(game, npc, candidate.code,
                     quality, itemLevel, playerLevel)) {
