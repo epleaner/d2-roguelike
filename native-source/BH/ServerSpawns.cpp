@@ -1536,10 +1536,10 @@ const wchar_t* __fastcall MarketCaption(WORD stockLabel, DWORD record) {
             Readable(npc, sizeof(UnitAny)) && npc->dwType == UNIT_MONSTER &&
             MerchantQuality::RandomMerchantForNpcClass(npc->dwTxtFileNo, role)) {
             static constexpr const wchar_t* captions[][4] = {
-                {L"Wands", L"Staves/Scep.", L"Daggers/Clubs", L"Supplies"},
+                {L"Wands", L"Staves", L"Daggers", L"Supplies"},
                 {L"Armor", L"Weapons", L"Knives", L"Quivers"},
                 {L"Jewelry", L"Charms", L"Circlets", L"Class Gear"},
-                {L"Wpn Bases", L"Arm Bases", L"Gems/Jewels", L"Runes"},
+                {L"Wpn Bases", L"Arm Bases", L"Gem/Jewel", L"Runes"},
                 {L"B/H/V", L"Caster", L"Safety", L"Bounty/Prism"},
                 {L"Uniques", nullptr, nullptr, nullptr},
             };
