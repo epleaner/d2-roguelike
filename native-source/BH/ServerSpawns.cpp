@@ -556,6 +556,10 @@ struct ScopedMarketStock {
 };
 using MarketSetInvPage = void (__stdcall*)(UnitAny*, BYTE);
 MarketSetInvPage originalMarketSetInvPage = nullptr;
+void* marketFallbackPage = nullptr;
+void* marketFallbackPageNext = nullptr;
+void* marketAlternateFallbackPage = nullptr;
+void* marketAlternateFallbackPageNext = nullptr;
 bool MarketMerchantRole(DWORD npcClass, MerchantQuality::Merchant& role) {
     if (npcClass == static_cast<DWORD>(MerchantQuality::NpcClass::Kashya)) {
         role = MerchantQuality::Merchant::Kashya;
@@ -593,6 +597,24 @@ void __stdcall MarketSetInvPageHook(UnitAny* item, BYTE page) {
         page = 1;
     }
     originalMarketSetInvPage(item, page);
+}
+// Intercept only the two vendor fallback calls. Ordinary player placement must
+// call the untouched D2Common routine, including its native register effects.
+__declspec(naked) void MarketFallbackPageHook() {
+    __asm {
+        push 2
+        push esi
+        call MarketSetInvPageHook
+        jmp dword ptr [marketFallbackPageNext]
+    }
+}
+__declspec(naked) void MarketAlternateFallbackPageHook() {
+    __asm {
+        push 2
+        push esi
+        call MarketSetInvPageHook
+        jmp dword ptr [marketAlternateFallbackPageNext]
+    }
 }
 BYTE __stdcall MarketStorePageHook(UnitAny* item) {
     if (Readable(item, sizeof(UnitAny)) && item->dwType == UNIT_ITEM) {
@@ -1985,6 +2007,8 @@ bool InstallChoiceNames(std::string& error) {
         0x8b,0x44,0x24,0x04,0x85,0xc0,0x74,0x13,0x83,0x38,0x04};
     const BYTE fallbackCall[] = {
         0x6a,0x02,0x56,0xe8,0x36,0xb8,0xf4,0xff};
+    const BYTE alternateFallbackCall[] = {
+        0x6a,0x02,0x56,0xe8,0x8b,0xac,0xf4,0xff};
     FARPROC pageSetter = GetProcAddress(common, MAKEINTRESOURCEA(10012));
     DWORD setterImport = 0;
     if (!pageSetter ||
@@ -1994,6 +2018,8 @@ bool InstallChoiceNames(std::string& error) {
         memcmp(reinterpret_cast<const BYTE*>(pageSetter),
             setterPrefix, sizeof(setterPrefix)) ||
         !Readable(gameImage + 0xBF0F0, sizeof(fallbackCall)) ||
+        !Readable(gameImage + 0xBFC9B, sizeof(alternateFallbackCall)) ||
+        memcmp(gameImage + 0xBFC9B, alternateFallbackCall, sizeof(alternateFallbackCall)) ||
         memcmp(gameImage + 0xBF0F0, fallbackCall, sizeof(fallbackCall)) ||
         !Readable(gameImage + 0xF8608, sizeof(setterImport))) {
         error = "unrecognized pinned S14 merchant fallback page setter";
@@ -2005,6 +2031,10 @@ bool InstallChoiceNames(std::string& error) {
         return false;
     }
     originalMarketSetInvPage = reinterpret_cast<MarketSetInvPage>(pageSetter);
+    marketFallbackPage = gameImage + 0xBF0F0;
+    marketFallbackPageNext = gameImage + 0xBF0F8;
+    marketAlternateFallbackPage = gameImage + 0xBFC9B;
+    marketAlternateFallbackPageNext = gameImage + 0xBFCA3;
     const BYTE constructor[] = {0x83,0xec,0x08,0x56,0x57,0x8b,0xf8,0x85,0xff};
     // Only normal/magic equipment calls are covered; the permanent-stock
     // call at BF5C9 differs from the pinned image at runtime.
@@ -2151,8 +2181,10 @@ bool InstallChoiceNames(std::string& error) {
             reinterpret_cast<void*>(NaturalDropHook)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalMarketStorePage),
             reinterpret_cast<void*>(MarketStorePageHook)) != NO_ERROR ||
-        DetourAttach(reinterpret_cast<void**>(&originalMarketSetInvPage),
-            reinterpret_cast<void*>(MarketSetInvPageHook)) != NO_ERROR ||
+        DetourAttach(&marketFallbackPage,
+            reinterpret_cast<void*>(MarketFallbackPageHook)) != NO_ERROR ||
+        DetourAttach(&marketAlternateFallbackPage,
+            reinterpret_cast<void*>(MarketAlternateFallbackPageHook)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalStockFill),
             reinterpret_cast<void*>(StockFillHook)) != NO_ERROR) {
         DetourTransactionAbort();
