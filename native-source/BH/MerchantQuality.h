@@ -56,8 +56,20 @@ constexpr bool CandidateForPage(unsigned nativePage, unsigned targetPage,
     return itemClass < 0 &&
         (targetPage == 2 || targetPage == nativePage);
 }
+constexpr bool IsSkeletonKeyCode(std::uint32_t code) {
+    return code == ItemTypeCode('k','e','y',' ') || code == ItemTypeCode('k','e','y','\0');
+}
 constexpr bool ForbiddenCode(std::uint32_t code) {
+    if (IsSkeletonKeyCode(code)) return true;
     const std::uint32_t shortCode = code & 0x00ffffffu;
+    // PD2's permanent dueling stock is not part of the Roguelike economy.
+    switch (code) {
+    case ItemTypeCode('p','v','p','p'):
+    case ItemTypeCode('c','m','1','p'):
+    case ItemTypeCode('c','m','2','p'):
+    case ItemTypeCode('c','m','3','p'): return true;
+    default: break;
+    }
     if (shortCode == (ItemTypeCode('r','r','l','\0') & 0x00ffffffu) ||
         shortCode == (ItemTypeCode('r','p','r','\0') & 0x00ffffffu) ||
         shortCode == (ItemTypeCode('t','6','1','\0') & 0x00ffffffu) ||
@@ -395,6 +407,25 @@ constexpr bool AllowsQuality(Category category, int quality) {
     return !IsEquipment(category) || (quality >= 4 && quality <= 7);
 }
 
+constexpr int CraftStoreTab(Category category) {
+    if (IsCraftInfusion(category)) return 0;
+    switch (category) {
+    case Category::Wand:
+    case Category::StaffScepter:
+    case Category::NonthrowingDaggerClub:
+    case Category::GeneralWeapon:
+    case Category::ThrowingKnife:
+    case Category::ClassWeapon:
+    case Category::ClassSpecialWeapon: return 1;
+    case Category::Armor:
+    case Category::ClassArmor:
+    case Category::ClassOffhand:
+    case Category::Circlet: return 2;
+    case Category::Jewelry: return 3;
+    default: return -1;
+    }
+}
+
 constexpr bool CandidateForMerchant(Merchant merchant, Category category,
     int itemClass, int playerClass) {
     switch (merchant) {
@@ -415,7 +446,8 @@ constexpr bool CandidateForMerchant(Merchant merchant, Category category,
         return IsSocketableBase(category) || category == Category::Gem ||
             category == Category::Rune || category == Category::Jewel;
     case Merchant::Craft:
-        return IsCraftInfusion(category);
+        return CraftStoreTab(category) >= 0 &&
+            (!IsClassGear(category) || (itemClass >= 0 && itemClass == playerClass));
     case Merchant::Gheed:
         return category == Category::Unique;
     case Merchant::Kashya:
@@ -451,13 +483,7 @@ constexpr int StoreTab(Merchant merchant, Category category) {
         if (category == Category::Rune) return 3;
         break;
     case Merchant::Craft:
-        if (category == Category::CraftBlood ||
-            category == Category::CraftHitpower ||
-            category == Category::CraftVampiric) return 0;
-        if (category == Category::CraftCaster) return 1;
-        if (category == Category::CraftSafety) return 2;
-        if (category == Category::CraftBountiful ||
-            category == Category::CraftPrismatic) return 3;
+        return CraftStoreTab(category);
     case Merchant::Gheed:
         if (category == Category::Unique) return 0;
         break;
@@ -473,6 +499,9 @@ constexpr bool MayStockItem(Merchant merchant, Category category,
     if (!CandidateForMerchant(merchant, category, itemClass, playerClass) ||
         StoreTab(merchant, category) < 0 || ForbiddenCode(itemCode) ||
         !AllowsQuality(category, quality))
+        return false;
+    if (merchant == Merchant::Craft && IsEquipment(category) &&
+        quality != 4 && quality != 6)
         return false;
     const Category itemInfusionCategory = CraftInfusionCategory(itemCode);
     if (itemInfusionCategory != Category::Unknown &&

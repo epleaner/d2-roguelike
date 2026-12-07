@@ -1533,13 +1533,14 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
     if (IsTown(level)) return Failure("enemy creation is forbidden in town");
     if (request.encounterLevel &&
         (request.encounterLevel < 1 || request.encounterLevel > 99 ||
-         request.enemies.size() != 1 ||
+         request.enemies.empty() ||
+         request.enemies.size() > (request.bossEncounter ? 3u : 1u) ||
          std::any_of(request.enemies.begin(), request.enemies.end(),
              [](const Enemy& enemy) {
                  return enemy.count != 1 ||
                      (enemy.rank != Rank::Normal && enemy.rank != Rank::Unique);
              })))
-        return Failure("zone encounter must use one native normal/unique/superunique group");
+        return Failure("zone encounter must use bounded native normal/unique/superunique groups");
     const int combatRunDepth = request.encounterLevel ?
         ServerSpawns::CombatRunDepth(game, static_cast<int>(level)) : 0;
     sgptDataTable* table = Tables();
@@ -1609,7 +1610,7 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
                 request.enemies[0].superuniqueId >= 0;
             if (request.encounterLevel &&
                 (unit->dwType != UNIT_MONSTER ||
-                 (!nativeSuperunique &&
+                 (!nativeSuperunique && !request.bossEncounter &&
                   std::none_of(request.enemies.begin(), request.enemies.end(),
                       [unit](const Enemy& enemy) {
                           return unit->dwTxtFileNo == static_cast<DWORD>(enemy.classId);

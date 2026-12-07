@@ -350,7 +350,7 @@ bool WssFindRandomizer(const WssCubeMainTable& cube,
     return false;
 }
 bool WssSelectCorruption(UnitAny* item, DWORD seed,
-    WssCorruptionSelection& selected, std::string& error) {
+    WssCorruptionSelection& selected, std::string& error, int excludedMarker = 0) {
     D2ItemDataTbl* bases = nullptr;
     sgptDataTable* records = nullptr;
     if (!RewardTables(bases, records)) {
@@ -373,6 +373,22 @@ bool WssSelectCorruption(UnitAny* item, DWORD seed,
     if (!WssFindRandomizer(cube, records, bases, item, wssBaseId,
             randomizerIndex, rollMinimum, rollMaximum, error))
         return false;
+    if (excludedMarker) {
+        rollMinimum = (std::max)(rollMinimum, RoguelikeLoot::kDesecrationRollMinimum);
+        rollMaximum = (std::min)(rollMaximum, RoguelikeLoot::kDesecrationRollMaximum);
+    }
+    // The Temple routine uses roll < dwValue, unlike the cube selector.
+    const auto outcomeUpperBound = [excludedMarker](DWORD threshold) {
+        return static_cast<int>((std::min)(threshold, static_cast<DWORD>(INT_MAX))) -
+            (excludedMarker != 0);
+    };
+    const auto outcomeWeight = [&](const CubeMainTxt& recipe, int previous,
+                                  int threshold, WssCorruptionOutput& output) {
+        const unsigned weight = RoguelikeLoot::WssThresholdWeight(
+            previous, threshold, rollMinimum, rollMaximum);
+        return weight && WssOutputIsCorruption(recipe, records, output) &&
+            output.marker != excludedMarker ? weight : 0u;
+    };
     unsigned totalWeight = 0;
     int previous = rollMinimum - 1;
     for (DWORD index = 0; index < cube.total; ++index) {
@@ -384,18 +400,14 @@ bool WssSelectCorruption(UnitAny* item, DWORD seed,
             !WssRecipeInputsMatch(
                 recipe, item, wssBaseId, bases, records))
             continue;
-        const int threshold = recipe.dwValue > INT_MAX ?
-            INT_MAX : static_cast<int>(recipe.dwValue);
-        const unsigned weight = RoguelikeLoot::WssThresholdWeight(
-            previous, threshold, rollMinimum, rollMaximum);
+        const int threshold = outcomeUpperBound(recipe.dwValue);
         WssCorruptionOutput output;
-        if (weight && WssOutputIsCorruption(recipe, records, output))
-            totalWeight += weight;
+        totalWeight += outcomeWeight(recipe, previous, threshold, output);
         previous = RoguelikeLoot::WssThresholdCoverage(
             previous, threshold);
     }
     if (!totalWeight) {
-        error = "loaded S14 WSS selector has no non-bricking unique outcomes";
+        error = "loaded S14 WSS selector has no eligible corruption outcomes";
         return false;
     }
     std::minstd_rand random(seed ? seed : 1);
@@ -411,12 +423,10 @@ bool WssSelectCorruption(UnitAny* item, DWORD seed,
             !WssRecipeInputsMatch(
                 recipe, item, wssBaseId, bases, records))
             continue;
-        const int threshold = recipe.dwValue > INT_MAX ?
-            INT_MAX : static_cast<int>(recipe.dwValue);
-        const unsigned weight = RoguelikeLoot::WssThresholdWeight(
-            previous, threshold, rollMinimum, rollMaximum);
+        const int threshold = outcomeUpperBound(recipe.dwValue);
         WssCorruptionOutput output;
-        if (weight && WssOutputIsCorruption(recipe, records, output)) {
+        const unsigned weight = outcomeWeight(recipe, previous, threshold, output);
+        if (weight) {
             if (remaining < weight) {
                 selected.randomizerIndex = randomizerIndex;
                 selected.recipeIndex = index;
@@ -476,13 +486,8 @@ json WssCorruptionJson(const WssCorruptionSelection& selected) {
         {"corruptor", selected.output.corruptor},
         {"inputs", inputs}, {"properties", properties}};
 }
-bool ApplyWssCorruption(void* game, UnitAny* item, DWORD seed,
-    WssCorruptionSelection& selected, std::string& error) {
-    if (!game || !item) {
-        error = "WSS corruption needs a live generated item and game";
-        return false;
-    }
-    if (!WssSelectCorruption(item, seed, selected, error)) return false;
+bool ApplyWssOutput(void* game, UnitAny* item, WssCorruptionOutput& output,
+    std::string& error) {
     const DWORD propertyPool = *reinterpret_cast<const DWORD*>(
         static_cast<const BYTE*>(game) + 0x70);
     if (!propertyPool) {
@@ -490,9 +495,44 @@ bool ApplyWssCorruption(void* game, UnitAny* item, DWORD seed,
         return false;
     }
     const auto apply = wssBindings.apply;
-    for (unsigned index = 0;
-         index < selected.output.propertyCount; ++index)
-        apply(item, &selected.output.properties[index].native, propertyPool);
+    for (unsigned index = 0; index < output.propertyCount; ++index)
+        apply(item, &output.properties[index].native, propertyPool);
     error.clear();
+    return true;
+}
+
+bool ApplyWssCorruption(void* game, UnitAny* item, DWORD seed,
+    WssCorruptionSelection& selected, std::string& error) {
+    return WssSelectCorruption(item, seed, selected, error) &&
+        ApplyWssOutput(game, item, selected.output, error);
+}
+
+bool ApplyAmuletDesecration(void* game, UnitAny* amulet, DWORD seed,
+    int corruption, std::string& error) {
+    constexpr WORD desecrated = 206, desecrator = 207;
+    constexpr WORD markerProperty = 425, rollProperty = 426;
+    const auto* tables = Tables();
+    if (!WssPropertyHasStat(tables, markerProperty, desecrated) ||
+        !WssPropertyHasStat(tables, rollProperty, desecrator) ||
+        D2COMMON_GetUnitStat(amulet, STAT_CORRUPTED, 0) != corruption ||
+        D2COMMON_GetUnitStat(amulet, STAT_CORRUPTOR, 0) != RoguelikeLoot::kWssCorruptorValue ||
+        D2COMMON_GetUnitStat(amulet, desecrated, 0)) {
+        error = "native amulet desecration preconditions not met";
+        return false;
+    }
+    WssCorruptionSelection second{};
+    if (!WssSelectCorruption(amulet, seed, second, error, corruption)) return false;
+    for (unsigned i = 0; i < second.output.propertyCount; ++i) {
+        auto& property = second.output.properties[i];
+        if (property.marker) property.native.nProperty = markerProperty;
+        if (property.corruptor) property.native.nProperty = rollProperty;
+    }
+    if (!ApplyWssOutput(game, amulet, second.output, error)) return false;
+    if (D2COMMON_GetUnitStat(amulet, desecrated, 0) != second.output.marker ||
+        D2COMMON_GetUnitStat(amulet, desecrator, 0) != second.output.corruptor ||
+        D2COMMON_GetUnitStat(amulet, STAT_CORRUPTED, 0) != corruption) {
+        error = "native amulet did not retain both corruption markers";
+        return false;
+    }
     return true;
 }

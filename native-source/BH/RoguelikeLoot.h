@@ -14,18 +14,29 @@ constexpr bool DropsEarlyManaPotion(int runDepth, std::uint32_t roll) noexcept {
 constexpr std::uint32_t kDropFlagNeverEthereal = 0x02;
 constexpr std::uint32_t kDropFlagNoSockets = 0x08;
 constexpr std::uint32_t kDropFlagAlwaysSockets = 0x10;
-// Roll once per item; focused jewelry and charm rewards can halve their rate.
 constexpr bool KeepCombatDrop(bool designatedBoss, std::uint32_t roll,
-    bool dedicatedReward = false, bool halveRate = false) noexcept {
-    if (designatedBoss && !halveRate) return true;
-    const std::uint32_t chance = designatedBoss ? 10000u :
-        dedicatedReward ? 5000u : 7500u;
-    return roll < (halveRate ? chance / 2u : chance);
+    bool dedicatedReward = false) noexcept {
+    if (dedicatedReward) return roll < (designatedBoss ? 2500u : 1250u);
+    return designatedBoss || roll < 7500u;
+}
+// A 2x basis-point range represents one quarter of 37.5% exactly.
+constexpr unsigned kAccessoryDropRolls = 2u * kBasisPoints;
+constexpr bool KeepFocusedAccessoryDrop(bool designatedBoss, std::uint32_t roll) noexcept {
+    return roll < (designatedBoss ? 2500u : 1875u);
 }
 constexpr bool EarlyMagicRoll(int characterLevel, std::uint32_t roll,
     unsigned whiteRange = kBasisPoints) noexcept {
     return characterLevel >= 1 && characterLevel < 20 &&
         roll < whiteRange * 3u * static_cast<unsigned>(20 - characterLevel) / 190u;
+}
+// Ordinary equipment only: explicit affix floors and named drops are handled
+// by the caller. At depth 25 the mix is 5% normal, 25% magic and 70% rare.
+constexpr int EquipmentDropQuality(int depth, std::uint32_t roll) noexcept {
+    const unsigned steps = depth < 1 ? 0u :
+        depth > 25 ? 24u : static_cast<unsigned>(depth - 1);
+    const unsigned rare = 1000u + 250u * steps;
+    const unsigned normal = steps >= 8 ? 500u : 3500u - 375u * steps;
+    return roll < rare ? 6 : roll < kBasisPoints - normal ? 4 : 2;
 }
 constexpr std::uint32_t DropGenerationFlags(bool forceSockets) noexcept {
     return kDropFlagNeverEthereal |
@@ -44,11 +55,27 @@ constexpr unsigned ScaledTier(int level, unsigned tierCount,
     const unsigned sample = roll < kBasisPoints ? roll : kBasisPoints - 1;
     return lower + (lower + 1 < tierCount && sample < upperWeight ? 1u : 0u);
 }
+// Blend through five gem grades and reach Perfect-only at run depth 35.
+constexpr unsigned SocketablesGemTier(int depth, std::uint32_t roll) noexcept {
+    const int progress = depth <= 1 ? 0 : depth >= 35 ? 34 : depth - 1;
+    return ScaledTier(1 + 98 * progress / 34, 5, roll);
+}
 // The depth-scaled tier is a ceiling, not the only possible rune at that depth.
 constexpr unsigned RuneTierForRoll(int level, std::uint32_t ceilingRoll,
     std::uint32_t selectionRoll) noexcept {
     const unsigned ceiling = ScaledTier(level, 33, ceilingRoll);
     return selectionRoll % (ceiling + 1);
+}
+constexpr unsigned SocketablesRuneTierForRoll(int itemLevel,
+    std::uint32_t ceilingRoll, std::uint32_t selectionRoll) noexcept {
+    const unsigned expanded = ScaledTier(itemLevel, 33, ceilingRoll) + 2;
+    const unsigned count = expanded < 33 ? expanded : 33;
+    const unsigned first = selectionRoll % count;
+    const unsigned remaining = selectionRoll / count;
+    // Three picks in four stay uniform; one keeps the higher of two draws.
+    if (remaining % 4u != 0) return first;
+    const unsigned second = (remaining / 4u) % count;
+    return first < second ? second : first;
 }
 constexpr unsigned CharmSizeForRewardIndex(unsigned index) noexcept {
     return index % 3u + 1u;
@@ -88,9 +115,21 @@ constexpr ChestReward ChestRewardForRoll(std::uint32_t roll) noexcept {
 }
 constexpr unsigned kChestRewardCount = 5;
 constexpr unsigned kMaximumChestUniqueIds = 3u * kChestRewardCount;
-// Independently, one extra reroll consumable drops on 20% of opens.
-constexpr bool ChestDropsScroll(std::uint32_t roll) noexcept {
-    return roll % kBasisPoints < 2000;
+constexpr int kChestMaximumGoldPiles = 3;
+constexpr int ChestGoldMinimum(int runDepth) noexcept {
+    // Keep early rewards near 5,000, with most of the growth in deeper zones.
+    const int progress = runDepth <= 1 ? 0 : runDepth >= 99 ? 98 : runDepth - 1;
+    return 5000 + static_cast<int>(995000LL * progress * progress / (98 * 98));
+}
+// The five regular chest drops are independent of this extra reward.
+enum class ChestReroll : std::uint8_t { None, Talisman, Edict };
+constexpr ChestReroll ChestRerollForRoll(std::uint32_t roll) noexcept {
+    const auto sample = roll % kBasisPoints;
+    return sample < 400 ? ChestReroll::Talisman :
+        sample < 1400 ? ChestReroll::Edict : ChestReroll::None;
+}
+constexpr bool BossDropsTalisman(std::uint32_t roll) noexcept {
+    return roll < 2500;
 }
 // Felloak is the lowest available unique; keep chest drops unique at low depth.
 constexpr int kChestMinimumUniqueItemLevel = 4;
@@ -151,6 +190,9 @@ constexpr bool IsCertainWssPropertyChance(int chance) noexcept {
 constexpr int kWssUseItemOutputType = 254;
 constexpr int kWssItemOutputType = 252;
 constexpr int kWssCorruptorValue = 1001;
+// PD2 S14's native desecration selector samples rand() % 149 + 851.
+constexpr int kDesecrationRollMinimum = 851;
+constexpr int kDesecrationRollMaximum = 999;
 constexpr bool IsWssBaseCode(const char (&code)[4]) noexcept {
     return code[0] == 'w' && code[1] == 's' && code[2] == 's' &&
         (code[3] == ' ' || code[3] == '\0');
@@ -358,6 +400,15 @@ enum class DropKind : std::uint8_t {
     None, Equipment, SocketedEquipment, Gem, Rune, Unique, Set,
     Socketable, Jewelry, Charms
 };
+
+constexpr bool IsFocusedGearDrop(DropKind kind) noexcept {
+    return kind == DropKind::Equipment || kind == DropKind::SocketedEquipment ||
+        kind == DropKind::Socketable;
+}
+
+constexpr bool KeepFocusedGearRoll(std::uint32_t roll) noexcept {
+    return roll % 4u == 0;
+}
 
 struct DropGroup {
     DropKind kind;

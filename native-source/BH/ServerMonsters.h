@@ -32,7 +32,8 @@ struct Request {
     std::vector<DWORD> unitIds;
     std::vector<DWORD> statIds;
     std::string expectedEpoch;
-    int encounterLevel = 0; // Internal single-group zone encounter; 0 keeps normal spawns.
+    int encounterLevel = 0; // Internal zone encounter; 0 keeps normal spawns.
+    bool bossEncounter = false; // A certified empty procedural arena may hold multiple named bosses.
 };
 bool Parse(const nlohmann::json& args, Operation operation, Request& output, std::string& error);
 nlohmann::json AttributeSchema();

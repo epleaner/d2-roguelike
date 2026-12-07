@@ -30,7 +30,7 @@ constexpr unsigned ActBit(unsigned act) noexcept {
     return act < 5 ? 1u << act : 0u;
 }
 
-enum class ArenaUsage { Combat, TinyEvent, Summit };
+enum class ArenaUsage { Combat, TinyEvent, Summit, SpaciousCombat };
 
 struct ArenaSlot {
     int level = 0;
@@ -73,7 +73,9 @@ public:
                     slot.summit || (usage == ArenaUsage::TinyEvent && !slot.tiny)))
                 continue;
             seen[slot.layout] = true;
-            const unsigned weight = preferNonLarge && slot.nonLarge ? 3u : 1u;
+            const bool preferred = usage == ArenaUsage::SpaciousCombat ?
+                !slot.nonLarge : preferNonLarge && slot.nonLarge;
+            const unsigned weight = preferred ? 3u : 1u;
             totalWeight += weight;
             if (std::uniform_int_distribution<unsigned>(1, totalWeight)(random) <= weight)
                 selected = &slot;
@@ -314,7 +316,7 @@ inline constexpr unsigned offerBasisPoints = 10000;
 
 constexpr unsigned OfferWeightForDepth(unsigned depth) {
     const unsigned bounded = depth == 0 ? 1 : (depth > 30 ? 30 : depth);
-    return 500 + ((bounded - 1) * 1000 + 14) / 29;
+    return 250 + ((bounded - 1) * 350 + 14) / 29;
 }
 
 constexpr OfferWeights OfferWeightsForDepth(unsigned depth, bool allowMarket) {
@@ -322,7 +324,7 @@ constexpr OfferWeights OfferWeightsForDepth(unsigned depth, bool allowMarket) {
     const unsigned market = allowMarket ? ramp : 0;
     const unsigned sanctuary = ramp;
     const unsigned chest = depth < 5 ? 0 : 600;
-    const unsigned boss = depth < 5 ? 0 : 2400;
+    const unsigned boss = depth < 5 ? 0 : 500;
     const unsigned monster = offerBasisPoints - market - sanctuary - chest - boss;
     return {static_cast<std::uint16_t>(monster),
         static_cast<std::uint16_t>(market),

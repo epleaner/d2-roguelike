@@ -1,30 +1,105 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <string_view>
 
 namespace RoguelikeBosses {
+constexpr unsigned kCampaignBossStartDepth = 5;
 constexpr unsigned kUberStartDepth = 85;
 constexpr unsigned kMapBossStartDepth = 80;
 
-// S14 Patch #2: authenticated standalone map bosses, minibosses, class
-// invaders. SetBoss alone also matches ordinary pack leaders. Compound or
-// oversized encounters stay out: Leoric's guards blocked a compact exit,
-// and standalone Uber Mephisto retained more than 400,000 life at depth 85.
+// S14 Patch #2 endgame map bosses, minibosses and class invaders.
+// SetBoss and PrimeEvil also identify ordinary pack leaders and encounter adds.
 constexpr bool IsArenaNeutralBoss(int classId) noexcept {
     switch (classId) {
     case 743: case 746: case 747: case 750: case 753: case 755:
-    case 800: case 809: case 826: case 861: case 870:
+    case 800: case 809: case 826: case 861: case 870: case 879:
     case 882: case 883: case 884: case 893: case 894: case 915: case 919:
-    case 963: case 964: case 996: case 997: case 1000: case 1025:
+    case 963: case 964: case 996: case 997: case 998: case 1000: case 1025: case 1026:
     case 1058: case 1060: case 1061: case 1062: case 1063: case 1064:
     case 1092: case 1093: case 1094: case 1096:
+    case 1103: case 1104: case 1105: case 1112:
     case 1116: case 1117: case 1118: case 1119: case 1120: case 1121: case 1122:
-    case 1148: case 1149: case 1166: case 1175:
+    case 1148: case 1149: case 1166: case 1174: case 1175:
     case 1183: case 1184: case 1185: case 1186: case 1187: case 1188: case 1189:
-    case 1192: case 1194: case 1195: case 1196: case 1242: case 1243:
+    case 1192: case 1194: case 1195: case 1196: case 1242: case 1243: case 1244: case 1245:
         return true;
     default:
         return false;
+    }
+}
+
+constexpr int kUberTristram = 704;
+constexpr int kRathmaAndMendeln = 933;
+constexpr int kLucion = 1112;
+constexpr bool DropsScriptedLootOnDeath(int classId) noexcept {
+    return classId == kUberTristram || classId == kLucion;
+}
+constexpr bool IsUberEncounterRoot(int classId) noexcept {
+    // PD2's Diablo Clone is 789; 333 is the old LoD world-event class.
+    return classId == 789 || classId == kUberTristram ||
+        classId == kRathmaAndMendeln ||
+        (classId >= 706 && classId <= 708) ||
+        (classId >= 989 && classId <= 991);
+}
+constexpr std::array<int, 3> EncounterClasses(int classId) noexcept {
+    switch (classId) {
+    case kUberTristram: return {704, 705, 709};
+    case kRathmaAndMendeln: return {933, 934, -1};
+    default: return {classId, -1, -1};
+    }
+}
+
+struct BossDefeats {
+    std::array<std::uint32_t, 3> ids{};
+    unsigned defeated = 0;
+
+    bool Contains(std::uint32_t id) const noexcept {
+        return id && (id == ids[0] || id == ids[1] || id == ids[2]);
+    }
+    void Record(std::uint32_t id) noexcept {
+        for (std::size_t i = 0; i < ids.size(); ++i)
+            if (id && id == ids[i]) defeated |= 1u << i;
+    }
+    bool Complete() const noexcept {
+        const unsigned required = 1u | (ids[1] ? 2u : 0u) | (ids[2] ? 4u : 0u);
+        return ids[0] && defeated == required;
+    }
+};
+
+struct EncounterReward {
+    const char* code = nullptr;
+    const char* unique = nullptr;
+};
+constexpr std::array<EncounterReward, 2> ScriptedRewards(int classId) noexcept {
+    switch (classId) {
+    case kUberTristram: return {{{"cm2 ", "Hellfire Torch"}, {"dcho"}}};
+    case 789: return {{{"cm1 ", "Annihilus"}}};
+    case kRathmaAndMendeln: return {{{"cwss"}}};
+    default: return {};
+    }
+}
+
+// 20 unique tickets split evenly among four or five level-eligible names.
+constexpr unsigned kLucionAmuletRolls = 80;
+constexpr const char* LucionUniqueAmulet(unsigned ticket, int itemLevel) noexcept {
+    if (ticket >= kLucionAmuletRolls / 4 || itemLevel < 80) return nullptr;
+    constexpr std::array names = {"The Rising Sun", "Highlord's Wrath",
+        "Seraph's Hymn", "Mara's Kaleidoscope", "Metalgrid"};
+    return names[ticket % (itemLevel >= 85 ? names.size() : names.size() - 1)];
+}
+
+// These event rewards are either settled by the run or intentionally omitted.
+constexpr bool SuppressNativeEventReward(int classId, std::string_view code,
+    int quality) noexcept {
+    switch (classId) {
+    case kUberTristram: return code == "dcho" || (code == "cm2" && quality == 7);
+    case 789: return code == "cm1" && quality == 7;
+    case kRathmaAndMendeln: return code == "cwss";
+    case 706: case 707: case 708: return code == "dhn" || code == "bey" || code == "mbr";
+    case 989: case 990: case 991: return code == "std";
+    default: return false;
     }
 }
 
@@ -32,7 +107,7 @@ constexpr bool HasEligibleArena(int classId, unsigned campaignAct,
     unsigned availableActs) noexcept {
     return campaignAct < 5 ?
         (!availableActs || (availableActs & (1u << campaignAct))) :
-        IsArenaNeutralBoss(classId);
+        IsArenaNeutralBoss(classId) || IsUberEncounterRoot(classId);
 }
 
 constexpr bool IsUberName(std::string_view name) noexcept {
@@ -46,19 +121,20 @@ constexpr bool IsUberClass(int classId) noexcept {
     // for Diablo Clone, Ubers, Uber Diablo, and Uber Ancients.
     return classId == 333 || classId == 789 ||
         (classId >= 704 && classId <= 709) ||
+        (classId >= 933 && classId <= 936) ||
         (classId >= 989 && classId <= 991);
 }
 
 constexpr bool EligibleAtDepth(int nativeNormalLevel, unsigned zoneDepth,
-    bool uber) noexcept {
+    bool uber, bool campaign) noexcept {
     if (nativeNormalLevel < 1 || zoneDepth < 1 || zoneDepth > 99) return false;
     return uber ? zoneDepth >= kUberStartDepth :
-        zoneDepth >= kMapBossStartDepth &&
+        zoneDepth >= (campaign ? kCampaignBossStartDepth : kMapBossStartDepth) &&
         nativeNormalLevel <= static_cast<int>(zoneDepth);
 }
 constexpr bool EligibleCandidateAtDepth(int nativeNormalLevel, unsigned zoneDepth,
-    int classId, std::string_view name) noexcept {
+    int classId, std::string_view name, bool campaign) noexcept {
     const bool uber = IsUberClass(classId) || IsUberName(name);
-    return EligibleAtDepth(nativeNormalLevel, zoneDepth, uber);
+    return EligibleAtDepth(nativeNormalLevel, zoneDepth, uber, campaign);
 }
 } // namespace RoguelikeBosses

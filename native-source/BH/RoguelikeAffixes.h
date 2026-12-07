@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -16,10 +17,11 @@ struct QualityWeights {
 };
 
 inline QualityWeights QualityAtDepth(unsigned depth) {
-    const unsigned boundedDepth = depth < 1 ? 1 : depth > 99 ? 99 : depth;
-    const unsigned progress = boundedDepth - 1;
-    const unsigned normal = 9000 - 8900 * progress / 98;
-    const unsigned rare = 100 + 8900 * progress * progress / (98 * 98);
+    const unsigned progress = depth < 1 ? 0 : depth - 1;
+    const unsigned normalProgress = (std::min)(progress, 18u);
+    const unsigned rareProgress = (std::min)(progress, 35u);
+    const unsigned normal = 9000 - 8900 * normalProgress / 18;
+    const unsigned rare = 100 + 8900 * rareProgress * rareProgress / (35 * 35);
     return {normal, 10000 - normal - rare, rare};
 }
 
