@@ -18,7 +18,7 @@ RECORD = {"path": OUTPUT_PATH, "bytes": 483838,
           "sha256": "18de76eb185a0e43975034b3d7ad84f34047c3e5f4dff4391e15860328c6be3b"}
 ARTWORK = "assets/abyss-title.dc6"
 ARTWORK_RECORD = {"path": OUTPUT_PATH, "bytes": 488892,
-                  "sha256": "0e43aaf7e2ebc7e7f7f24631c26bb20cbd88158a86f0492e657fa306460d8b88"}
+                  "sha256": "0e4dfc9da5c28c9f13ed7c4b662e4e38692ec6091b67f10aac7de8ae3a8de6c0"}
 
 # Original glyph masks; no game fonts or backdrop pixels are included here.
 GLYPHS = {
