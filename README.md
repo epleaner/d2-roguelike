@@ -8,7 +8,7 @@ An offline roguelike mode for Project Diablo 2. Start a run in the Abyss, clear 
 
 ## The run
 
-See the [release tables](https://abyss-roguelike.elipleaner.workers.dev/tables) for zone offer odds by depth and examples of monster health scaling. The tables are generated from the native game source shipped with each release. Each release also carries the underlying `abyss-tables.json` for offline use.
+The [release tables](https://abyss.elipleaner.com/tables) show portal odds, monster health, loot roll chances, and how rewards change with depth. Each loot table identifies what triggers the roll: a chance per chest slot is not a chance per monster kill. The tables come from the native source shipped with the release; download `abyss-tables.json` from the same release for offline use.
 
 - The Rogue Encampment is a hub with no wilderness exit. Use the Abyss entrance to start or resume a run. Your character plays their original Den of Evil entry line when they arrive.
 - The first Zombie drops a Tome of Rememberance, a Horadric Cube, and a Horadric Almanac. Other monsters have an extra chance to drop a Minor Mana Potion through depth 10, highest at depth 1. You do not start with an Almanac, including after death.

@@ -14,14 +14,15 @@ def generate(source: Path | io.BytesIO, version: str) -> bytes:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         with zipfile.ZipFile(source) as archive:
-            for header in ("RoguelikeProgression.h", "RoguelikeMonsterScaling.h"):
+            for header in ("RoguelikeProgression.h", "RoguelikeMonsterScaling.h",
+                           "RoguelikeLoot.h", "MerchantQuality.h"):
                 (root / header).write_bytes(archive.read("BH/" + header))
         executable = root / "abyss-tables.exe"
         compiler = os.environ.get("CXX", "c++")
         subprocess.run([compiler, "-std=c++17", "-Werror=switch", "-I", root,
                         Path(__file__).with_name("abyss_tables.cpp"), "-o", executable], check=True)
         tables = json.loads(subprocess.check_output([executable]))
-    return (json.dumps({"version": version, **tables}, allow_nan=False, indent=2) + "\n").encode()
+    return (json.dumps({"version": version, **tables}, allow_nan=False, separators=(",", ":")) + "\n").encode()
 
 
 if __name__ == "__main__":
