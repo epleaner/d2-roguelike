@@ -273,6 +273,11 @@ GameplayCall GameplayHandler(const std::string& name) {
         {"use_roguelike_scroll", ServerSpawns::UseRoguelikeScroll},
         {"use_roguelike_aura", ServerSpawns::UseRoguelikeAura},
         {"interact_roguelike_chest", ServerSpawns::InteractRoguelikeChest},
+        {"imbue_panel_action", ServerSpawns::ImbuePanelAction},
+        {"interact_armory_rack", ServerSpawns::InteractArmoryRack},
+        {"interact_imbue_altar", ServerSpawns::InteractImbueAltar},
+        {"interact_malus", ServerSpawns::InteractMalus},
+        {"interact_evil_urn", ServerSpawns::InteractEvilUrn},
         {"interact_roguelike_forge", ServerSpawns::InteractRoguelikeForge},
         {"interact_event_shrine", ServerSpawns::InteractEventShrine},
         {"retire_roguelike_portals", ServerSpawns::RetireRoguelikePortals},
@@ -425,7 +430,7 @@ json ToolsList() {
              {"maxItems", 4}, {"items", {{"type", "integer"},
                  {"minimum", 0}, {"maximum", 32767}}}}},
          {"run_level", {{"type", "integer"}, {"minimum", 1}, {"maximum", 99}}},
-         {"zone_type", {{"type", "string"}, {"enum", {"monster", "boss", "merchant", "shrine", "chest", "forge"}}}},
+         {"zone_type", {{"type", "string"}, {"enum", {"monster", "boss", "merchant", "shrine", "chest", "forge", "armory", "evil_urns", "imbue", "malus", "treasure_fallen"}}}},
          {"boss_superunique_id", {{"type", "integer"}, {"minimum", 0}, {"maximum", 32767}}},
          {"reward_focus", {{"type", "string"}, {"enum", {"equipment", "socketables", "unique", "set", "jewelry", "charms"}}}},
         {"merchant_roles", {{"type", "array"}, {"minItems", 3},
@@ -449,7 +454,22 @@ json ToolsList() {
     add("use_roguelike_aura", "Use one owned Paladin Aura Elixir in an active run; observe its native aura level and item debit separately.",
         {{"request_id", text}, {"expected_epoch", text}, {"from_level", integer}, {"item_id", integer}},
         json::array({"request_id", "expected_epoch", "from_level", "item_id"}));
+    add("imbue_panel_action", "Inspect the Imbue panel or use its selection, confirmation, or cancel control for this visit.",
+        {{"action", {{"enum", {"status", "select", "confirm", "cancel"}}}}, {"object_id", integer},
+         {"visit_token", integer}, {"item_id", integer}}, json::array({"action"}));
     add("interact_roguelike_chest", "Click one observed owned chest in the current run zone; verify its opening and rewards through native state.",
+        {{"request_id", text}, {"expected_epoch", text}, {"from_level", integer}, {"object_id", integer}},
+        json::array({"request_id", "expected_epoch", "from_level", "object_id"}));
+    add("interact_imbue_altar", "Open the unspent, owned Imbue Altar within reach; no item is changed.",
+        {{"request_id", text}, {"expected_epoch", text}, {"from_level", integer}, {"object_id", integer}},
+        json::array({"request_id", "expected_epoch", "from_level", "object_id"}));
+    add("interact_malus", "Click the observed Horadric Malus stand within reach; the living Smith guards its reward.",
+        {{"request_id", text}, {"expected_epoch", text}, {"from_level", integer}, {"object_id", integer}},
+        json::array({"request_id", "expected_epoch", "from_level", "object_id"}));
+    add("interact_armory_rack", "Operate an observed Armory rack within reach.",
+        {{"request_id", text}, {"expected_epoch", text}, {"from_level", integer}, {"object_id", integer}},
+        json::array({"request_id", "expected_epoch", "from_level", "object_id"}));
+    add("interact_evil_urn", "Operate one observed, unopened Evil Urn in reach in the active Evil Urns zone.",
         {{"request_id", text}, {"expected_epoch", text}, {"from_level", integer}, {"object_id", integer}},
         json::array({"request_id", "expected_epoch", "from_level", "object_id"}));
     add("interact_roguelike_forge", "Operate one owned Lam Esen Tome in the active Forge; this replaces its vanilla quest operation and awards only its registered token.",

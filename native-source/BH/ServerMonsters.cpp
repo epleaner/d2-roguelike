@@ -849,13 +849,13 @@ void Manage(UnitAny* unit, const ServerMonsters::Enemy& enemy) {
     }
 }
 struct Tile { int x, y; };
-bool Reserve(Room1* room, UnitAny* player, size_t count, std::vector<Tile>& tiles) {
+bool Reserve(Room1* room, int px, int py, size_t count, std::vector<Tile>& tiles,
+    int firstRadius = 3, int lastRadius = 16) {
     if (!Valid(room->Coll)) return false;
     const CollMap* map = room->Coll;
     const uint64_t cells = uint64_t(map->dwSizeGameX) * map->dwSizeGameY;
     if (!cells || cells > 65536 || !Readable(map->pMapStart, static_cast<size_t>(cells) * sizeof(WORD))) return false;
-    const int px = player->pPath->xPos, py = player->pPath->yPos;
-    for (int radius = 3; radius <= 16 && tiles.size() < count; ++radius) {
+    for (int radius = firstRadius; radius <= lastRadius && tiles.size() < count; ++radius) {
         for (int dy = -radius; dy <= radius && tiles.size() < count; ++dy) {
             for (int dx = -radius; dx <= radius && tiles.size() < count; ++dx) {
                 if (std::max(std::abs(dx), std::abs(dy)) != radius) continue;
@@ -898,6 +898,35 @@ bool Reserve(Room1* room, UnitAny* player, size_t count, std::vector<Tile>& tile
     }
     return tiles.size() == count;
 }
+Room1* ReserveSpawnRoom(Room1* room, UnitAny* player, UnitAny* urn,
+    size_t count, std::vector<Tile>& tiles) {
+    if (!urn) return Reserve(room, player->pPath->xPos, player->pPath->yPos,
+        count, tiles) ? room : nullptr;
+    if (!Valid(urn) || urn->dwType != UNIT_OBJECT || !Valid(urn->pObjectPath))
+        return nullptr;
+    Level* area = room->pRoom2->pLevel;
+    Room1* source = D2COMMON_GetRoomFromUnit(urn);
+    if (!ObservedRoom(player, source, area->dwLevelNo)) return nullptr;
+    const int x = urn->pObjectPath->dwPosX, y = urn->pObjectPath->dwPosY;
+    if (Reserve(source, x, y, count, tiles)) return source;
+    // The Summit ring straddles room seams. When one side fills, try the
+    // same radius around the urn in another already-loaded room, never warp.
+    unsigned visited = 0;
+    for (Room2* meta = area->pRoom2First; meta; meta = meta->pRoom2Next) {
+        if (++visited > 256 || !Valid(meta) || meta->pLevel != area) return nullptr;
+        Room1* other = meta->pRoom1;
+        if (!other || other == source || !Valid(other) || other->pRoom2 != meta ||
+            !Valid(other->Coll)) continue;
+        const CollMap* map = other->Coll;
+        if (int64_t(map->dwPosGameX) > x + 16 || int64_t(map->dwPosGameY) > y + 16 ||
+            int64_t(map->dwPosGameX) + map->dwSizeGameX <= x - 16 ||
+            int64_t(map->dwPosGameY) + map->dwSizeGameY <= y - 16) continue;
+        tiles.clear();
+        if (Reserve(other, x, y, count, tiles)) return other;
+    }
+    return nullptr;
+}
+#include "RoguelikePlannedSpawn.inc"
 }
 
 namespace ServerMonsters {
@@ -1531,16 +1560,25 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
         return result;
     }
     if (IsTown(level)) return Failure("enemy creation is forbidden in town");
-    if (request.encounterLevel &&
+    if ((request.encounterLevel || request.urnPack) &&
         (request.encounterLevel < 1 || request.encounterLevel > 99 ||
          request.enemies.empty() ||
-         request.enemies.size() > (request.bossEncounter ? 3u : 1u) ||
+         request.enemies.size() > (request.urnPack ? 2u : request.bossEncounter ? 3u : 1u) ||
          std::any_of(request.enemies.begin(), request.enemies.end(),
-             [](const Enemy& enemy) {
+             [&request](const Enemy& enemy) {
+                 if (request.urnPack) {
+                     const int count = static_cast<int>(request.urnPack->members.size());
+                     if (enemy.superuniqueId != -1) return true;
+                     if (request.enemies.size() == 1)
+                         return enemy.rank != Rank::Champion || enemy.count != count;
+                     const auto& leader = request.enemies.front();
+                     return &enemy == &leader ? enemy.rank != Rank::Unique || enemy.count != 1 :
+                         enemy.rank != Rank::Normal || enemy.count != count - 1 || enemy.classId != leader.classId;
+                 }
                  return enemy.count != 1 ||
                      (enemy.rank != Rank::Normal && enemy.rank != Rank::Unique);
              })))
-        return Failure("zone encounter must use bounded native normal/unique/superunique groups");
+        return Failure("invalid zone encounter roster or native rank");
     const int combatRunDepth = request.encounterLevel ?
         ServerSpawns::CombatRunDepth(game, static_cast<int>(level)) : 0;
     sgptDataTable* table = Tables();
@@ -1573,11 +1611,15 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
     if (!total || !Valid(room->Coll)) return Failure("server collision room unavailable");
     std::vector<Tile> tiles;
     tiles.reserve(total);
-    if (!Reserve(room, serverPlayer, total, tiles)) return Failure("insufficient nonoverlapping safe tiles in loaded server room");
+    if (request.planned && total != 1) return Failure("planned placement requires exactly one monster");
+    Room1* const spawnRoom = request.planned ?
+        ReservePlannedRoom(room, serverPlayer, request.planned->x, request.planned->y, tiles) :
+        ReserveSpawnRoom(room, serverPlayer, request.urnPack ? request.urnPack->urn : nullptr, total, tiles);
+    if (!spawnRoom) return Failure("insufficient nonoverlapping safe tiles in loaded server room");
     if (!PrepareManaged(game, total)) return Failure("controlled enemy registry capacity exhausted");
     if (!InstallModeHook(error)) return Failure(error);
     Room1* const reservedRoom = room;
-    CollMap* const reservedMap = room->Coll;
+    CollMap* const reservedMap = spawnRoom->Coll;
     const DWORD reservedLevel = level;
     std::vector<UnitAny*> beforeUnits;
     if (!CollectAreaMonsters(reservedRoom->pRoom2->pLevel, beforeUnits, error))
@@ -1643,12 +1685,14 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
     };
     for (const Enemy& enemy : request.enemies) for (int n = 0; n < enemy.count; ++n, ++index) {
         if (!Context(serverPlayer, room, level) || room != reservedRoom || level != reservedLevel ||
-            IsTown(level) || !Valid(room->Coll) || room->Coll != reservedMap ||
+            IsTown(level) || (room != spawnRoom && !ObservedRoom(serverPlayer, spawnRoom, level)) ||
+            !Valid(spawnRoom->Coll) || spawnRoom->Coll != reservedMap ||
             uint64_t(reservedMap->dwSizeGameX) * reservedMap->dwSizeGameY == 0 ||
             uint64_t(reservedMap->dwSizeGameX) * reservedMap->dwSizeGameY > 65536 ||
             !Readable(reservedMap->pMapStart,
                 size_t(reservedMap->dwSizeGameX) * reservedMap->dwSizeGameY * sizeof(WORD)))
             return partial("server room changed during construction");
+        room = spawnRoom;
         UnitAny* unit = nullptr;
         if (enemy.superuniqueId >= 0) {
             if (!Readable(game, 0x1D31) ||
@@ -1671,6 +1715,7 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
                 (unit->pPath->xPos != tiles[index].x || unit->pPath->yPos != tiles[index].y)) ||
             unit->dwMode == NPC_MODE_DEATH || unit->dwMode == NPC_MODE_DEAD)
             return partial("native monster identity, location or initialization mismatched");
+        if (request.planned) request.planned->unit = unit;
         int nativeLevel = 0;
         if (request.encounterLevel &&
             !ScaleEncounterMonster(unit, request.encounterLevel, combatRunDepth,
@@ -1678,6 +1723,8 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
             return partial("empty-room encounter combat stats could not be scaled");
         if (request.encounterLevel)
             ServerSpawns::ApplyStockMapMonster(game, unit, level);
+        if (request.urnPack && enemy.rank == Rank::Normal)
+            unit->pMonsterData->fMinion = 1;
         if (enemy.rank == Rank::Unique) {
             MarkUnique(game, unit);
             RollUnique(game, unit);
@@ -1707,6 +1754,7 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
                 return partial("native stat compensation overflowed");
         }
         result["enemies"].back() = State(unit);
+        if (request.urnPack) request.urnPack->members[index] = unit;
         if (request.encounterLevel)
             result["enemies"].back()["native_level"] = nativeLevel;
         for (size_t i = 0; i < kAttributeCount; ++i) if (enemy.present & (1u << i)) {

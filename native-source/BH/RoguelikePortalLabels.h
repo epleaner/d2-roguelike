@@ -8,7 +8,7 @@
 namespace RoguelikePortalLabels {
 inline constexpr wchar_t ForgeZoneName[] = L"Altar of Rememberance";
 
-enum class Kind { Monster, Boss, Merchant, Shrine, Chest, TownEntry, Resume, Forge };
+enum class Kind { Monster, Boss, Merchant, Shrine, Chest, TownEntry, Resume, Forge, Armory, EvilUrns, Imbue, Malus, TreasureFallen };
 enum class Unit { None, Number, Percent };
 
 struct Request {
@@ -284,6 +284,16 @@ inline bool Format(const Request& request, wchar_t* output,
         return AppendColoredLabel(output, capacity, length, L';', L"Sanctuary") || fail();
     case Kind::Chest:
         return AppendColoredLabel(output, capacity, length, L'8', L"Treasure") || fail();
+    case Kind::Malus:
+        return AppendColoredLabel(output, capacity, length, L'4', L"Horadric Malus") || fail();
+    case Kind::TreasureFallen:
+        return AppendColoredLabel(output, capacity, length, L'8', L"Treasure Fallen") || fail();
+    case Kind::Imbue:
+        return AppendColoredLabel(output, capacity, length, L'9', L"Imbue") || fail();
+    case Kind::Armory:
+        return AppendColoredLabel(output, capacity, length, L'9', L"Armory") || fail();
+    case Kind::EvilUrns:
+        return AppendColoredLabel(output, capacity, length, L'1', L"Evil Urns") || fail();
     case Kind::TownEntry:
         return AppendColoredLabel(output, capacity, length, L'1', L"Enter the Abyss") || fail();
     case Kind::Resume:

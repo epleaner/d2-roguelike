@@ -59,6 +59,12 @@ public:
             if (slots_[i].level && !slots_[i].summit) acts |= ActBit(slots_[i].act);
         return acts;
     }
+    bool HasThreeForwardArenas() const {
+        unsigned remaining = 0;
+        for (std::size_t i = 0; i < count_; ++i)
+            if (slots_[i].level && !slots_[i].summit && ++remaining == 3) return true;
+        return false;
+    }
     // The first slot for a chosen layout in the shuffled list is itself uniform.
     template <class Random>
     int TakeLayout(unsigned act, Random& random, bool preferNonLarge = false,
@@ -301,7 +307,7 @@ unsigned SelectForgeEffects(const std::array<bool, forgeEffectCount>& excluded,
 }
 
 enum class OfferKind {
-    Monster, Market, Sanctuary, Chest, Boss, Forge
+    Monster, Market, Sanctuary, Chest, Boss, Forge, Armory, EvilUrns, Imbue, Malus, TreasureFallen
 };
 
 struct OfferWeights {
@@ -310,6 +316,11 @@ struct OfferWeights {
     std::uint16_t sanctuary = 0;
     std::uint16_t chest = 0;
     std::uint16_t boss = 0;
+    std::uint16_t armory = 0;
+    std::uint16_t evilUrns = 0;
+    std::uint16_t imbue = 0;
+    std::uint16_t malus = 0;
+    std::uint16_t treasureFallen = 0;
 };
 
 inline constexpr unsigned offerBasisPoints = 10000;
@@ -323,14 +334,15 @@ constexpr OfferWeights OfferWeightsForDepth(unsigned depth, bool allowMarket) {
     const unsigned ramp = OfferWeightForDepth(depth);
     const unsigned market = allowMarket ? ramp : 0;
     const unsigned sanctuary = ramp;
-    const unsigned chest = depth < 5 ? 0 : 600;
+    const unsigned chest = depth < 5 ? 0 : 500;
+    const std::uint16_t rareEvent = depth < 5 ? 0 : 100;
     const unsigned boss = depth < 5 ? 0 : 500;
-    const unsigned monster = offerBasisPoints - market - sanctuary - chest - boss;
+    const unsigned monster = offerBasisPoints - market - sanctuary - chest - boss - 5 * rareEvent;
     return {static_cast<std::uint16_t>(monster),
         static_cast<std::uint16_t>(market),
         static_cast<std::uint16_t>(sanctuary),
         static_cast<std::uint16_t>(chest),
-        static_cast<std::uint16_t>(boss)};
+        static_cast<std::uint16_t>(boss), rareEvent, rareEvent, rareEvent, rareEvent, rareEvent};
 }
 
 constexpr OfferKind ChooseOfferKind(unsigned depth, unsigned roll,
@@ -339,11 +351,20 @@ constexpr OfferKind ChooseOfferKind(unsigned depth, unsigned roll,
     unsigned remaining = roll % offerBasisPoints;
     if (remaining < weights.monster) return OfferKind::Monster;
     remaining -= weights.monster;
+    if (remaining < weights.malus) return OfferKind::Malus;
+    remaining -= weights.malus;
+    if (remaining < weights.treasureFallen) return OfferKind::TreasureFallen;
+    remaining -= weights.treasureFallen;
+    if (remaining < weights.imbue) return OfferKind::Imbue;
+    remaining -= weights.imbue;
+    if (remaining < weights.evilUrns) return OfferKind::EvilUrns;
+    remaining -= weights.evilUrns;
     if (remaining < weights.market) return OfferKind::Market;
     remaining -= weights.market;
     if (remaining < weights.sanctuary) return OfferKind::Sanctuary;
     remaining -= weights.sanctuary;
     if (remaining < weights.chest) return OfferKind::Chest;
+    if (remaining - weights.chest < weights.armory) return OfferKind::Armory;
     return OfferKind::Boss;
 }
 

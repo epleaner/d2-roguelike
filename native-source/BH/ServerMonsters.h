@@ -34,6 +34,11 @@ struct Request {
     std::string expectedEpoch;
     int encounterLevel = 0; // Internal zone encounter; 0 keeps normal spawns.
     bool bossEncounter = false; // A certified empty procedural arena may hold multiple named bosses.
+    // Server-only, synchronous request: never populated by the external spawn parser.
+    struct UrnPackSpawn { UnitAny* urn; std::array<UnitAny*, 6> members{}; };
+    UrnPackSpawn* urnPack = nullptr;
+    struct PlannedSpawn { int x, y; UnitAny* unit = nullptr; };
+    PlannedSpawn* planned = nullptr;
 };
 bool Parse(const nlohmann::json& args, Operation operation, Request& output, std::string& error);
 nlohmann::json AttributeSchema();

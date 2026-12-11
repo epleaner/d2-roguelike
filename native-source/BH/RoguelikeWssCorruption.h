@@ -349,8 +349,35 @@ bool WssFindRandomizer(const WssCubeMainTable& cube,
     error = "loaded S14 CubeMain has no matching WSS corruptnum randomizer";
     return false;
 }
+// S14 patch 2 CubeMain.txt (SHA-256 2f4dc31f987eca1bd19f96d74d3724e21c99c3f6788bf5398cfb11913adda55b).
+// Its disabled "Tier 3" headings are not present as labels in the runtime ABI.
+// Use the actual matching row's selector, not the amulet Temple roll bounds:
+// E.g. throwing 351, general weapon 427, torso 457, ring 653 (zero-based data rows).
+bool WssTierThreeInterval(const CubeInputItem& selector, const D2ItemDataTbl& bases,
+    const sgptDataTable& records, int previous, int threshold) {
+    WORD flags = 0;
+    memcpy(&flags, &selector, sizeof(flags));
+    const char* code = nullptr;
+    if ((flags & 3) == 1 && selector.Item < bases.nItemsTxtRecordCount)
+        code = bases.pItemsTxt[selector.Item].szCode;
+    if ((flags & 3) == 2 && selector.Item < records.dwItemsTypeRecs)
+        code = records.pItemsTypeTxt[selector.Item].szCode;
+    if (!code || threshold > 1000) return false;
+    const bool socketFamily = !memcmp(code, "weap", 4) || !memcmp(code, "tors", 4) ||
+        !memcmp(code, "helm", 4) || !memcmp(code, "shld", 4) || !memcmp(code, "misl", 4);
+    if (socketFamily) {
+        if (flags & 4) return previous >= 900; // no sockets: 901..1000
+        return (flags & 8) && selector.Quality == 6 && previous >= 850;
+    }
+    const bool jewelry = !memcmp(code, "amul", 4) || !memcmp(code, "ring", 4) ||
+        (!memcmp(code, "rin", 3) && (code[3] == ' ' || !code[3]));
+    return previous >= 850 && (jewelry || !memcmp(code, "thro", 4) ||
+        !memcmp(code, "boot", 4) || !memcmp(code, "glov", 4) || !memcmp(code, "belt", 4));
+}
+
 bool WssSelectCorruption(UnitAny* item, DWORD seed,
-    WssCorruptionSelection& selected, std::string& error, int excludedMarker = 0) {
+    WssCorruptionSelection& selected, std::string& error, int excludedMarker = 0,
+    bool tierThreeOnly = false) {
     D2ItemDataTbl* bases = nullptr;
     sgptDataTable* records = nullptr;
     if (!RewardTables(bases, records)) {
@@ -384,6 +411,8 @@ bool WssSelectCorruption(UnitAny* item, DWORD seed,
     };
     const auto outcomeWeight = [&](const CubeMainTxt& recipe, int previous,
                                   int threshold, WssCorruptionOutput& output) {
+        if (tierThreeOnly && !WssTierThreeInterval(recipe.InputItem[0], *bases, *records,
+                previous, threshold)) return 0u;
         const unsigned weight = RoguelikeLoot::WssThresholdWeight(
             previous, threshold, rollMinimum, rollMaximum);
         return weight && WssOutputIsCorruption(recipe, records, output) &&

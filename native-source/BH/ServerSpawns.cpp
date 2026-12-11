@@ -43,10 +43,16 @@
 #include <utility>
 #include <vector>
 
+namespace RoguelikeImbuePanel {
+    void Open(DWORD playerId, DWORD altarId, DWORD visitToken);
+    void Result(DWORD visitToken, bool success, const char* message);
+    void Invalidate();
+    bool ConsumeSubmission(DWORD token, DWORD altar, DWORD item, DWORD x, DWORD y);
+}
 struct RunTile { int x = 0, y = 0; };
 struct RunLayout {
-    std::array<RunTile, 7> actors{};
-    std::array<Room1*, 7> actorRooms{};
+    std::array<RunTile, 8> actors{};
+    std::array<Room1*, 8> actorRooms{};
     std::array<RunTile, 3> portals{};
     std::array<Room1*, 3> portalRooms{};
     unsigned actorCount = 0;
@@ -103,7 +109,7 @@ struct Pending {
     int triggerSource = 0;
     std::uint64_t runSerial = 0;
     DWORD portalReplacementId = 0; // Internal choice only; never a caller-supplied RPC.
-    enum class ZoneKind : BYTE { Monster, Boss, Merchant, Shrine, Chest, Forge };
+    enum class ZoneKind : BYTE { Monster, Boss, Merchant, Shrine, Chest, Forge, Armory, EvilUrns, Imbue, Malus, TreasureFallen };
     using RewardFocus = RoguelikeLoot::RewardFocus;
     struct Zone {
         int level, classId, monsterLevel, density, magicFind;
@@ -127,6 +133,11 @@ struct Pending {
         int forgeSelection = -1;
         bool forgeTokenDropped = false;
         DWORD forgeTokenId = 0;
+        std::array<int, 8> armoryRemaining{};
+        bool imbueSpent = false;
+        bool malusGuardDead = false, malusClaimed = false;
+        unsigned fallenCount = 0, fallenHalfMask = 0, fallenKilledMask = 0;
+        std::array<bool, 5> urnOpened{};
         bool bossDeathLootPaid = false;
     };
     std::optional<Zone> zoneJob;
@@ -140,6 +151,17 @@ struct Pending {
 };
 bool BossZone(Pending::ZoneKind kind) {
     return kind == Pending::ZoneKind::Boss;
+}
+bool ImmediateThreeChoices(Pending::ZoneKind kind) {
+    return kind == Pending::ZoneKind::Armory || kind == Pending::ZoneKind::EvilUrns ||
+        kind == Pending::ZoneKind::Imbue || kind == Pending::ZoneKind::Malus ||
+        kind == Pending::ZoneKind::TreasureFallen;
+}
+bool SummitHunt(Pending::ZoneKind kind) {
+    return kind == Pending::ZoneKind::Malus || kind == Pending::ZoneKind::TreasureFallen;
+}
+bool SummitEvent(Pending::ZoneKind kind) {
+    return kind == Pending::ZoneKind::Forge || ImmediateThreeChoices(kind);
 }
 std::mutex mutex;
 std::condition_variable completedRequest;
@@ -203,6 +225,24 @@ struct ZoneSlot {
     int forgeSelection = -1;
     bool forgeTokenDropped = false;
     DWORD forgeTokenId = 0;
+    std::array<DWORD, 1> imbueAltarIds{};
+    DWORD imbueVisitToken = 0;
+    bool imbueSpent = false;
+    json imbueResult;
+    std::array<DWORD, 1> malusIds{};
+    UnitAny* malusGuard = nullptr;
+    DWORD malusGuardId = 0;
+    bool malusGuardDead = false, malusClaimed = false;
+    json malusDrops;
+    std::array<UnitAny*, 3> fallenUnits{};
+    std::array<DWORD, 3> fallenIds{};
+    unsigned fallenCount = 0, fallenHalfMask = 0, fallenKilledMask = 0;
+    json fallenDrops;
+    std::array<DWORD, 8> armoryRackIds{};
+    std::array<int, 8> armoryRemaining{};
+    std::array<json, 8> armoryRackDrops{};
+    std::array<DWORD, 5> urnIds{};
+    std::array<bool, 5> urnOpened{};
     bool bossDeathLootPaid = false;
     // Forge UnitAny records retain native room pointers until tome retirement.
     struct SummitLease {
@@ -229,6 +269,9 @@ struct ZoneSlot {
     unsigned summitLeaseDiagnosticCount = 0;
 };
 std::array<ZoneSlot, 255> zoneSlots{};
+// Client and server cast on different threads. Publish GUIDs, never unit pointers.
+std::array<std::array<std::atomic<DWORD>, 4>, 255> treasureTowerGuids{};
+std::array<DWORD, 4> TreasureTowerIds(unsigned level);
 bool ReleaseSummitRoomLeases(ZoneSlot& zone, std::string& error);
 LevelsTxt* zoneRows = nullptr;
 std::string zoneEpoch;
@@ -255,6 +298,8 @@ DepthMagicState depthMagic; // Mutated only by the verified server callbacks.
 // Server-verified run depth only; client tooltips never inspect zoneSlots.
 std::atomic<unsigned> tooltipRunDepth{0};
 std::atomic<bool> depthMagicActive{false};
+std::atomic<int> fallenPulseLevel{0}; // Only the server inspects runner health and pays milestones.
+std::atomic<bool> resumeIntoSummitHunt{false};
 unsigned mapMonsterApplied = 0;
 unsigned mapMonsterStockExisting = 0;
 DWORD mapMonsterSampleUnit = 0;
@@ -307,8 +352,8 @@ std::array<bool, 255> runCleared{};
 std::array<bool, 255> runRetiredDestinations{}; // Rerolled-away IDs are never offered again.
 std::array<bool, 255> runPopulationReady{};
 std::array<std::atomic<bool>, 255> runWholePopulationReady{};
-constexpr BYTE kEncounterDegraded = 4;
-std::array<BYTE, 255> runEncounters{}; // 0 awaiting, 1 natural, 2 seeded, 3 failed, 4 degraded.
+constexpr BYTE kEncounterDegraded = 4, kEncounterBuilding = 5;
+std::array<BYTE, 255> runEncounters{}; // 0 awaiting, 1 natural, 2 seeded, 3 failed, 4 degraded, 5 constructing.
 std::string runEncounterWarning; // Only exposed for the active degraded room.
 std::array<DWORD, 255> runBossUnit{};
 std::array<RoguelikeBosses::BossDefeats, 255> runBossDefeats{};
@@ -454,9 +499,19 @@ bool RunOwnedObjectMatches(void* game, const RunOwnedObject& owned,
     UnitAny* object);
 void* originalUnitName = nullptr;
 bool unitNameInstalled = false;
+bool AttachArmoryRackOperators(BYTE* server);
+bool IsArmoryRackClass(DWORD id);
+constexpr DWORD kEvilUrnClass = 466;
+bool AttachEvilUrnOperator(BYTE* server);
+constexpr DWORD kImbueAltarClass = 205;
+bool AttachImbueAltarOperator(BYTE* server);
+constexpr DWORD kMalusClass = 108;
+bool AttachMalusOperator(BYTE* server);
+bool AttachTreasureTowerCasts(BYTE* server, BYTE* client);
 wchar_t* __cdecl NamedChoice(UnitAny* unit) {
     if (!unit || !Readable(unit, sizeof(UnitAny)) || unit->dwType != UNIT_OBJECT ||
-        (unit->dwTxtFileNo != 60 && unit->dwTxtFileNo != 193)) return nullptr;
+        (unit->dwTxtFileNo != 60 && unit->dwTxtFileNo != 193 &&
+         unit->dwTxtFileNo != kImbueAltarClass && unit->dwTxtFileNo != kMalusClass)) return nullptr;
     UnitAny* player = D2CLIENT_GetPlayerUnit();
     if (!player || !Readable(player, sizeof(UnitAny)) || player->dwType != UNIT_PLAYER ||
         !Readable(player->pPath, sizeof(Path)) ||
@@ -1488,6 +1543,7 @@ void __stdcall StockFillHook(void* game, UnitAny* player, UnitAny* npc,
 }
 Create originalNaturalDrop = nullptr;
 UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags);
+bool SuppressTreasureFallenDrop(void* game, Drop* drop);
 void* originalMarketCaption = nullptr;
 void* marketCaptionContinue = nullptr;
 DWORD marketCaptionFirst = 0;
@@ -2148,6 +2204,11 @@ bool InstallChoiceNames(std::string& error) {
             reinterpret_cast<void*>(MarketItemPriceHook)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalNaturalDrop),
             reinterpret_cast<void*>(NaturalDropHook)) != NO_ERROR ||
+        !AttachArmoryRackOperators(gameImage) ||
+        !AttachEvilUrnOperator(gameImage) ||
+        !AttachImbueAltarOperator(gameImage) ||
+        !AttachMalusOperator(gameImage) ||
+        !AttachTreasureTowerCasts(gameImage, client) ||
         DetourAttach(reinterpret_cast<void**>(&originalMarketStorePage),
             reinterpret_cast<void*>(MarketStorePageHook)) != NO_ERROR ||
         DetourAttach(&marketFallbackPage,
@@ -3278,6 +3339,7 @@ bool SuppressRunBossEventDrop(void* game, const Drop& drop, const ItemsTxt& base
 }
 
 UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags) {
+    if (SuppressTreasureFallenDrop(game, drop)) return nullptr;
     // The pinned data revision still contains the legacy potion treasure
     // classes. Suppress only the shelved elixirs, not other potion/Edict rolls.
     const ItemsTxt* base = drop && drop->baseId >= 0 ?
@@ -4320,8 +4382,29 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
                 {"token_id", forge.forgeTokenId}};
         }
         entry["forge"] = std::move(forgeState);
+        if (rolled && zoneSlots[cave].kind == Pending::ZoneKind::Imbue)
+            entry["imbue"] = {{"altar_id", zoneSlots[cave].imbueAltarIds[0]},
+                {"spent", zoneSlots[cave].imbueSpent}, {"result", zoneSlots[cave].imbueResult}};
+        if (rolled && zoneSlots[cave].kind == Pending::ZoneKind::Malus) {
+            const auto& zone = zoneSlots[cave];
+            entry["malus"] = {{"stand_id", zone.malusIds[0]}, {"guard_id", zone.malusGuardId},
+                {"guard_dead", zone.malusGuardDead}, {"claimed", zone.malusClaimed}, {"drops", zone.malusDrops}};
+        }
+        if (rolled && zoneSlots[cave].kind == Pending::ZoneKind::TreasureFallen) {
+            const auto& zone = zoneSlots[cave];
+            entry["treasure_fallen"] = {{"fallen_count", zone.fallenCount}, {"half_mask", zone.fallenHalfMask},
+                {"killed_mask", zone.fallenKilledMask}, {"fallen_ids", zone.fallenIds},
+                {"tower_ids", TreasureTowerIds(cave)}, {"drops", zone.fallenDrops}};
+        }
+        if (rolled && zoneSlots[cave].kind == Pending::ZoneKind::Armory)
+            entry["armory"] = {{"rack_ids", zoneSlots[cave].armoryRackIds},
+                {"remaining", zoneSlots[cave].armoryRemaining},
+                {"drops", zoneSlots[cave].armoryRackDrops}};
+        if (rolled && zoneSlots[cave].kind == Pending::ZoneKind::EvilUrns)
+            entry["evil_urns"] = {{"urn_ids", zoneSlots[cave].urnIds},
+                {"opened", zoneSlots[cave].urnOpened}};
         if (request.includeSummitLeases && rolled &&
-            zoneSlots[cave].kind == Pending::ZoneKind::Forge) {
+            SummitEvent(zoneSlots[cave].kind)) {
             const json diagnostics = SummitLeaseSnapshot(zoneSlots[cave]);
             entry["summit_room_lease_count"] =
                 diagnostics["summit_room_lease_count"];
@@ -4749,15 +4832,16 @@ bool ResetZoneRows(std::string& error, void* currentGame,
         for (size_t index = 0; index < runOwnedObjectCount; ++index) {
             const RunOwnedObject& owned = runOwnedObjects[index];
             if (owned.game == currentGame &&
-                owned.area == static_cast<DWORD>(level) &&
-                (owned.classId == 193 || owned.classId == 60)) {
-                error = "Forge objects and portals must be removed before Summit room leases";
+                owned.area == static_cast<DWORD>(level)) {
+                error = "owned objects must be removed before Summit room leases";
                 return false;
             }
         }
         if (!ReleaseSummitRoomLeases(zone, error)) return false;
     }
     zoneSlots = {};
+    for (auto& room : treasureTowerGuids)
+        for (auto& guid : room) guid.store(0, std::memory_order_release);
     zoneGame = nullptr;
     zoneEpoch.clear();
     mapMonsterGame = nullptr;
@@ -4838,14 +4922,13 @@ UnitAny* FindRolledItem(void* game, DWORD id) {
     return item && Readable(item, sizeof(UnitAny)) &&
         item->dwType == UNIT_ITEM && item->dwUnitId == id ? item : nullptr;
 }
-bool RemoveRolledItem(void* game, UnitAny* player, UnitAny* item) {
+const BYTE* RolledItemRemovalServer(void* game, UnitAny* player) {
     const BYTE* server = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2GAME.dll"));
     const BYTE* destructor = server ? server + 0xE20A0 : nullptr;
     const BYTE* sender = server ? server + 0x8A3E0 : nullptr;
     const BYTE destructorSignature[] = {0x55,0x56,0x57,0x8b,0xf9,0x33,0xed,0x3b,0xfd};
     const BYTE senderSignature[] = {0x53,0x55,0x8b,0x6c,0x24,0x10,0x56,0x8b,0xf0};
-    if (!item || !player || !Readable(item, sizeof(UnitAny)) ||
-        item->dwType != UNIT_ITEM || !player->pPlayerData ||
+    if (!player || !player->pPlayerData ||
         !Readable(player->pPlayerData, 0xA0) ||
         !Readable(player->pPlayerData->pClient, 0x1C4) ||
         *reinterpret_cast<void**>(
@@ -4853,7 +4936,14 @@ bool RemoveRolledItem(void* game, UnitAny* player, UnitAny* item) {
         !destructor || !Readable(destructor, sizeof(destructorSignature)) ||
         memcmp(destructor, destructorSignature, sizeof(destructorSignature)) ||
         !sender || !Readable(sender, sizeof(senderSignature)) ||
-        memcmp(sender, senderSignature, sizeof(senderSignature))) return false;
+        memcmp(sender, senderSignature, sizeof(senderSignature))) return nullptr;
+    return server;
+}
+bool RemoveRolledItem(void* game, UnitAny* player, UnitAny* item) {
+    const BYTE* server = RolledItemRemovalServer(game, player);
+    if (!server || !Readable(item, sizeof(UnitAny)) || item->dwType != UNIT_ITEM) return false;
+    const BYTE* destructor = server + 0xE20A0;
+    const BYTE* sender = server + 0x8A3E0;
     const DWORD id = item->dwUnitId;
     if (FindRolledItem(game, id) != item || item->dwMode != ITEM_MODE_ON_GROUND ||
         !player->pPath || !Readable(player->pPath, sizeof(Path)) ||
@@ -5859,6 +5949,8 @@ bool NormalizeZonePlayerAffixes(UnitAny* player, StatList* state,
     return true;
 }
 bool RetireZonePlayer(void* game, UnitAny* player, int source, std::string& error) {
+    if (source > 0 && source < 255 && zoneSlots[source].kind == Pending::ZoneKind::Imbue)
+        RoguelikeImbuePanel::Invalidate();
     tooltipRunDepth.store(0, std::memory_order_release);
     if (game && player && !ValidateDepthOwner(game, player, error))
         return false;
@@ -6023,10 +6115,7 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
         zone.monsterClassCount != 0 ||
         (boss && zone.bossSuperuniqueId < -1) ||
         (!boss && zone.bossSuperuniqueId != -1) ||
-        ((zone.kind == Pending::ZoneKind::Merchant ||
-          zone.kind == Pending::ZoneKind::Shrine ||
-          zone.kind == Pending::ZoneKind::Chest ||
-          zone.kind == Pending::ZoneKind::Forge) && zone.classId != 5)))
+        (!boss && zone.classId != 5)))
         return Failure("event zone roster or boss identity changed");
     if (boss && (!monster.dwFlags.bEnabled || !monster.dwFlags.bKillable ||
         monster.dwFlags.bNPC || monster.dwFlags.binTown ||
@@ -6140,6 +6229,14 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     slot.forgeSelection = zone.forgeSelection;
     slot.forgeTokenDropped = zone.forgeTokenDropped;
     slot.forgeTokenId = zone.forgeTokenId;
+    slot.armoryRemaining = zone.armoryRemaining;
+    slot.imbueSpent = zone.imbueSpent;
+    slot.malusGuardDead = zone.malusGuardDead;
+    slot.malusClaimed = zone.malusClaimed;
+    slot.fallenCount = zone.fallenCount;
+    slot.fallenHalfMask = zone.fallenHalfMask;
+    slot.fallenKilledMask = zone.fallenKilledMask;
+    slot.urnOpened = zone.urnOpened;
     slot.regionDensity = *reinterpret_cast<const DWORD*>(region + 0x2B8);
     slot.otherShrine = zone.otherShrine;
     slot.secondOtherShrine = zone.secondOtherShrine;
@@ -7297,6 +7394,16 @@ bool FormatChoiceName(wchar_t (&text)[2048], const wchar_t* monsterName,
         request.kind = RoguelikePortalLabels::Kind::Shrine;
     } else if (zone.kind == Pending::ZoneKind::Chest) {
         request.kind = RoguelikePortalLabels::Kind::Chest;
+    } else if (zone.kind == Pending::ZoneKind::Imbue) {
+        request.kind = RoguelikePortalLabels::Kind::Imbue;
+    } else if (zone.kind == Pending::ZoneKind::Malus) {
+        request.kind = RoguelikePortalLabels::Kind::Malus;
+    } else if (zone.kind == Pending::ZoneKind::TreasureFallen) {
+        request.kind = RoguelikePortalLabels::Kind::TreasureFallen;
+    } else if (zone.kind == Pending::ZoneKind::Armory) {
+        request.kind = RoguelikePortalLabels::Kind::Armory;
+    } else if (zone.kind == Pending::ZoneKind::EvilUrns) {
+        request.kind = RoguelikePortalLabels::Kind::EvilUrns;
     } else if (zone.kind == Pending::ZoneKind::Forge) {
         request.kind = RoguelikePortalLabels::Kind::Forge;
     } else if (BossZone(zone.kind)) {
@@ -7550,7 +7657,9 @@ bool RollbackForgeObjects(void* game, UnitAny* player, int level,
 bool RecordRunOwnedObject(void* game, UnitAny* player, UnitAny* unit, int area) {
     if (!game || !player || !unit || area < 1 || area >= 255 ||
         !Readable(unit, sizeof(UnitAny)) || unit->dwType != UNIT_OBJECT ||
-        (unit->dwTxtFileNo != 60 && unit->dwTxtFileNo != 193) ||
+        (unit->dwTxtFileNo != 60 && unit->dwTxtFileNo != 193 &&
+         unit->dwTxtFileNo != kImbueAltarClass && unit->dwTxtFileNo != kMalusClass &&
+         unit->dwTxtFileNo != kEvilUrnClass && !IsArmoryRackClass(unit->dwTxtFileNo)) ||
         !unit->pObjectPath ||
         !Readable(unit->pObjectPath, sizeof(ObjectPath)) ||
         (unit->dwTxtFileNo == 193 &&
@@ -7710,7 +7819,9 @@ bool RemoveOwnedObject(void* game, UnitAny* player, DWORD id, UnitAny* expected,
     HMODULE server = GetModuleHandleA("D2Game.dll");
     if (!server) return fail("game_module_unavailable");
     if (!expected || !Readable(expected, sizeof(UnitAny)) ||
-        (expected->dwTxtFileNo != 60 && expected->dwTxtFileNo != 193) ||
+        (expected->dwTxtFileNo != 60 && expected->dwTxtFileNo != 193 &&
+         expected->dwTxtFileNo != kImbueAltarClass && expected->dwTxtFileNo != kMalusClass &&
+         expected->dwTxtFileNo != kEvilUrnClass && !IsArmoryRackClass(expected->dwTxtFileNo)) ||
         !player || !player->pPlayerData ||
         !Readable(player->pPlayerData, 0xA0) || !player->pPlayerData->pClient ||
         !Readable(player->pPlayerData->pClient, 0x1C4))
@@ -7896,8 +8007,7 @@ json RemoveRunOwnedObjects(void* game, UnitAny* player,
                 runOwnedObjects.begin() + runOwnedObjectCount,
                 [&](const RunOwnedObject& owned) {
                     return owned.game == game &&
-                        owned.area == static_cast<DWORD>(area) &&
-                        (owned.classId == 193 || owned.classId == 60);
+                        owned.area == static_cast<DWORD>(area);
                 });
             if (!hasSummitObject) {
                 std::string leaseError;
@@ -7968,9 +8078,9 @@ json WarpToFreshLevel(void* game, UnitAny* player, int level) {
     if (!Readable(misc, sizeof(ActMisc)) || !Readable(misc->pAct, sizeof(Act)) ||
         misc->pAct->pMisc != misc) return Failure("source act mismatch");
     if (level >= 13 && level <= 254 && zoneSlots[level].configured &&
-        zoneSlots[level].kind == Pending::ZoneKind::Forge &&
+        SummitEvent(zoneSlots[level].kind) &&
         !ServerSpawns::SummitMapBound(level))
-        return Failure("Forge destination is not the authenticated Summit map");
+        return Failure("event destination is not the authenticated Summit map");
     int x = 0, y = 0;
     using GenerateRoom = Room1* (__stdcall*)(Act*, int, int, int*, int*, int);
     Room1* destination = reinterpret_cast<GenerateRoom>(const_cast<BYTE*>(allocate))(
@@ -7983,7 +8093,7 @@ json WarpToFreshLevel(void* game, UnitAny* player, int level) {
         return Failure("game could not generate a valid destination room");
     const bool summitForge = level >= 13 && level <= 254 &&
         zoneSlots[level].configured &&
-        zoneSlots[level].kind == Pending::ZoneKind::Forge;
+        SummitEvent(zoneSlots[level].kind);
     if (summitForge) {
         RunTile center{}, landing{};
         Room1* centerRoom = nullptr;
@@ -8339,6 +8449,15 @@ bool RefreshMarketInventory(void* game, const std::array<int, 4>& classes) {
     return true;
 }
 
+#include "RoguelikeUrnChampions.inc"
+#include "RoguelikeArmoryLoot.inc"
+#include "RoguelikeArmoryRacks.inc"
+#include "RoguelikeImbueItem.inc"
+#include "RoguelikeImbueAltar.inc"
+#include "RoguelikeEvilUrns.inc"
+#include "RoguelikeMalus.inc"
+#include "RoguelikeTreasureFallen.inc"
+
 json CreateForgeEvent(void* game, UnitAny* player, int level,
     ZoneSlot& zone, const RunLayout& layout) {
     if (!zone.forgeCount || zone.forgeCount > 3) {
@@ -8378,6 +8497,35 @@ json CreateForgeEvent(void* game, UnitAny* player, int level,
     return event;
 }
 
+bool OfferNonCombatExits(void* game, int level, const ZoneSlot& zone,
+    const RunLayout& layout) {
+    const bool forge = zone.kind == Pending::ZoneKind::Forge;
+    if (forge) {
+        if (!RoguelikeProgression::ForgeChoiceReopensPortals(
+                zone.forgeSelection, zone.forgeTokenDropped)) return false;
+    } else if (zone.testOnly && !ImmediateThreeChoices(zone.kind)) {
+        return false;
+    }
+    ServerSpawns::OfferChoices(game, level, forge ? nullptr : &layout);
+    return runError.empty();
+}
+bool PlanNonCombatLayout(UnitAny* player, int level, const ZoneSlot& zone, RunLayout& layout) {
+    Room1* room = D2COMMON_GetRoomFromUnit(player);
+    using Kind = Pending::ZoneKind;
+    switch (zone.kind) {
+    case Kind::Merchant: return PlanRunLayout(room, player, 4, layout, false);
+    case Kind::Chest: return PlanRunLayout(room, player, 3, layout, true);
+    case Kind::Shrine: return PlanSanctuaryLayout(room, player, layout);
+    case Kind::Forge: return PlanSummitForgeLayout(room, player, level, zone.forgeCount, layout);
+    case Kind::Armory: return PlanArmoryLayout(room, player, level, layout);
+    case Kind::EvilUrns: return PlanEvilUrnsLayout(room, player, level, layout);
+    case Kind::Malus: return true; // CreateMalusEvent plans around the Smith's native AutoPos landing.
+    case Kind::TreasureFallen: return PlanTreasureFallenLayout(room, player, level, layout);
+    case Kind::Imbue: return PlanSummitContainers(room, player, level, layout, 1,
+        [](unsigned, int) { return RunTile{}; });
+    default: return false;
+    }
+}
 json CompleteNonCombatZone(void* game, UnitAny* player, int level,
     ZoneSlot& zone) {
     if (zone.kind == Pending::ZoneKind::Forge && !zone.forgeCount &&
@@ -8414,31 +8562,17 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
         !census.contains("enemies") || !census["enemies"].empty()) {
         runEncounters[level] = 3;
         runError = "noncombat area has uncertified or hostile native population";
-        if (zone.kind == Pending::ZoneKind::Forge)
+        if (SummitEvent(zone.kind))
             AppendForgeLeaseReleaseError(zone, runError);
         return Failure(runError);
     }
     RunLayout layout{};
-    const unsigned actorCount =
-        zone.kind == Pending::ZoneKind::Merchant ? 4u :
-        zone.kind == Pending::ZoneKind::Shrine ? 6u :
-        zone.kind == Pending::ZoneKind::Chest ? 3u :
-        zone.kind == Pending::ZoneKind::Forge ? zone.forgeCount : 0u;
-    const bool planned = !actorCount || (zone.kind == Pending::ZoneKind::Shrine ?
-        PlanSanctuaryLayout(D2COMMON_GetRoomFromUnit(player), player, layout) :
-        zone.kind == Pending::ZoneKind::Forge ?
-        PlanSummitForgeLayout(D2COMMON_GetRoomFromUnit(player), player, level,
-            actorCount, layout) :
-        PlanRunLayout(D2COMMON_GetRoomFromUnit(player), player, actorCount, layout,
-            zone.kind == Pending::ZoneKind::Chest));
-    if (!planned) {
+    if (!PlanNonCombatLayout(player, level, zone, layout)) {
         if (zone.kind == Pending::ZoneKind::Shrine ||
-            zone.kind == Pending::ZoneKind::Forge) {
+            SummitEvent(zone.kind)) {
             runEncounters[level] = 3;
-            runError = zone.kind == Pending::ZoneKind::Forge ?
-                "no reachable space for the complete Forge" :
-                "no reachable space for the complete sanctuary";
-            if (zone.kind == Pending::ZoneKind::Forge)
+            runError = "no reachable space for the complete noncombat event";
+            if (SummitEvent(zone.kind))
                 AppendForgeLeaseReleaseError(zone, runError);
             return Failure(runError);
         }
@@ -8502,15 +8636,26 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
         }
     } else if (zone.kind == Pending::ZoneKind::Forge) {
         event = CreateForgeEvent(game, player, level, zone, layout);
+    } else if (zone.kind == Pending::ZoneKind::Imbue) {
+        event = CreateImbueEvent(game, player, level, zone, layout);
+    } else if (zone.kind == Pending::ZoneKind::Malus) {
+        event = CreateMalusEvent(game, player, level, zone, layout);
+    } else if (zone.kind == Pending::ZoneKind::TreasureFallen) {
+        event = CreateTreasureFallenEvent(game, player, level, zone, layout);
+        if (event.value("ok", false)) fallenPulseLevel.store(level, std::memory_order_release);
+    } else if (zone.kind == Pending::ZoneKind::Armory) {
+        event = CreateArmoryEvent(game, player, level, zone, layout);
+    } else if (zone.kind == Pending::ZoneKind::EvilUrns) {
+        event = CreateEvilUrnsEvent(game, player, level, zone, layout);
     } else if (zone.kind == Pending::ZoneKind::Shrine) {
         event = CreateSanctuaryEvent(game, player, level, zone, layout);
     }
     if (!event.value("ok", false)) {
         runEncounters[level] = 3;
         runError = event.value("cleanup_uncertain", false) ?
-            "Forge object rollback is uncertain" :
+            "event object rollback is uncertain" :
             "noncombat event creation uncertain";
-        if (zone.kind == Pending::ZoneKind::Forge &&
+        if (SummitEvent(zone.kind) &&
             !event.value("cleanup_uncertain", false)) {
             AppendForgeLeaseReleaseError(zone, runError);
         }
@@ -8527,22 +8672,14 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
     }
     runEncounters[level] = 2;
     runCleared[level] = true; // Entry progress, never a kill-certified bonus level.
-    const bool forgeChoiceComplete =
-        zone.kind == Pending::ZoneKind::Forge &&
-        RoguelikeProgression::ForgeChoiceReopensPortals(
-            zone.forgeSelection, zone.forgeTokenDropped);
-    const bool choicesOpen = forgeChoiceComplete ||
-        (!zoneSlots[level].testOnly &&
-         zone.kind != Pending::ZoneKind::Forge);
-    if (choicesOpen)
-        ServerSpawns::OfferChoices(game, level,
-            actorCount && !forgeChoiceComplete ? &layout : nullptr);
-    event["choices_open"] = choicesOpen && runError.empty();
+    event["choices_open"] = OfferNonCombatExits(game, level, zone, layout);
     return event;
 }
 json CompleteArenaEncounter(void* game, UnitAny* player, int level) {
     if (!zoneSlots[level].configured || !PortalArea(player, level))
         return {{"ok", true}, {"status", "awaiting_native_arrival"}};
+    if (runEncounters[level] == kEncounterBuilding)
+        return {{"ok", true}, {"status", "encounter_in_progress"}};
     std::string playerError;
     if (!ApplyZonePlayer(game, player, level, playerError)) {
         runError = playerError;
@@ -8551,10 +8688,18 @@ json CompleteArenaEncounter(void* game, UnitAny* player, int level) {
     if (!runPopulationReady[level] || runEncounters[level])
         return {{"ok", true}, {"status", "awaiting_native_population"}};
     ZoneSlot& zone = zoneSlots[level];
+    if (SummitHunt(zone.kind)) {
+        if (runResume.active && level != runResume.desiredLevel) {
+            // Replaying the one-way path: skip actors, rewards and exits of previous visits.
+            runEncounters[level] = 2;
+            return {{"ok", true}, {"status", "saved_event_bypassed"}};
+        }
+        runEncounters[level] = kEncounterBuilding; // Native construction can reenter population completion.
+    }
     if (zone.kind == Pending::ZoneKind::Merchant ||
         zone.kind == Pending::ZoneKind::Shrine ||
         zone.kind == Pending::ZoneKind::Chest ||
-        zone.kind == Pending::ZoneKind::Forge)
+        SummitEvent(zone.kind))
         return CompleteNonCombatZone(game, player, level, zone);
     if (BossZone(zone.kind)) {
         json boss = SpawnBossEncounter(game, player, level, zone);
@@ -9748,6 +9893,8 @@ json ArmRun(void* game, UnitAny* player, const Pending& request) {
     abyssEntryVoice.store(0, std::memory_order_release);
     runKillLootLedger.fill(0);
     runKillLootLedgerLevel = 0;
+    urnChampionPacks = {}; // New game, including snapshot resume: never restore unit pointers.
+    fallenPulseLevel.store(0, std::memory_order_release);
     runRetiredDestinations.fill(false);
     runCleared.fill(false);
     runRouteNext.fill(-1);
@@ -9950,7 +10097,7 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
     json forgeEffects = json::array();
     for (unsigned index = 0; index < zone.forgeCount; ++index)
         forgeEffects.push_back(zone.forgeEffects[index]);
-    return {{"level", zone.level}, {"class_id", zone.classId},
+    json result = {{"level", zone.level}, {"class_id", zone.classId},
         {"monster_level", zone.monsterLevel}, {"density", zone.density},
         {"density_baseline", zone.densityBaseline},
         {"magic_find", zone.magicFind}, {"depth", zone.depth},
@@ -9969,6 +10116,21 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
         {"forge_token_dropped", zone.forgeTokenDropped},
         {"forge_token_id", zone.forgeTokenId},
         {"affixes", AffixSnapshot(zone.affixes)}};
+    if (zone.kind == Pending::ZoneKind::Imbue) result["imbue_spent"] = zone.imbueSpent;
+    if (zone.kind == Pending::ZoneKind::Malus) {
+        result["malus_guard_dead"] = zone.malusGuardDead;
+        result["malus_claimed"] = zone.malusClaimed;
+    }
+    if (zone.kind == Pending::ZoneKind::TreasureFallen) {
+        result["fallen_count"] = zone.fallenCount;
+        result["fallen_half_mask"] = zone.fallenHalfMask;
+        result["fallen_killed_mask"] = zone.fallenKilledMask;
+    }
+    if (zone.kind == Pending::ZoneKind::Armory)
+        result["armory_remaining"] = zone.armoryRemaining;
+    if (zone.kind == Pending::ZoneKind::EvilUrns)
+        result["urn_opened"] = zone.urnOpened;
+    return result;
 }
 bool ReadZoneSnapshot(const json& value, int expectedLevel,
     Pending::Zone& zone, bool& cleared,
@@ -9983,7 +10145,7 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel,
         !SnapshotInteger(value, "density", 0, 65535, density) ||
         !SnapshotInteger(value, "magic_find", 0, 10000, magicFind) ||
         !SnapshotInteger(value, "depth", 1, 99, depth) ||
-        !SnapshotInteger(value, "kind", 0, 5, kind) ||
+        !SnapshotInteger(value, "kind", 0, static_cast<int>(Pending::ZoneKind::TreasureFallen), kind) ||
         !SnapshotInteger(value, "reward", 0, 5, reward) ||
         !SnapshotInteger(value, "other_shrine", 0, 255, otherShrine) ||
         !SnapshotInteger(value, "second_other_shrine", 0, 255,
@@ -9995,6 +10157,52 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel,
         !value["chest_settled"].is_array() ||
         value["chest_settled"].size() != chestSettled.size() ||
         !value.contains("affixes")) return false;
+    if (kind == static_cast<int>(Pending::ZoneKind::Imbue)) {
+        const auto spent = value.find("imbue_spent");
+        if (spent == value.end() || !spent->is_boolean() || classId != 5 || density || magicFind)
+            return false;
+        zone.imbueSpent = spent->get<bool>();
+    }
+    if (kind == static_cast<int>(Pending::ZoneKind::Malus)) {
+        const auto dead = value.find("malus_guard_dead"), claimed = value.find("malus_claimed");
+        if (classId != 5 || density || magicFind || dead == value.end() || !dead->is_boolean() ||
+            claimed == value.end() || !claimed->is_boolean()) return false;
+        zone.malusGuardDead = dead->get<bool>();
+        zone.malusClaimed = claimed->get<bool>();
+        if (zone.malusClaimed && !zone.malusGuardDead) return false;
+    }
+    if (kind == static_cast<int>(Pending::ZoneKind::TreasureFallen)) {
+        int count, half, killed;
+        if (classId != 5 || density || magicFind ||
+            !SnapshotInteger(value, "fallen_count", 0, 3, count) || count == 1 ||
+            (!count && value["cleared"].get<bool>()) ||
+            !SnapshotInteger(value, "fallen_half_mask", 0, (1 << count) - 1, half) ||
+            !SnapshotInteger(value, "fallen_killed_mask", 0, (1 << count) - 1, killed)) return false;
+        zone.fallenCount = count;
+        zone.fallenHalfMask = half;
+        zone.fallenKilledMask = killed;
+    }
+    if (kind == static_cast<int>(Pending::ZoneKind::Armory)) {
+        const auto racks = value.find("armory_remaining");
+        if (racks == value.end() || !racks->is_array() ||
+            racks->size() != zone.armoryRemaining.size() ||
+            classId != 5 || density || magicFind) return false;
+        for (unsigned i = 0; i < zone.armoryRemaining.size(); ++i) {
+            int64_t remaining = 0;
+            if (!Integer((*racks)[i], -1, 5, remaining)) return false;
+            zone.armoryRemaining[i] = static_cast<int>(remaining);
+        }
+    }
+    if (kind == static_cast<int>(Pending::ZoneKind::EvilUrns)) {
+        const auto opened = value.find("urn_opened");
+        if (opened == value.end() || !opened->is_array() ||
+            opened->size() != zone.urnOpened.size() || classId != 5 ||
+            density || magicFind) return false;
+        for (unsigned i = 0; i < zone.urnOpened.size(); ++i) {
+            if (!(*opened)[i].is_boolean()) return false;
+            zone.urnOpened[i] = (*opened)[i].get<bool>();
+        }
+    }
     zone.forgeEffects.fill(0);
     zone.forgeObjectIds.fill(0);
     zone.forgeCount = 0;
@@ -10353,6 +10561,14 @@ bool SaveRunSnapshot(void* game, UnitAny* player, std::string& error) {
         zone.forgeSelection = slot.forgeSelection;
         zone.forgeTokenDropped = slot.forgeTokenDropped;
         zone.forgeTokenId = slot.forgeTokenId;
+        zone.armoryRemaining = slot.armoryRemaining;
+        zone.imbueSpent = slot.imbueSpent;
+        zone.malusGuardDead = slot.malusGuardDead;
+        zone.malusClaimed = slot.malusClaimed;
+        zone.fallenCount = slot.fallenCount;
+        zone.fallenHalfMask = slot.fallenHalfMask;
+        zone.fallenKilledMask = slot.fallenKilledMask;
+        zone.urnOpened = slot.urnOpened;
         if (slot.selectedMonsterClassCount > slot.selectedMonsterClasses.size() ||
             (slot.kind == Pending::ZoneKind::Monster &&
                 (!slot.selectedMonsterClassCount ||
@@ -10602,6 +10818,9 @@ json BeginRunResume(void* game, UnitAny* player, const Pending& entry,
     }
     resume.active = true;
     resume.snapshotPath = snapshotPath;
+    const auto destination = resume.zones.find(resume.desiredLevel);
+    resumeIntoSummitHunt.store(destination != resume.zones.end() && SummitHunt(destination->second.kind),
+        std::memory_order_release);
     runResume = std::move(resume);
     runRootLevel = rootLevel;
     runCleared[rootLevel] = runResume.rootCleared;
@@ -11038,6 +11257,14 @@ void SettleChestRewards(void* game, UnitAny* player, int level) {
         if (!runError.empty()) return;
     }
 }
+void PollRunPopulation(void* game, UnitAny* player, int level) {
+    ServerMonsters::Request request;
+    request.operation = ServerMonsters::Operation::Area;
+    const json census = ServerMonsters::Execute(game, player, request);
+    if (census.value("ok", false) && census.value("level_id", 0) == level &&
+        census.value("room_catalog_complete", false) && census.value("population_complete", false))
+        ServerSpawns::OnPopulationCompleted(level);
+}
 void SettleRunAfterArrival(void* game, UnitAny* player) {
     const int level = runStage.load(std::memory_order_acquire);
     if (runGame.load(std::memory_order_acquire) != game ||
@@ -11048,6 +11275,16 @@ void SettleRunAfterArrival(void* game, UnitAny* player) {
     if (level == 20 && runClearRetry.load(std::memory_order_acquire))
         ServerSpawns::TryCompleteClear(game, level);
     if (level != 20) {
+        if (level >= 13 && level <= 254 && zoneGame == game && runError.empty() &&
+            SummitHunt(zoneSlots[level].kind) && ObservationTelemetry::MatchesContext(runEpoch, game, player)) {
+            if (!runPopulationReady[level]) PollRunPopulation(game, player, level);
+            if (zoneSlots[level].kind == Pending::ZoneKind::TreasureFallen && runEncounters[level] == 2) {
+                TickTreasureFallen(game, player, level);
+                const auto& zone = zoneSlots[level];
+                if ((zone.fallenHalfMask | zone.fallenKilledMask) == (1u << zone.fallenCount) - 1)
+                    fallenPulseLevel.store(0, std::memory_order_release);
+            }
+        }
         if (level >= 13 && level <= 254 && zoneSlots[level].configured &&
             zoneSlots[level].kind == Pending::ZoneKind::Chest)
             SettleChestRewards(game, player, level);
@@ -11080,6 +11317,11 @@ void SettleRunAfterArrival(void* game, UnitAny* player) {
 }
 int __fastcall ChatHook(void* game, UnitAny* player, BYTE* packet, int size) {
     const std::string_view command = ChatMessageText(packet, size);
+    constexpr std::string_view imbuePrefix = "run imbue ";
+    if (command.substr(0, imbuePrefix.size()) == imbuePrefix) {
+        SubmitImbueAltar(game, player, command.substr(imbuePrefix.size()));
+        return 0;
+    }
     if (command == "run aura") {
         PulseRunAura(game, player);
         return 0;
@@ -11726,6 +11968,16 @@ Pending::ZoneKind ZoneKindForOffer(RoguelikeProgression::OfferKind kind) {
         return Pending::ZoneKind::Shrine;
     case RoguelikeProgression::OfferKind::Chest:
         return Pending::ZoneKind::Chest;
+    case RoguelikeProgression::OfferKind::Imbue:
+        return Pending::ZoneKind::Imbue;
+    case RoguelikeProgression::OfferKind::Malus:
+        return Pending::ZoneKind::Malus;
+    case RoguelikeProgression::OfferKind::TreasureFallen:
+        return Pending::ZoneKind::TreasureFallen;
+    case RoguelikeProgression::OfferKind::Armory:
+        return Pending::ZoneKind::Armory;
+    case RoguelikeProgression::OfferKind::EvilUrns:
+        return Pending::ZoneKind::EvilUrns;
     case RoguelikeProgression::OfferKind::Boss:
         return Pending::ZoneKind::Boss;
     case RoguelikeProgression::OfferKind::Forge:
@@ -11908,7 +12160,7 @@ RoguelikeProgression::FreshArenas FreshOfferArenas(UnitAny* player,
 }
 RoguelikeProgression::ArenaUsage ArenaUsageForZone(Pending::ZoneKind kind) {
     using RoguelikeProgression::ArenaUsage;
-    if (kind == Pending::ZoneKind::Forge) return ArenaUsage::Summit;
+    if (SummitEvent(kind)) return ArenaUsage::Summit;
     if (kind == Pending::ZoneKind::Merchant || kind == Pending::ZoneKind::Shrine ||
         kind == Pending::ZoneKind::Chest) return ArenaUsage::TinyEvent;
     return ArenaUsage::Combat;
@@ -11917,6 +12169,8 @@ int TakeZoneArena(RoguelikeProgression::FreshArenas& fresh,
     const Pending::Zone& zone, bool themed, unsigned sourceAct,
     std::minstd_rand& random) {
     using RoguelikeProgression::ArenaUsage;
+    // Optional Summit events are usable only with three fresh onward destinations.
+    if (ImmediateThreeChoices(zone.kind) && !fresh.HasThreeForwardArenas()) return 0;
     auto usage = ArenaUsageForZone(zone.kind);
     const bool boss = BossZone(zone.kind);
     if (boss && (zone.classId == 998 ||
@@ -11939,7 +12193,8 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
     if (!runPlayer || !runPlayer->pPath) {
         runError = "choice layout has no current run player"; return;
     }
-    const bool summit = zoneSlots[level].kind == Pending::ZoneKind::Forge;
+    const bool threeExits = ImmediateThreeChoices(zoneSlots[level].kind);
+    const bool summit = zoneSlots[level].kind == Pending::ZoneKind::Forge || threeExits;
     Room1* current = D2COMMON_GetRoomFromUnit(runPlayer);
     RunLayout planned{};
     // Summit symmetry is cosmetic. Use the ordinary clear planner if the
@@ -11979,8 +12234,8 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
         if (zoneSlots[arena].configured) ++progressed;
     }
     std::array<std::uint16_t, 2> primaryClasses{};
-    // Stage the full offer before creating any visible portals. A boss
-    // discovered in a later slot replaces the earlier non-boss plans.
+    // A natural boss normally replaces the set. The optional Summit events
+    // keep it in its rolled slot so all three forward paths stay available on entry.
     std::array<Pending::Zone, 3> offers{};
     unsigned plannedCount = 0;
     bool marketAllowed = true;
@@ -12033,8 +12288,8 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
             if (target) zone = forgeOfferZone;
         }
         if (!target) target = TakeZoneArena(fresh, zone, themed, sourceAct, random);
-        if (!target && ArenaUsageForZone(zone.kind) ==
-                RoguelikeProgression::ArenaUsage::TinyEvent) {
+        if (!target && ArenaUsageForZone(zone.kind) !=
+                RoguelikeProgression::ArenaUsage::Combat) {
             if (!RollChoiceZone(game, 0, progressed, encounter, densityBaseline,
                     random, zone, rollError, marketAllowed, Pending::ZoneKind::Monster,
                     themed ? acts : 0, &sourceAct)) {
@@ -12048,13 +12303,17 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
             break;
         }
         zone.level = target;
-        if (BossZone(zone.kind)) {
+        if (BossZone(zone.kind) && !threeExits) {
             offers[0] = zone;
             plannedCount = 1;
             break;
         }
         offers[plannedCount++] = zone;
         marketAllowed = marketAllowed && zone.kind != Pending::ZoneKind::Merchant;
+    }
+    if (threeExits && plannedCount != 3) {
+        if (runError.empty()) runError = "Summit event could not reserve all three forward destinations";
+        return;
     }
     for (unsigned index = 0; index < plannedCount; ++index) {
         const auto& zone = offers[index];
@@ -12072,6 +12331,10 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
                 supplied->portalRooms[index] : supplied->portalRoom);
         if (!result.value("ok", false) || !result.contains("object_id") ||
             !result["object_id"].is_number_unsigned()) {
+            if (threeExits) {
+                runError = "Summit event could not create all three certified exits";
+                return;
+            }
             if (result.value("status", "") == "tile_obstructed") {
                 // No factory call was made. Preserve earlier choices, or replan if none.
                 if (index == 0)
@@ -12564,11 +12827,24 @@ void OnNaturalKill(void* game, UnitAny* defender) {
         !Readable(defender->pPath->pRoom1->pRoom2->pLevel, sizeof(Level)))
         return;
     const int level = runStage.load(std::memory_order_acquire);
-    if (level < 13 || level > 254 || runCleared[level] ||
+    if (level < 13 || level > 254 ||
         defender->pPath->pRoom1->pRoom2->pLevel->dwLevelNo != static_cast<DWORD>(level) ||
         !PortalArea(runPlayer, level) ||
         !ObservationTelemetry::MatchesContext(runEpoch, game, runPlayer))
         return;
+    if (zoneSlots[level].kind == Pending::ZoneKind::Malus) {
+        RecordMalusKill(defender, level);
+        return;
+    }
+    if (zoneSlots[level].kind == Pending::ZoneKind::TreasureFallen) {
+        AwardTreasureFallen(game, runPlayer, defender, level);
+        return; // Includes towers: no combat census, kill loot or clear bonus here.
+    }
+    if (zoneSlots[level].kind == Pending::ZoneKind::EvilUrns) {
+        AwardUrnChampionInfusion(game, runPlayer, defender, level);
+        return; // This event never gates an exit or participates in full-clear rewards.
+    }
+    if (runCleared[level]) return;
     ReportRemainingMonsters(game, level, defender);
     if (runEncounters[level] == 3 || !runError.empty()) return;
     if (runEncounters[level] == kEncounterDegraded) {
@@ -12949,6 +13225,15 @@ void PlayAbyssEntryVoice() {
         abyssEntryVoice.compare_exchange_strong(attempted, sound);
     }
 }
+void RequestServerSettlement() {
+    static DWORD nextAttempt = 0;
+    const DWORD now = GetTickCount();
+    if (static_cast<LONG>(now - nextAttempt) < 0) return;
+    nextAttempt = now + 500;
+    BYTE packet[16] = {0x15, 1, 0};
+    memcpy(packet + 3, "run settle", 10);
+    D2NET_SendPacket(sizeof(packet), 0, packet);
+}
 void SettleRunFrame() {
     RequestAutomaticEntrance();
     PlayAbyssEntryVoice();
@@ -12958,6 +13243,10 @@ void SettleRunFrame() {
     RequestRunAuraPulse();
     const int level = runStage.load(std::memory_order_acquire);
     if (runResume.active) {
+        if (resumeIntoSummitHunt.load(std::memory_order_acquire)) {
+            RequestServerSettlement();
+            return;
+        }
         void* game = runGame.load(std::memory_order_acquire);
         UnitAny* player = runPlayer;
         if (game && PortalArea(player, level))
@@ -12969,18 +13258,15 @@ void SettleRunFrame() {
     if (game && player && level >= 13 && level <= 254 && level != 20 &&
         zoneSlots[level].configured && !runPopulationReady[level] &&
         runError.empty() && PortalArea(player, level)) {
+        if (SummitHunt(zoneSlots[level].kind)) {
+            RequestServerSettlement();
+            return;
+        }
         static DWORD nextPopulationAttempt = 0;
         const DWORD now = GetTickCount();
         if (static_cast<LONG>(now - nextPopulationAttempt) >= 0) {
             nextPopulationAttempt = now + 500;
-            ServerMonsters::Request request;
-            request.operation = ServerMonsters::Operation::Area;
-            const json census = ServerMonsters::Execute(game, player, request);
-            if (census.value("ok", false) &&
-                census.value("level_id", 0) == level &&
-                census.value("room_catalog_complete", false) &&
-                census.value("population_complete", false))
-                OnPopulationCompleted(level);
+            PollRunPopulation(game, player, level);
         }
     }
     const bool chestPending = level >= 13 && level <= 254 &&
@@ -12997,18 +13283,14 @@ void SettleRunFrame() {
     const bool starterPending = level == 20 &&
         !runStarterSettled.load(std::memory_order_acquire);
     if (!placementPending && !clearPending && !starterPending && !chestPending &&
+        fallenPulseLevel.load(std::memory_order_acquire) != level &&
         !runBossKillWitness.load(std::memory_order_acquire)) return;
     // Empty starter population, witnessed clears, and safe placement retries
     // can require a later server frame.
-    static DWORD nextAttempt = 0;
-    const DWORD now = GetTickCount();
-    if (static_cast<LONG>(now - nextAttempt) < 0) return;
-    nextAttempt = now + 500;
-    BYTE packet[16] = {0x15, 1, 0};
-    memcpy(packet + 3, "run settle", 10);
-    D2NET_SendPacket(sizeof(packet), 0, packet);
+    RequestServerSettlement();
 }
 void RestoreRoguelikeZones(bool saveSnapshot) {
+    RoguelikeImbuePanel::Invalidate();
     void* previousGame = runGame.load(std::memory_order_acquire);
     UnitAny* previousPlayer = runPlayer;
     if (!ClearRunAuraSkill(previousGame, previousPlayer)) {
@@ -13791,9 +14073,14 @@ bool ParseTestZoneKind(const json& args, Pending::ZoneKind& kind,
     else if (type == "merchant") kind = Pending::ZoneKind::Merchant;
     else if (type == "shrine") kind = Pending::ZoneKind::Shrine;
     else if (type == "chest") kind = Pending::ZoneKind::Chest;
+    else if (type == "armory") kind = Pending::ZoneKind::Armory;
+    else if (type == "imbue") kind = Pending::ZoneKind::Imbue;
+    else if (type == "malus") kind = Pending::ZoneKind::Malus;
+    else if (type == "treasure_fallen") kind = Pending::ZoneKind::TreasureFallen;
+    else if (type == "evil_urns") kind = Pending::ZoneKind::EvilUrns;
     else if (type == "forge") kind = Pending::ZoneKind::Forge;
     else {
-        error = "zone_type must be monster, boss, merchant, shrine, chest or forge";
+        error = "unknown test zone_type";
         return false;
     }
     return true;
@@ -13843,7 +14130,7 @@ bool ValidateTestZoneContents(Pending::ZoneKind kind, int64_t monsterClass,
     }
     const bool noncombat = kind == Pending::ZoneKind::Merchant ||
         kind == Pending::ZoneKind::Shrine || kind == Pending::ZoneKind::Chest ||
-        kind == Pending::ZoneKind::Forge;
+        SummitEvent(kind);
     if (noncombat && (monsterClass != 5 || magicFind != 0)) {
         error = "noncombat test zones require the native noncombat roster";
         return false;
@@ -14241,7 +14528,7 @@ json UseRoguelikeScroll(const json& args) {
 json UseRoguelikeAura(const json& args) {
     return UseRunItem(args, nullptr, true, "aura", "Aura Elixir");
 }
-json InteractRoguelikeChest(const json& args) {
+json InteractOwnedContainer(const json& args, Pending::ZoneKind kind) {
     std::string id, epoch;
     if (!args.is_object() || args.size() != 4 || !PortalNonce(args, id, epoch))
         return Failure("request_id, expected_epoch, from_level and object_id required");
@@ -14249,43 +14536,69 @@ json InteractRoguelikeChest(const json& args) {
     if (!args.contains("from_level") || !args.contains("object_id") ||
         !Integer(args["from_level"], 13, 254, from) ||
         !Integer(args["object_id"], 1, UINT32_MAX, objectId))
-        return Failure("invalid run area or chest ID");
-    const std::string fingerprint = "roguelike-open-chest:" + args.dump();
+        return Failure("invalid run area or container ID");
+    const char* prefix = kind == Pending::ZoneKind::Armory ? "armory-rack:" :
+        kind == Pending::ZoneKind::Imbue ? "imbue-altar:" :
+        kind == Pending::ZoneKind::Malus ? "malus:" :
+        kind == Pending::ZoneKind::EvilUrns ? "evil-urn:" : "roguelike-open-chest:";
+    const std::string fingerprint = prefix + args.dump();
     json cached = Cached(id, fingerprint);
     if (!cached.is_null()) return cached;
     cached = PortalCache(id, fingerprint);
     if (!cached.is_null()) return cached;
     UnitAny* player = D2CLIENT_GetPlayerUnit();
     if (!PortalArea(player, static_cast<int>(from)))
-        return Failure("chest is not in the current run area");
+        return Failure("container is not in the current run area");
     // This RPC runs on the client thread; MatchesContext requires the server
     // callback's player pointer. Bind to its active run by ID and epoch here.
     if (!runGame.load(std::memory_order_acquire) ||
         !Readable(runPlayer, sizeof(UnitAny)) ||
         runPlayer->dwUnitId != player->dwUnitId || runEpoch != epoch ||
         runStage.load(std::memory_order_acquire) != from ||
-        (zoneSlots[from].kind != Pending::ZoneKind::Chest &&
-         zoneSlots[from].kind != Pending::ZoneKind::Shrine) ||
-        !runCleared[from] || !runError.empty() ||
+        !runCleared[from] || !runError.empty())
+        return Failure("inactive run container");
+    const auto& zone = zoneSlots[from];
+    DWORD expectedClass = 397;
+    if (kind == Pending::ZoneKind::Armory) {
+        const auto& ids = zone.armoryRackIds;
+        auto found = std::find(ids.begin(), ids.end(), static_cast<DWORD>(objectId));
+        if (zone.kind != Pending::ZoneKind::Armory || found == ids.end())
+            return Failure("rack does not belong to the current Armory");
+        expectedClass = found - ids.begin() < 4 ? 106 : 104;
+    } else if (kind == Pending::ZoneKind::Imbue) {
+        if (zone.kind != kind || zone.imbueAltarIds[0] != objectId || zone.imbueSpent)
+            return Failure("altar is spent or does not belong to the current Imbue zone");
+        expectedClass = kImbueAltarClass;
+    } else if (kind == Pending::ZoneKind::Malus) {
+        if (zone.kind != kind || zone.malusIds[0] != objectId || zone.malusClaimed)
+            return Failure("stand is spent or does not belong to the current Malus zone");
+        expectedClass = kMalusClass;
+    } else if (kind == Pending::ZoneKind::EvilUrns) {
+        const auto& ids = zone.urnIds;
+        auto found = std::find(ids.begin(), ids.end(), static_cast<DWORD>(objectId));
+        if (zone.kind != kind || found == ids.end() || zone.urnOpened[found - ids.begin()])
+            return Failure("urn is spent or does not belong to the current Evil Urns zone");
+        expectedClass = kEvilUrnClass;
+    } else if ((zone.kind != Pending::ZoneKind::Chest && zone.kind != Pending::ZoneKind::Shrine) ||
         std::find(runChestIds[from].begin(), runChestIds[from].end(),
             static_cast<DWORD>(objectId)) == runChestIds[from].end())
         return Failure("chest does not belong to this active run");
     UnitAny* object = D2CLIENT_FindServerSideUnit(static_cast<DWORD>(objectId), UNIT_OBJECT);
     if (!object || object->dwType != UNIT_OBJECT || object->dwUnitId != objectId ||
-        object->dwTxtFileNo != 397 || object->dwMode != 0 ||
+        object->dwTxtFileNo != expectedClass || object->dwMode != 0 ||
         !Readable(object->pObjectData, sizeof(ObjectData)) ||
-        object->pObjectData->ChestLocked ||
+        (kind == Pending::ZoneKind::Chest && object->pObjectData->ChestLocked) ||
         !Readable(object->pObjectPath, sizeof(ObjectPath)) ||
         !Readable(object->pObjectPath->pRoom1, sizeof(Room1)) ||
         !Readable(object->pObjectPath->pRoom1->pRoom2, sizeof(Room2)) ||
         !Readable(object->pObjectPath->pRoom1->pRoom2->pLevel, sizeof(Level)) ||
         object->pObjectPath->pRoom1->pRoom2->pLevel->dwLevelNo != from ||
         D2COMMON_GetUnitDistance(player, object) >= 9)
-        return Failure("owned chest is absent, has an unexpected lock state, or is out of reach");
+        return Failure("owned container is absent, spent, locked, or out of reach");
     json receipt = {{"ok", false}, {"status", "unconfirmed"},
         {"request_id", id}, {"object_id", objectId}};
     if (!ReservePortalNonce(id, fingerprint, receipt))
-        return Failure("chest nonce capacity reached");
+        return Failure("container nonce capacity reached");
     BYTE packet[9] = {0x13, UNIT_OBJECT, 0, 0, 0};
     const DWORD number = static_cast<DWORD>(objectId);
     memcpy(packet + 5, &number, sizeof(number));
@@ -14297,6 +14610,21 @@ json InteractRoguelikeChest(const json& args) {
         portalReceipts.at(id).second = receipt;
     }
     return receipt;
+}
+json InteractRoguelikeChest(const json& args) {
+    return InteractOwnedContainer(args, Pending::ZoneKind::Chest);
+}
+json InteractImbueAltar(const json& args) {
+    return InteractOwnedContainer(args, Pending::ZoneKind::Imbue);
+}
+json InteractMalus(const json& args) {
+    return InteractOwnedContainer(args, Pending::ZoneKind::Malus);
+}
+json InteractArmoryRack(const json& args) {
+    return InteractOwnedContainer(args, Pending::ZoneKind::Armory);
+}
+json InteractEvilUrn(const json& args) {
+    return InteractOwnedContainer(args, Pending::ZoneKind::EvilUrns);
 }
 json InteractRoguelikeForge(const json& args) {
     std::string id, epoch;

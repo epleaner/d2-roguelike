@@ -34,7 +34,12 @@ namespace ServerSpawns {
     nlohmann::json UseRoguelikeScroll(const nlohmann::json& args);
     nlohmann::json UseRoguelikeAura(const nlohmann::json& args);
     nlohmann::json InteractRoguelikeChest(const nlohmann::json& args);
+    nlohmann::json InteractArmoryRack(const nlohmann::json& args);
+    nlohmann::json InteractImbueAltar(const nlohmann::json& args);
+    nlohmann::json InteractMalus(const nlohmann::json& args);
+    nlohmann::json InteractEvilUrn(const nlohmann::json& args);
     nlohmann::json InteractRoguelikeForge(const nlohmann::json& args);
+    nlohmann::json ImbuePanelAction(const nlohmann::json& args);
     nlohmann::json InteractEventShrine(const nlohmann::json& args);
     nlohmann::json RetireRoguelikePortals(const nlohmann::json& args);
     nlohmann::json RequestEnemies(const nlohmann::json& args);

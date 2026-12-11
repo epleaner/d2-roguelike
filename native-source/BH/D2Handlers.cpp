@@ -3,6 +3,7 @@
 #include "GameplayActions.h"
 #include "D2Ptrs.h"
 #include "ServerSpawns.h"
+namespace RoguelikeImbuePanel { void Tick(); void OutOfGame(); }
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -68,6 +69,7 @@ void OOGDraw() {
     SimplifyMainMenu();
 	GameState::Update();
     if (!GameState::IsGameReady()) GameplayActions::ResetNpc();
+    if (!GameState::IsGameReady()) RoguelikeImbuePanel::OutOfGame();
 	GameCallQueue::ProcessPending();
 }
 
@@ -76,5 +78,6 @@ void GameLoop() {
 	GameCallQueue::ProcessPending();
     GameplayActions::TickNpc();
     ServerSpawns::SettleRunFrame();
+    RoguelikeImbuePanel::Tick();
 }
 

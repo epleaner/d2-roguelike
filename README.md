@@ -24,6 +24,22 @@ An offline roguelike mode for Project Diablo 2. Start a run in the Abyss, clear 
 
 Each Sanctuary has five shrines—experience, stamina, skill, and two random shrines—in a ring around the well and chest. The unlocked chest holds 20 rejuvenation potions. Full rejuvenation potions gradually replace regular ones and make up the entire supply from level 40.
 
+### Optional encounters in v0.8.41
+
+From depth 5, five new portals can appear. Each encounter has three onward portals ready on entry; you can leave without collecting its reward.
+
+**Armory.** Four weapon racks face a parallel row of four armor stands. Each can be used once and drops 2–5 identified rares of its own type. The affixes are random and level-appropriate: an item takes up to three legal prefixes and three legal suffixes, with the best roll within each selected affix’s range. This does not guarantee the highest affix tier.
+
+**Evil Urns.** Five urns form a ring. Each has an equal chance to release six champions or one unique monster with five minions. Every pack member drops a random Craft Infusion when killed. Open one urn at a time or fight several packs together.
+
+**Imbue.** Click the Imbue Altar, click one eligible item in your backpack, then press **Imbue**. The result drops **on the ground beside the altar**, even though the confirmation message says it is in your backpack. Pick it up before leaving. It keeps the base, ethereal status, and **original item level**—a low-level item does not inherit the zone’s level. It replaces all old modifiers with an Armory-style rare and one random high-rarity corruption appropriate for that base. This also replaces unique, set, crafted, and existing corruption bonuses. Runewords, quest items, and items with anything in their sockets are protected. You can cancel without losing your item or using the altar. Each altar allows one successful imbue.
+
+**Horadric Malus.** The Smith guards his stand. Kill him, then click the stand for **1–3 items total**. Each starts as a Larzuk’s Puzzlepiece and independently rolls to become a Puzzlebox: no boxes at depth 5, a 50% chance per item at depth 52, and all boxes from depth 99. At intermediate depths a single stand can give both. Killing The Smith alone does not collect the reward.
+
+**Treasure Fallen.** Chase two or three fleeing Treasure Fallen through crossfire from four towers: fireballs, Ice Bolt, Charged Bolt, and Andariel’s Poison Bolt. Each runner carries four one-cell treasures: runes, jewels, Larzuk’s Puzzlepieces, Demonic Cubes, or Craft Infusions. It spills one at half health and the rest on death; a one-shot drops all four.
+
+### Death and item restrictions
+
 Softcore death ends the run and resets the character to level one with its starting attributes and no invested or unspent stat or skill points. Run equipment and inventory are lost; the character receives and equips its class starting gear again. The current pool of areas is finite.
 
 Town Portal and Identify scrolls and tomes do not drop and are not sold by merchants. Only the new Tome of Rememberance base can receive depth upgrades; previous unique Tomes are not supported by these recipes.
@@ -91,7 +107,7 @@ The Roguelike launcher does **not** automatically modify your selected filter or
 4. Run the launcher and select the copied folder if it isn't already selected. Click **Play**. The first install needs an internet connection.
 5. On the **The Abyss** title screen, choose **Single Player**. The entrance appears automatically in town. Click **Enter the Abyss** to begin.
 
-Windows may warn about the launcher because it is unsigned. **If you have v0.8.34 or earlier, download the new executable:** older launchers cannot install the new title artwork or update themselves.
+Windows may warn about the launcher because it is unsigned. **Updating from v0.8.40?** Close the game and click **Play** in your existing launcher to install v0.8.41; the executable is unchanged. If you have an earlier launcher, download the current executable for the latest title artwork. Launchers from v0.8.34 or earlier cannot install that artwork or update themselves.
 
 ## Save and resume
 
@@ -102,6 +118,8 @@ Use **Save and Exit** to pause a run. Load the same character in a new Single Pl
 After a Softcore death, return to town and a new entrance opens automatically. Close the game completely before using the launcher again.
 
 ## Updates and troubleshooting
+
+**No Abyss entrance after switching characters?** If you used **Save and Exit** and picked another character without closing Diablo II, the town portal may not appear. Use **Save and Exit**, quit Diablo II completely, then click **Play** in the Roguelike launcher and load that character again.
 
 The launcher checks for mod updates when you click **Play**. If the update service is unavailable, it reports the error and can still launch a valid existing installation. Updates retain character saves and route snapshots on disk, but see the inscription compatibility warning above before updating.
 

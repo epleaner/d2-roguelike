@@ -28,9 +28,12 @@ Patch* BH::oogDraw = nullptr;
 BHApp App;
 
 namespace ServerSpawns { void ShutdownMarketPriceHook(); unsigned TooltipRunDepth(); }
+#include "RoguelikeImbuePanel.inc"
 namespace {
     Patch* gameLoop = nullptr;
     Patch* runConsumableName = nullptr;
+    Patch* imbuePanelDraw = nullptr;
+    constexpr BYTE kImbueDrawSite[] = { 0x5E, 0x5B, 0x59, 0xC2, 0x04, 0x00 };
     Patch* normalTomeAffix = nullptr;
     void* originalTomeAffix = nullptr;
     constexpr BYTE kTomeAffixSite[] = { 0xE8, 0xDA, 0xFC, 0xFF, 0xFF };
@@ -272,6 +275,7 @@ bool BH::Startup(HINSTANCE module, VOID* reserved) {
     }
     if (!MatchesSite("D2Client.dll", 0x44230, kGameLoopSite, sizeof(kGameLoopSite)) ||
         !MatchesSite("D2Game.dll", 0x10561, kTomeAffixSite, sizeof(kTomeAffixSite)) ||
+        !MatchesSite("D2Client.dll", 0xC3DB4, kImbueDrawSite, sizeof(kImbueDrawSite)) ||
         !MatchesSite("D2Client.dll", 0x92366, kRunNameSite, sizeof(kRunNameSite)) ||
         !MatchesSite("D2Win.dll", 0x18911, kOogDrawSite, sizeof(kOogDrawSite))) {
         OutputDebugStringA("Native lab refused unrecognized hook bytes\n");
@@ -298,6 +302,8 @@ void BH::Initialize() {
                          reinterpret_cast<int>(GameLoop_Interception), sizeof(kGameLoopSite));
     oogDraw = new Patch(Call, D2WIN, { 0x18911, 0xEC61 },
                         reinterpret_cast<int>(OOGDraw_Interception), sizeof(kOogDrawSite));
+    imbuePanelDraw = new Patch(Call, D2CLIENT, { 0xC3DB4, 0x1D7B4 },
+        reinterpret_cast<int>(RoguelikeImbuePanel::DrawIntercept), sizeof(kImbueDrawSite));
     runConsumableName = new Patch(Call, D2CLIENT, { 0x92366, 0x96736 },
         reinterpret_cast<int>(RunConsumableNameIntercept), sizeof(kRunNameSite));
     originalTomeAffix = reinterpret_cast<BYTE*>(GetModuleHandleA("D2Game.dll")) + 0x10240;
@@ -312,10 +318,14 @@ void BH::Initialize() {
         !runConsumableName->Install() ||
         !InstalledAt("D2Client.dll", 0x92366,
                      reinterpret_cast<const void*>(RunConsumableNameIntercept), sizeof(kRunNameSite)) ||
+        !imbuePanelDraw->Install() ||
+        !InstalledAt("D2Client.dll", 0xC3DB4,
+                     reinterpret_cast<const void*>(RoguelikeImbuePanel::DrawIntercept), sizeof(kImbueDrawSite)) ||
         !normalTomeAffix->Install() ||
         !InstalledAt("D2Game.dll", 0x10561,
                      reinterpret_cast<const void*>(NormalTomeAffixIntercept), sizeof(kTomeAffixSite))) {
         normalTomeAffix->Remove();
+        imbuePanelDraw->Remove();
         runConsumableName->Remove();
         oogDraw->Remove();
         gameLoop->Remove();
@@ -334,6 +344,8 @@ bool BH::Shutdown() {
     ServerSpawns::ShutdownMarketPriceHook();
     GameCallQueue::Shutdown();
     if (oogDraw) oogDraw->Remove();
+    RoguelikeImbuePanel::Shutdown();
+    if (imbuePanelDraw) imbuePanelDraw->Remove();
     if (normalTomeAffix) normalTomeAffix->Remove();
     if (runConsumableName) runConsumableName->Remove();
     if (gameLoop) gameLoop->Remove();
