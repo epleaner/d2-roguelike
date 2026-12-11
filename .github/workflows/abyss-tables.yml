@@ -1,0 +1,45 @@
+name: Publish Abyss reference tables
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published game release to verify or backfill
+        type: string
+        required: true
+permissions:
+  contents: write
+concurrency: abyss-tables-${{ github.event.release.tag_name || inputs.tag }}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # The exporter can backfill releases older than this workflow.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Generate from the published native source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9][0-9A-Za-z.-]*$ ]]
+          gh release download "$TAG" -p roguelike-native-source.zip
+          unset GH_TOKEN
+          python3 scripts/generate_abyss_tables.py --source roguelike-native-source.zip --version "$TAG" --output abyss-tables.json
+      - name: Verify existing tables or attach them to this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          names=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if grep -Fxq abyss-tables.json <<< "$names"; then
+            gh release download "$TAG" -p abyss-tables.json -O published.json
+            jq -e -s 'length == 2 and .[0] == .[1]' abyss-tables.json published.json
+          else
+            gh release upload "$TAG" abyss-tables.json
+          fi
