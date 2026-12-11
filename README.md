@@ -24,9 +24,9 @@ An offline roguelike mode for Project Diablo 2. Start a run in the Abyss, clear 
 
 Each Sanctuary has five shrines—experience, stamina, skill, and two random shrines—in a ring around the well and chest. The unlocked chest holds 20 rejuvenation potions. Full rejuvenation potions gradually replace regular ones and make up the entire supply from level 40.
 
-### Optional encounters in v0.8.41
+### Optional encounters
 
-From depth 5, five new portals can appear. Each encounter has three onward portals ready on entry; you can leave without collecting its reward.
+From depth 5, portals to the Armory, Evil Urns, Imbue, Horadric Malus, and Treasure Fallen can appear. Newly opened encounters of these five types use only tiny maps. Each has three onward portals ready on entry; you can leave without collecting its reward.
 
 **Armory.** Four weapon racks face a parallel row of four armor stands. Each can be used once and drops 2–5 identified rares of its own type. The affixes are random and level-appropriate: an item takes up to three legal prefixes and three legal suffixes, with the best roll within each selected affix’s range. This does not guarantee the highest affix tier.
 
@@ -107,7 +107,7 @@ The Roguelike launcher does **not** automatically modify your selected filter or
 4. Run the launcher and select the copied folder if it isn't already selected. Click **Play**. The first install needs an internet connection.
 5. On the **The Abyss** title screen, choose **Single Player**. The entrance appears automatically in town. Click **Enter the Abyss** to begin.
 
-Windows may warn about the launcher because it is unsigned. **Updating from v0.8.40?** Close the game and click **Play** in your existing launcher to install v0.8.41; the executable is unchanged. If you have an earlier launcher, download the current executable for the latest title artwork. Launchers from v0.8.34 or earlier cannot install that artwork or update themselves.
+Windows may warn about the launcher because it is unsigned. **Updating from v0.8.43?** Close the game and click **Play** in your existing launcher. This gameplay update uses the same executable and title artwork.
 
 ## Save and resume
 

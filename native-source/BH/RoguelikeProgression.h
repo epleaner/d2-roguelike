@@ -30,7 +30,7 @@ constexpr unsigned ActBit(unsigned act) noexcept {
     return act < 5 ? 1u << act : 0u;
 }
 
-enum class ArenaUsage { Combat, TinyEvent, Summit, SpaciousCombat };
+enum class ArenaUsage { Combat, TinyEvent, Summit, SpaciousCombat, TinyEncounter };
 
 struct ArenaSlot {
     int level = 0;
@@ -39,6 +39,13 @@ struct ArenaSlot {
     bool nonLarge = false;
     bool tiny = false;
     bool summit = false;
+    bool tinyEncounter = false;
+
+    bool Supports(ArenaUsage usage) const {
+        if (summit || usage == ArenaUsage::Summit) return summit && usage == ArenaUsage::Summit;
+        if (usage == ArenaUsage::TinyEncounter) return tiny && tinyEncounter;
+        return usage != ArenaUsage::TinyEvent || tiny;
+    }
 };
 
 // Callers shuffle the slots once. Reserving a slot cannot consume any of the
@@ -59,11 +66,10 @@ public:
             if (slots_[i].level && !slots_[i].summit) acts |= ActBit(slots_[i].act);
         return acts;
     }
-    bool HasThreeForwardArenas() const {
-        unsigned remaining = 0;
-        for (std::size_t i = 0; i < count_; ++i)
-            if (slots_[i].level && !slots_[i].summit && ++remaining == 3) return true;
-        return false;
+    bool HasForwardArenas(unsigned required) const {
+        for (std::size_t i = 0; i < count_ && required; ++i)
+            if (slots_[i].level && !slots_[i].summit) --required;
+        return required == 0;
     }
     // The first slot for a chosen layout in the shuffled list is itself uniform.
     template <class Random>
@@ -75,8 +81,7 @@ public:
         for (std::size_t i = 0; i < count_; ++i) {
             auto& slot = slots_[i];
             if (!slot.level || (act < 5 && slot.act != act) || seen[slot.layout] ||
-                (usage == ArenaUsage::Summit ? !slot.summit :
-                    slot.summit || (usage == ArenaUsage::TinyEvent && !slot.tiny)))
+                !slot.Supports(usage))
                 continue;
             seen[slot.layout] = true;
             const bool preferred = usage == ArenaUsage::SpaciousCombat ?

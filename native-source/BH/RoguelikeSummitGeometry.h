@@ -23,16 +23,45 @@ constexpr int kCircleX = 10 * kSubtilesPerTile;
 constexpr int kCircleY = 16 * kSubtilesPerTile;
 
 struct Tile { int x, y; };
+
+// These shipped DS1s each have a different footprint. Their centers are in
+// *game subtiles*, chosen on walkable floor with room for the three exits and
+// rigid event shapes. A level of the same size but a different preset is not
+// an encounter map. The live planner still checks room ownership and collision.
+struct TinyPreset {
+    std::string_view path;
+    int width, height;
+    Tile landing;
+};
+inline constexpr std::array<TinyPreset, 3> kTinyPresets{{
+    {"DATA\\GLOBAL\\TILES\\Act1\\Barracks\\RogC-barracks.ds1", 10, 14, {18, 42}},
+    {"DATA\\GLOBAL\\TILES\\Act1\\Catacomb\\RogC-catacomb.ds1", 12, 12, {35, 30}},
+    {"DATA\\GLOBAL\\TILES\\Act2\\Maggot\\RogC-queen.ds1", 10, 10, {20, 25}},
+}};
+constexpr const TinyPreset* TinyPresetForSize(int width, int height) noexcept {
+    for (const auto& preset : kTinyPresets)
+        if (width == preset.width && height == preset.height) return &preset;
+    return nullptr;
+}
+constexpr bool CompiledTinyEncounterPreset(std::string_view file, int width, int height) noexcept {
+    const auto* preset = TinyPresetForSize(width, height);
+    return preset && file == preset->path;
+}
+
 constexpr bool Same(Tile a, Tile b) noexcept {
     return a.x == b.x && a.y == b.y;
 }
 constexpr bool WorldCenter(int levelX, int levelY, int levelWidth,
     int levelHeight, Tile& center) noexcept {
-    if (levelWidth != kWidthTiles || levelHeight != kHeightTiles ||
-        levelX < 0 || levelY < 0)
-        return false;
-    const int64_t x = (int64_t(levelX) + 10) * kSubtilesPerTile;
-    const int64_t y = (int64_t(levelY) + 16) * kSubtilesPerTile;
+    if (levelX < 0 || levelY < 0) return false;
+    Tile offset{kCircleX, kCircleY};
+    if (levelWidth != kWidthTiles || levelHeight != kHeightTiles) {
+        const auto* preset = TinyPresetForSize(levelWidth, levelHeight);
+        if (!preset) return false;
+        offset = preset->landing;
+    }
+    const int64_t x = int64_t(levelX) * kSubtilesPerTile + offset.x;
+    const int64_t y = int64_t(levelY) * kSubtilesPerTile + offset.y;
     if (x > UINT16_MAX || y > UINT16_MAX) return false;
     center = {static_cast<int>(x), static_cast<int>(y)};
     return true;

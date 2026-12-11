@@ -420,7 +420,7 @@ json ToolsList() {
         {{"request_id", text}, {"expected_epoch", text},
          {"from_level", {{"type", "integer"}, {"minimum", 1}, {"maximum", 254}}}, {"object_id", integer}},
         json::array({"request_id", "expected_epoch", "from_level", "object_id"}));
-    add("create_roguelike_trigger", "Create a deterministic test-zone choice without changing natural zone rolls.",
+    add("create_roguelike_trigger", "Create an additional deterministic lab portal in the active arena, even before clear. Omitted run_level uses the next natural depth.",
         {{"request_id", text}, {"expected_epoch", text},
          {"from_level", {{"type", "integer"}, {"minimum", 13}, {"maximum", 254}}},
          {"to_level", {{"type", "integer"}, {"minimum", 13}, {"maximum", 254}}},
