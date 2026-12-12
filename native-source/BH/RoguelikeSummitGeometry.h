@@ -26,6 +26,21 @@ constexpr int kCircleY = 16 * kSubtilesPerTile;
 
 struct Tile { int x, y; };
 
+// Installed S14 town presets. Lut Gholein normally lets its outdoor
+// generator select an entrance; use the west variant (File2) explicitly.
+struct TownPreset {
+    unsigned level, width, height, type, mask, fileIndex;
+    std::string_view path;
+    Tile plaza;
+};
+inline constexpr std::array<TownPreset, 5> kTowns{{
+    {1, 56, 40, 1, 1983, 0, "DATA\\GLOBAL\\TILES\\Act1\\Town\\TownN1.ds1", {140, 55}},
+    {40, 56, 56, 12, 8191, 1, "DATA\\GLOBAL\\TILES\\Act2\\Town\\LutW.ds1", {100, 142}},
+    {75, 64, 48, 20, 1023, 0, "DATA\\GLOBAL\\TILES\\Act3\\Docktown\\DockTown3.ds1", {92, 94}},
+    {103, kFortressWidth, kFortressHeight, 26, 127, 0, kFortressPath, {90, 30}},
+    {109, 40, 40, 29, 1048575, 0, "DATA\\GLOBAL\\TILES\\Expansion\\Town\\townWest.ds1", {87, 128}},
+}};
+
 // These shipped DS1s each have a different footprint. Their centers are in
 // *game subtiles*, chosen on walkable floor with room for the three exits and
 // rigid event shapes. A level of the same size but a different preset is not

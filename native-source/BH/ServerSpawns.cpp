@@ -121,6 +121,7 @@ struct Pending {
         int bossSuperuniqueId = -1;
         BYTE secondOtherShrine = 0;
         bool testOnly = false;
+        int marketAct = 0;
         bool merchantRoleOverride = false;
         std::array<int, 3> merchantRoleClasses{};
         bool resumeCleared = false;
@@ -157,6 +158,9 @@ bool ImmediateThreeChoices(Pending::ZoneKind kind) {
     return kind == Pending::ZoneKind::Armory || kind == Pending::ZoneKind::EvilUrns ||
         kind == Pending::ZoneKind::Imbue || kind == Pending::ZoneKind::Malus ||
         kind == Pending::ZoneKind::TreasureFallen;
+}
+bool RequiresThreeExits(Pending::ZoneKind kind) {
+    return kind == Pending::ZoneKind::Merchant || ImmediateThreeChoices(kind);
 }
 bool SummitHunt(Pending::ZoneKind kind) {
     return kind == Pending::ZoneKind::Malus || kind == Pending::ZoneKind::TreasureFallen;
@@ -210,6 +214,7 @@ struct ZoneSlot {
     DWORD regionDensity = 0;
     bool testOnly = false;
     bool legacySummit = false;
+    int townAct = 0;
     bool merchantRoleOverride = false;
     std::array<int, 3> merchantRoleClasses{};
     RoguelikeAffixes::Roll affixes{};
@@ -4113,7 +4118,7 @@ struct TargetStatus {
     bool targetFound = false;
     bool generated = false;
     bool listVerified = false;
-    const Level* target = nullptr;
+    Level* target = nullptr;
 };
 bool ArenaBaseline(const LevelsTxt& row, int level, DWORD monsterCount);
 bool TargetUnused(UnitAny* player, int target, TargetStatus* status = nullptr) {
@@ -4362,6 +4367,8 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
         entry["authored_map_tiles"] = layoutsVerified ? layouts.tiles[cave] : AuthoredMapTiles(*table, cave);
         entry["tiny_encounter_map"] = layoutsVerified && layouts.tinyEncounter[cave];
         if (layoutsVerified && layouts.fortress[cave]) entry["fortress_map"] = true;
+        if (rolled && zoneSlots[cave].kind == Pending::ZoneKind::Merchant)
+            entry["market_act"] = zoneSlots[cave].townAct;
         entry["consumed"] = rolled;
         entry["magic_find"] = rolled ? json(zoneSlots[cave].magicFind) : json(nullptr);
         entry["run_level"] = rolled && zoneSlots[cave].depth ?
@@ -4705,8 +4712,8 @@ PresetUnit* __stdcall ArenaRoomPresets(Room1* room) {
     PresetUnit* units = originalRoomPresets(room);
     if (!units) return nullptr;
     const DWORD level = room->pRoom2->pLevel->dwLevelNo;
-    if (level >= 138 && level <= 254 && zoneSlots[level].configured &&
-        zoneSlots[level].kind == Pending::ZoneKind::Imbue) return nullptr;
+    if (level < zoneSlots.size() && zoneSlots[level].configured &&
+        zoneSlots[level].townAct) return nullptr;
     return units;
 }
 bool InstallArenaActLookup(std::string& error) {
@@ -4822,7 +4829,7 @@ bool UpdateLevelRow(LevelsTxt& row, const LevelsTxt& expected) {
 // The Abyss uses same-act travel. That can skip D2Client's normal palette
 // transition, leaving Fortress shadow index 225 bright pink in Act I.
 using LoadActPalette = BOOL (__fastcall*)(BYTE);
-LoadActPalette FortressPaletteLoader() {
+LoadActPalette TownPaletteLoader() {
     const HMODULE win = GetModuleHandleA("D2Win.dll");
     if (!win) return nullptr;
     auto* entry = reinterpret_cast<BYTE*>(GetProcAddress(win, MAKEINTRESOURCEA(10065)));
@@ -4832,66 +4839,81 @@ LoadActPalette FortressPaletteLoader() {
         return nullptr;
     return reinterpret_cast<LoadActPalette>(entry);
 }
-void UpdateFortressPalette(int level) {
-    static bool active = false; // client thread only
-    const bool entering = level >= 138 && level <= 254 && zoneSlots[level].configured &&
-        zoneSlots[level].kind == Pending::ZoneKind::Imbue;
-    if (entering == active) return;
-    if (!IsGameReady()) { active = false; return; }
-    if (!PortalArea(D2CLIENT_GetPlayerUnit(), level)) return;
-    if (auto load = FortressPaletteLoader()) {
-        load(entering ? 3 : 0);
-        active = entering;
+void UpdateTownPalette(int level) {
+    static int active = 0; // client thread only
+    if (!IsGameReady()) { active = 0; return; }
+    const int act = level >= 13 && level <= 254 && zoneSlots[level].configured ?
+        zoneSlots[level].townAct : 0;
+    const int palette = act ? act - 1 : 0;
+    if (palette == active || !PortalArea(D2CLIENT_GetPlayerUnit(), level)) return;
+    if (auto load = TownPaletteLoader()) {
+        load(static_cast<BYTE>(palette));
+        active = palette;
     }
 }
-// Reference the installed town preset only after an unused destination is
-// committed to Imbue. Never change level 103, Act routing, links or offsets.
-struct FortressBinding {
+// Redirect only the committed arena; leave campaign rows and act routing alone.
+struct TownBinding {
     DWORD level, index;
     BYTE* definitions;
     BYTE* presets;
     std::array<DWORD, 0x9C / 4> definition, activeDefinition;
     std::array<DWORD, 0x1B0 / 4> preset, activePreset;
 };
-std::vector<FortressBinding> fortressBindings;
-bool PrepareFortress(const sgptDataTable& table, DWORD level, FortressBinding& binding) {
+std::vector<TownBinding> townBindings;
+bool PrepareTown(const sgptDataTable& table, DWORD level, int act, TownBinding& binding) {
     using namespace RoguelikeSummitGeometry;
+    if (act < 1 || act > 5 || level < 138 || level > 254 ||
+        !table.pLvlDefs || !table.pLvlPrest || table.dwLvlPrestRecs > 8192 ||
+        !Readable(table.pLvlPrest, table.dwLvlPrestRecs * 0x1B0) ||
+        !Readable(table.pLvlDefs, 255 * 0x9C)) return false;
+    const auto& spec = kTowns[act - 1];
     const BYTE* town = nullptr;
     const BYTE* target = nullptr;
     for (DWORD i = 0; i < table.dwLvlPrestRecs; ++i) {
         const BYTE* row = table.pLvlPrest + i * 0x1B0;
         const DWORD id = *reinterpret_cast<const DWORD*>(row + 4);
-        if (id == 103) town = row;
+        if (id == spec.level) town = row;
         if (id == level) { target = row; binding.index = i; }
     }
-    if (!town || !target || level < 138 || level > 254 ||
-        memcmp(town + 0x44, kFortressPath.data(), kFortressPath.size() + 1) ||
-        *reinterpret_cast<const DWORD*>(town + 0x1AC) != 127 ||
-        !Readable(table.pLvlDefs + 103 * 0x9C, 0x9C)) return false;
+    if (!town || !target ||
+        *reinterpret_cast<const DWORD*>(town + 0x1AC) != spec.mask) return false;
+    const auto* file = town + 0x44 + 60 * spec.fileIndex;
+    if (memcmp(file, spec.path.data(), spec.path.size() + 1)) return false;
     binding.level = level;
     binding.definitions = table.pLvlDefs;
     binding.presets = table.pLvlPrest;
     memcpy(binding.definition.data(), table.pLvlDefs + level * 0x9C, 0x9C);
     memcpy(binding.preset.data(), target, 0x1B0);
     auto& def = binding.activeDefinition = binding.definition;
-    const auto* source = reinterpret_cast<const DWORD*>(table.pLvlDefs + 103 * 0x9C);
-    if (source[3] != kFortressWidth || source[6] != kFortressHeight || source[13] != 26)
+    const auto* source = reinterpret_cast<const DWORD*>(table.pLvlDefs + spec.level * 0x9C);
+    if (source[3] != spec.width || source[6] != spec.height || source[13] != spec.type)
         return false;
     std::copy_n(source + 3, 6, def.begin() + 3);
-    def[13] = source[13]; // LevelType selects the installed Act IV DT1s.
+    // The original 44x45 slot pitch cannot contain the larger towns.
+    if (spec.width > 44 || spec.height > 45) {
+        const DWORD slot = level - 138;
+        def[9] = 3600 + slot % 12 * 72;
+        def[10] = 3000 + slot / 12 * 64;
+    }
+    def[13] = source[13];
+    // Lut Gholein's sewer tiles require their warp art even with no links.
+    std::fill_n(def.begin() + 0x48 / 4, 8, 0);
+    std::copy_n(source + 0x68 / 4, 8, def.begin() + 0x68 / 4);
     def[0x88 / 4] = source[0x88 / 4]; // ambient light
     def[0x98 / 4] = source[0x98 / 4]; // LOS
     auto& preset = binding.activePreset;
     memcpy(preset.data(), town, 0x1B0);
     preset[0] = binding.preset[0];
     preset[1] = level;
-    preset[10] = kFortressWidth;
-    preset[11] = kFortressHeight;
+    preset[10] = spec.width;
+    preset[11] = spec.height;
+    preset[16] = 1;
+    memcpy(preset.data() + 17, file, 60);
     preset[12] = 0; // no town automap or scan markers
     preset[13] = 0;
     return true;
 }
-bool FortressRowsOwned(const sgptDataTable& table, const FortressBinding& b) {
+bool TownRowsOwned(const sgptDataTable& table, const TownBinding& b) {
     if (table.pLvlDefs != b.definitions || table.pLvlPrest != b.presets ||
         b.index >= table.dwLvlPrestRecs) return false;
     const auto* def = table.pLvlDefs + b.level * 0x9C;
@@ -4900,7 +4922,7 @@ bool FortressRowsOwned(const sgptDataTable& table, const FortressBinding& b) {
         (!memcmp(def, b.activeDefinition.data(), 0x9C) || !memcmp(def, b.definition.data(), 0x9C)) &&
         (!memcmp(preset, b.activePreset.data(), 0x1B0) || !memcmp(preset, b.preset.data(), 0x1B0));
 }
-void SetFortressRows(const FortressBinding& b, bool active) {
+void SetTownRows(const TownBinding& b, bool active) {
     memcpy(b.definitions + b.level * 0x9C, (active ? b.activeDefinition : b.definition).data(), 0x9C);
     memcpy(b.presets + b.index * 0x1B0, (active ? b.activePreset : b.preset).data(), 0x1B0);
 }
@@ -4922,9 +4944,9 @@ bool RestoreOwnedZoneRows(std::string& error, void* currentGame,
         // or write the stale address, which may already contain unrelated data.
         return true;
     }
-    for (const auto& binding : fortressBindings) {
-        if (!FortressRowsOwned(*tables, binding)) {
-            error = "prior Imbue map rows changed unexpectedly"; return false;
+    for (const auto& binding : townBindings) {
+        if (!TownRowsOwned(*tables, binding)) {
+            error = "prior town map rows changed unexpectedly"; return false;
         }
     }
     for (int i = 13; i <= 254; ++i) {
@@ -4944,7 +4966,7 @@ bool RestoreOwnedZoneRows(std::string& error, void* currentGame,
             error = "cannot restore prior game's cave row"; return false;
         }
     }
-    for (const auto& binding : fortressBindings) SetFortressRows(binding, false);
+    for (const auto& binding : townBindings) SetTownRows(binding, false);
     return true;
 }
 bool ResetZoneRows(std::string& error, void* currentGame,
@@ -4966,7 +4988,7 @@ bool ResetZoneRows(std::string& error, void* currentGame,
         }
         if (!ReleaseSummitRoomLeases(zone, error)) return false;
     }
-    fortressBindings.clear();
+    townBindings.clear();
     zoneSlots = {};
     for (auto& room : treasureTowerGuids)
         for (auto& guid : room) guid.store(0, std::memory_order_release);
@@ -6288,11 +6310,12 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     const int originalLevel = *reinterpret_cast<int*>(region + 0x2dc);
     const int originalBaseLevel = *reinterpret_cast<int*>(region + 0x2e0);
     LevelsTxt replacement = row;
-    FortressBinding fortress;
-    if (zone.kind == Pending::ZoneKind::Imbue) {
-        if (!FortressPaletteLoader() || !PrepareFortress(*table, zone.level, fortress))
-            return Failure("installed Act IV Fortress preset unavailable");
-        replacement.nPal = 3;
+    TownBinding town;
+    const int townAct = zone.kind == Pending::ZoneKind::Imbue ? 4 : zone.marketAct;
+    if (townAct) {
+        if (!TownPaletteLoader() || !PrepareTown(*table, zone.level, townAct, town))
+            return Failure("installed town preset or palette unavailable");
+        replacement.nPal = static_cast<BYTE>(townAct - 1);
         replacement.nIsInside = 0;
         replacement.nWaypoint = 255;
         replacement.dwThemes = 0;
@@ -6357,10 +6380,11 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
             return Failure("native map context rejected and row restoration is uncertain: " + imageError);
         return Failure("native map context rejected: " + imageError);
     }
-    if (zone.kind == Pending::ZoneKind::Imbue) {
-        fortressBindings.push_back(fortress);
-        SetFortressRows(fortress, true);
+    if (townAct) {
+        townBindings.push_back(town);
+        SetTownRows(town, true);
     }
+    slot.townAct = townAct;
     slot.magicFind = zone.magicFind;
     slot.depth = zone.depth;
     slot.densityBaseline = zone.densityBaseline;
@@ -6579,6 +6603,25 @@ bool ChestTileHasApproachSpace(const CollMap* map,
         }
     return false;
 }
+// Opposite diagonals project to two separate rows on screen. Narrow
+// boardwalks can instead use the collision-driven layout below.
+bool TryMarketRows(const CollMap* map, const std::vector<BYTE>& occupied,
+    const RunTile& entry, RunLayout& layout, std::vector<BYTE>& reachable,
+    std::vector<size_t>& queue) {
+    const int x = entry.x, y = entry.y;
+    RunLayout rows{};
+    rows.portalRoom = layout.portalRoom;
+    rows.actorCount = 4;
+    rows.actors = {{{x - 8, y + 3}, {x - 4, y - 2}, {x, y - 6}, {x + 4, y - 9}}};
+    rows.portals = {{{x - 3, y + 8}, {x + 4, y + 4}, {x + 8, y - 3}}};
+    for (unsigned i = 0; i < rows.actorCount; ++i)
+        if (!RunCandidateFree(map, occupied, rows.actors[i].x, rows.actors[i].y)) return false;
+    for (const auto& tile : rows.portals)
+        if (!RunCandidateFree(map, occupied, tile.x, tile.y)) return false;
+    if (!RunLayoutAccessible(map, entry, rows, reachable, queue)) return false;
+    layout = rows;
+    return true;
+}
 // Five tiles between portal centers leave their 3x3 footprints and
 // approach lanes separate. Prefer a compact triangle before the line fallback.
 template <typename Choose, typename Accept>
@@ -6646,6 +6689,8 @@ bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
     for (const size_t cell : queue) {
         const int x = map->dwPosGameX + int(cell % map->dwSizeGameX);
         const int y = map->dwPosGameY + int(cell / map->dwSizeGameX);
+        if (actorCount == 4 && (std::abs(x - entry.x) > 12 || std::abs(y - entry.y) > 12))
+            continue;
         if (!RunCandidateFree(map, occupied, x, y)) continue;
         candidates.push_back({x, y});
         minX = (std::min)(minX, x); maxX = (std::max)(maxX, x);
@@ -6653,6 +6698,8 @@ bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
     }
     if (candidates.size() < actorCount + layout.portals.size() ||
         maxX - minX < 12 || maxY - minY < 10) return false;
+    if (actorCount == 4 && TryMarketRows(map, occupied, entry, layout, reachable, queue))
+        return true;
     layout.actorCount = actorCount;
     const bool playerSouth = entry.y >= minY + (maxY - minY) / 2;
     const bool sanctuary = actorCount == 7;
@@ -6977,6 +7024,36 @@ bool FindSummitLanding(Room1* room, const RunTile& center, RunTile& landing) {
             return true;
         }
     }
+    return false;
+}
+bool PrepareMarketRoom(UnitAny* player, ActMisc* misc, int level, ZoneSlot& zone,
+    Room1*& room, RunTile& landing, std::string& error) {
+    // #10816 searches around a campaign warp before returning a room. With
+    // no warp it can halt on a blocked map midpoint. Initialize the level
+    // directly, then activate only the room containing our authored plaza.
+    TargetStatus status;
+    if (!TargetUnused(player, level, &status) || !SummitRoomDataBindings(error)) {
+        if (error.empty()) error = "Market destination is already generated";
+        return false;
+    }
+    Level* area = status.target ? status.target : D2COMMON_GetLevel(misc, level);
+    if (!Readable(area, sizeof(Level)) || area->pMisc != misc ||
+        area->dwLevelNo != static_cast<DWORD>(level)) {
+        error = "Market level allocation failed";
+        return false;
+    }
+    D2COMMON_InitLevel(area);
+    const auto& town = RoguelikeSummitGeometry::kTowns[zone.townAct - 1];
+    if (area->dwSizeX != town.width || area->dwSizeY != town.height) {
+        error = "generated Market dimensions differ from the installed town";
+        return false;
+    }
+    const RunTile plaza{int(area->dwPosX) * 5 + town.plaza.x,
+                        int(area->dwPosY) * 5 + town.plaza.y};
+    if (AcquireSummitRoom(misc->pAct, level, area, plaza.x / 5, plaza.y / 5, zone, room, error) &&
+        FindSummitLanding(room, plaza, landing)) return true;
+    if (error.empty()) error = "Market plaza has no walkable landing";
+    AppendForgeLeaseReleaseError(zone, error);
     return false;
 }
 bool PrepareSummitRooms(Act* act, int level, Level* area, ZoneSlot& zone,
@@ -8234,8 +8311,19 @@ json WarpToFreshLevel(void* game, UnitAny* player, int level) {
         return Failure("event destination no longer matches its authenticated map");
     int x = 0, y = 0;
     using GenerateRoom = Room1* (__stdcall*)(Act*, int, int, int*, int*, int);
-    Room1* destination = reinterpret_cast<GenerateRoom>(const_cast<BYTE*>(allocate))(
-        misc->pAct, level, 11, &x, &y, 3);
+    const bool market = level >= 13 && level <= 254 && zoneSlots[level].configured &&
+        zoneSlots[level].kind == Pending::ZoneKind::Merchant;
+    Room1* destination = nullptr;
+    if (market) {
+        RunTile landing{};
+        if (!PrepareMarketRoom(player, misc, level, zoneSlots[level], destination, landing, error))
+            return Failure(error);
+        x = landing.x;
+        y = landing.y;
+    } else {
+        destination = reinterpret_cast<GenerateRoom>(const_cast<BYTE*>(allocate))(
+            misc->pAct, level, 11, &x, &y, 3);
+    }
     if (!destination || !Readable(destination, sizeof(Room1)) ||
         !Readable(destination->pRoom2, sizeof(Room2)) ||
         !Readable(destination->pRoom2->pLevel, sizeof(Level)) ||
@@ -8274,7 +8362,7 @@ json WarpToFreshLevel(void* game, UnitAny* player, int level) {
         call transfer
         mov accepted, eax
     }
-    if (!accepted && summitForge) {
+    if (!accepted && (summitForge || market)) {
         std::string error;
         if (!ReleaseSummitRoomLeases(zoneSlots[level], error))
             return Failure("Summit transfer rejected and room lease cleanup is uncertain: " +
@@ -8654,7 +8742,7 @@ bool OfferNonCombatExits(void* game, int level, const ZoneSlot& zone,
     if (forge) {
         if (!RoguelikeProgression::ForgeChoiceReopensPortals(
                 zone.forgeSelection, zone.forgeTokenDropped)) return false;
-    } else if (zone.testOnly && !ImmediateThreeChoices(zone.kind)) {
+    } else if (zone.testOnly && !RequiresThreeExits(zone.kind)) {
         return false;
     }
     ServerSpawns::OfferChoices(game, level, forge ? nullptr : &layout);
@@ -8713,18 +8801,16 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
         !census.contains("enemies") || !census["enemies"].empty()) {
         runEncounters[level] = 3;
         runError = "noncombat area has uncertified or hostile native population";
-        if (SummitEvent(zone.kind))
-            AppendForgeLeaseReleaseError(zone, runError);
+        if (zone.summitRoomLeaseCount) AppendForgeLeaseReleaseError(zone, runError);
         return Failure(runError);
     }
     RunLayout layout{};
     if (!PlanNonCombatLayout(player, level, zone, layout)) {
         if (zone.kind == Pending::ZoneKind::Shrine ||
-            SummitEvent(zone.kind)) {
+            zone.kind == Pending::ZoneKind::Merchant || SummitEvent(zone.kind)) {
             runEncounters[level] = 3;
             runError = "no reachable space for the complete noncombat event";
-            if (SummitEvent(zone.kind))
-                AppendForgeLeaseReleaseError(zone, runError);
+            if (zone.summitRoomLeaseCount) AppendForgeLeaseReleaseError(zone, runError);
             return Failure(runError);
         }
         runEncounters[level] = kEncounterDegraded;
@@ -8806,8 +8892,7 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
         runError = event.value("cleanup_uncertain", false) ?
             "event object rollback is uncertain" :
             "noncombat event creation uncertain";
-        if (SummitEvent(zone.kind) &&
-            !event.value("cleanup_uncertain", false)) {
+        if (zone.summitRoomLeaseCount && !event.value("cleanup_uncertain", false)) {
             AppendForgeLeaseReleaseError(zone, runError);
         }
         return event;
@@ -10290,6 +10375,7 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
         {"forge_token_dropped", zone.forgeTokenDropped},
         {"forge_token_id", zone.forgeTokenId},
         {"affixes", AffixSnapshot(zone.affixes)}};
+    if (zone.kind == Pending::ZoneKind::Merchant) result["market_act"] = zone.marketAct;
     if (zone.kind == Pending::ZoneKind::Imbue) result["imbue_spent"] = zone.imbueSpent;
     if (zone.kind == Pending::ZoneKind::Malus) {
         result["malus_guard_dead"] = zone.malusGuardDead;
@@ -10463,6 +10549,12 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel,
     zone.depth = depth;
     zone.kind = static_cast<Pending::ZoneKind>(kind);
     zone.reward = static_cast<Pending::RewardFocus>(reward);
+    if (zone.kind == Pending::ZoneKind::Merchant) {
+        // Pre-town routes had no layout choice. Give each a stable migration.
+        zone.marketAct = 1 + level % 5;
+        if (value.contains("market_act") &&
+            !SnapshotInteger(value, "market_act", 1, 5, zone.marketAct)) return false;
+    }
     zone.monsterClasses.fill(0);
     zone.monsterClassCount = 0;
     if (zone.kind == Pending::ZoneKind::Monster) {
@@ -10560,6 +10652,8 @@ json CreateTestPortal(void* game, UnitAny* player, Pending& request) {
         if (selected != selectedTriggerEpochBySource.end() && selected->second == runEpoch)
             return Failure("source choice was already selected");
     }
+    if (request.zoneJob->kind == Pending::ZoneKind::Merchant && target < 138)
+        return Failure("Markets require an unallocated extended arena");
     if (!FreshRunArenaAvailable(player, target) || OfferedDestinations(source)[target])
         return Failure("test portal destination is consumed, retired or already offered");
     if (SummitEvent(request.zoneJob->kind) &&
@@ -10703,6 +10797,28 @@ bool ParseRunSnapshot(const json& snapshot, const std::string& character,
         resume.path.resize(static_cast<size_t>(
             activePosition - resume.path.begin()) + 1);
     }
+    // Old Markets could occupy campaign cave stubs, whose dimensions are
+    // cached before the route is read. Move only those entries to free IDs.
+    int unused = 254;
+    for (int& id : resume.path) {
+        if (id >= 138 || id == 20 || resume.zones.at(id).kind != Pending::ZoneKind::Merchant)
+            continue;
+        while (unused >= 138 && destinationSeen[unused]) --unused;
+        if (unused < 138) { error = "no free town slot for saved Market"; return false; }
+        const auto move = [&](auto& values) {
+            auto node = values.extract(id);
+            node.key() = unused;
+            values.insert(std::move(node));
+        };
+        move(resume.zones);
+        move(resume.cleared);
+        move(resume.chestSettled);
+        move(resume.chestUniqueIds);
+        move(resume.chestUniqueCounts);
+        resume.zones.at(unused).level = unused;
+        if (resume.desiredLevel == id) resume.desiredLevel = unused;
+        id = unused--;
+    }
     resume.rootCleared = rootCleared;
     resume.starterSettled = starterSettled;
     error.clear();
@@ -10790,6 +10906,7 @@ bool SaveRunSnapshot(void* game, UnitAny* player, std::string& error) {
         zone.affixes = slot.affixes;
         zone.kind = slot.kind;
         zone.otherShrine = slot.otherShrine;
+        if (slot.kind == Pending::ZoneKind::Merchant) zone.marketAct = slot.townAct;
         zone.reward = slot.reward;
         zone.bossSuperuniqueId = slot.bossSuperuniqueId;
         zone.bossDeathLootPaid = slot.bossDeathLootPaid;
@@ -12322,6 +12439,8 @@ bool RollChoiceZone(void* game, int target, unsigned progressed,
         for (unsigned index = 0; index < naturalEncounter.count; ++index)
             zone.monsterClasses[index] = naturalEncounter.classes[index];
     }
+    if (kind == Pending::ZoneKind::Merchant)
+        zone.marketAct = std::uniform_int_distribution<int>(1, 5)(random);
     zone.densityBaseline = natural ? naturalDensityBaseline : 0;
     if (sourceAct) *sourceAct = BossZone(kind) ? boss.act : naturalEncounter.sourceActs[0];
     return true;
@@ -12433,8 +12552,9 @@ RoguelikeProgression::ArenaUsage ArenaUsageForZone(Pending::ZoneKind kind) {
     using RoguelikeProgression::ArenaUsage;
     if (kind == Pending::ZoneKind::Forge) return ArenaUsage::Summit;
     if (ImmediateThreeChoices(kind)) return ArenaUsage::TinyEncounter;
-    if (kind == Pending::ZoneKind::Merchant || kind == Pending::ZoneKind::Shrine ||
-        kind == Pending::ZoneKind::Chest) return ArenaUsage::TinyEvent;
+    if (kind == Pending::ZoneKind::Merchant) return ArenaUsage::Market;
+    if (kind == Pending::ZoneKind::Shrine || kind == Pending::ZoneKind::Chest)
+        return ArenaUsage::TinyEvent;
     return ArenaUsage::Combat;
 }
 int TakeZoneArena(RoguelikeProgression::FreshArenas& fresh,
@@ -12442,7 +12562,7 @@ int TakeZoneArena(RoguelikeProgression::FreshArenas& fresh,
     std::minstd_rand& random) {
     using RoguelikeProgression::ArenaUsage;
     // The tiny event consumes a non-Summit slot; three more must remain for its exits.
-    if (ImmediateThreeChoices(zone.kind) && !fresh.HasForwardArenas(4)) return 0;
+    if (RequiresThreeExits(zone.kind) && !fresh.HasForwardArenas(4)) return 0;
     auto usage = ArenaUsageForZone(zone.kind);
     const bool boss = BossZone(zone.kind);
     if (boss && (zone.classId == 998 ||
@@ -12465,8 +12585,8 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
     if (!runPlayer || !runPlayer->pPath) {
         runError = "choice layout has no current run player"; return;
     }
-    const bool threeExits = ImmediateThreeChoices(zoneSlots[level].kind);
-    const bool summit = zoneSlots[level].kind == Pending::ZoneKind::Forge || threeExits;
+    const bool threeExits = RequiresThreeExits(zoneSlots[level].kind);
+    const bool summit = SummitEvent(zoneSlots[level].kind);
     Room1* current = D2COMMON_GetRoomFromUnit(runPlayer);
     RunLayout planned{};
     // Summit symmetry is cosmetic. Use the ordinary clear planner if the
@@ -12585,7 +12705,7 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
         marketAllowed = marketAllowed && zone.kind != Pending::ZoneKind::Merchant;
     }
     if (threeExits && plannedCount != 3) {
-        if (runError.empty()) runError = "Summit event could not reserve all three forward destinations";
+        if (runError.empty()) runError = "event could not reserve all three forward destinations";
         return;
     }
     for (unsigned index = 0; index < plannedCount; ++index) {
@@ -12821,16 +12941,18 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
             if (!RollChoiceZone(game, oldTarget, choice->zoneJob->depth,
                     encounter, densityBaseline, random, newZone, error,
                     !marketAlreadyOffered, zoneKind, themed ? acts : 0)) return false;
-            if (ArenaUsageForZone(zoneKind) == RoguelikeProgression::ArenaUsage::TinyEvent &&
+            const auto usage = ArenaUsageForZone(zoneKind);
+            const bool market = usage == RoguelikeProgression::ArenaUsage::Market;
+            if (market || (usage == RoguelikeProgression::ArenaUsage::TinyEvent &&
                 (!themeTable || !AuthoredMapTiles(*themeTable, oldTarget) ||
-                 AuthoredMapTiles(*themeTable, oldTarget) > 144)) {
+                 AuthoredMapTiles(*themeTable, oldTarget) > 144))) {
                 ArenaLayouts layouts{};
                 if (!themeTable || (themed && !ReadArenaLayouts(*themeTable, layouts)))
                     return false;
+                offered[oldTarget] = false;
                 auto fresh = FreshOfferArenas(player, random, *themeTable, themed,
                     themed ? &layouts : nullptr, offered);
-                newTarget = fresh.TakeLayout(5u, random, false,
-                    RoguelikeProgression::ArenaUsage::TinyEvent);
+                newTarget = TakeZoneArena(fresh, newZone, themed, 0, random);
                 if (!newTarget) return false;
                 newZone.level = newTarget;
             }
@@ -13522,7 +13644,7 @@ void SettleRunFrame() {
     FlushRemainingMonstersChat();
     RequestRunAuraPulse();
     const int level = runStage.load(std::memory_order_acquire);
-    UpdateFortressPalette(level);
+    UpdateTownPalette(level);
     if (runResume.active) {
         if (resumeIntoSummitHunt.load(std::memory_order_acquire)) {
             RequestServerSettlement();
@@ -14420,6 +14542,17 @@ bool ValidateTestZoneContents(Pending::ZoneKind kind, int64_t monsterClass,
 }
 bool ParseTestMerchantRoles(const json& args, Pending::ZoneKind kind,
     Pending::Zone& zone, std::string& error) {
+    if (args.contains("market_act")) {
+        int64_t act;
+        if (kind != Pending::ZoneKind::Merchant || !Integer(args["market_act"], 1, 5, act)) {
+            error = "market_act requires a merchant test zone and Act 1–5";
+            return false;
+        }
+        zone.marketAct = static_cast<int>(act);
+    } else if (kind == Pending::ZoneKind::Merchant) {
+        std::minstd_rand random(GetTickCount());
+        zone.marketAct = std::uniform_int_distribution<int>(1, 5)(random);
+    }
     if (!args.contains("merchant_roles")) return true;
     if (kind != Pending::ZoneKind::Merchant) {
         error = "merchant_roles is valid only for merchant test zones";
@@ -14537,7 +14670,7 @@ bool ParseTestZoneTrigger(const json& args, std::string& id,
     const size_t expected = 8 + args.contains("zone_type") +
         args.contains("boss_superunique_id") + args.contains("run_level") +
         args.contains("reward_focus") + args.contains("monster_classes") +
-        args.contains("merchant_roles");
+        args.contains("merchant_roles") + args.contains("market_act");
     if (args.size() != expected) {
         error = "unexpected test-zone arguments";
         return false;

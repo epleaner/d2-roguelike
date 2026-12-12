@@ -433,6 +433,7 @@ json ToolsList() {
          {"zone_type", {{"type", "string"}, {"enum", {"monster", "boss", "merchant", "shrine", "chest", "forge", "armory", "evil_urns", "imbue", "malus", "treasure_fallen"}}}},
          {"boss_superunique_id", {{"type", "integer"}, {"minimum", 0}, {"maximum", 32767}}},
          {"reward_focus", {{"type", "string"}, {"enum", {"equipment", "socketables", "unique", "set", "jewelry", "charms"}}}},
+        {"market_act", {{"type", "integer"}, {"minimum", 1}, {"maximum", 5}}},
         {"merchant_roles", {{"type", "array"}, {"minItems", 3},
             {"maxItems", 3}, {"uniqueItems", true},
             {"items", {{"type", "integer"},
