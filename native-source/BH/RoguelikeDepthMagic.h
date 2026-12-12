@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cwchar>
 
 namespace RoguelikeDepthMagic {
 enum class AffixSide { Prefix, Suffix };
@@ -183,5 +184,54 @@ constexpr unsigned Bonus(const Effect& effect, unsigned count, unsigned depth) {
     if (depth > 99) return 0;
     return count * (effect.perDepth * (depth < effect.maxDepth ? depth : effect.maxDepth) /
         effect.divisor);
+}
+
+// Keep the full descriptions on smaller Tomes. The client shares its limited
+// name buffer with the bonuses, so retry the entire list rather than omit stats.
+inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth,
+    const std::array<bool, kEffects.size()>& active) {
+    struct Label { const wchar_t* full; const wchar_t* shortForm; };
+    static constexpr Label labels[] = {
+        {L"%u%% Better Chance of Getting Magic Items", L"%u%% Magic Find"},
+        {L"+%u%% to Experience Gained", L"+%u%% XP"},
+        {L"All Resistances +%u", L"All Resistances +%u"},
+        {L"+%u to All Attributes", L"+%u All Stats"},
+        {L"Increase Maximum Life %u%%", L"+%u%% Max Life"},
+        {L"Increase Maximum Mana %u%%", L"+%u%% Max Mana"},
+        {L"%u%% Faster Cast Rate", L"%u%% FCR"},
+        {L"%u%% Increased Attack Speed", L"%u%% IAS"},
+        {L"%u%% Faster Run/Walk", L"%u%% FRW"},
+        {L"%u%% Faster Hit Recovery", L"%u%% FHR"},
+        {L"Physical Damage Reduced by %u%%", L"%u%% Phys. DR"},
+        {L"%u%% Bonus to Attack Rating", L"+%u%% Attack Rating"},
+        {L"%u%% Life Stolen per Hit", L"%u%% Life Steal"},
+        {L"%u%% Mana Stolen per Hit", L"%u%% Mana Steal"},
+    };
+    static_assert(sizeof(labels) / sizeof(labels[0]) == kEffects.size());
+    constexpr wchar_t heading[] = L"\u00ffc8Based on run depth\u00ffc0\n";
+    constexpr std::size_t start = sizeof(heading) / sizeof(wchar_t) - 1;
+    if (!capacity) return false;
+    *out = 0;
+    if (capacity <= start) return false;
+    std::wmemcpy(out, heading, start);
+    for (bool compact : {false, true}) {
+        std::size_t used = start;
+        std::size_t i = 0;
+        for (; i < active.size(); ++i) {
+            if (!active[i]) continue;
+            const auto format = compact ? labels[i].shortForm : labels[i].full;
+            const int n = std::swprintf(out + used, capacity - used, format,
+                Bonus(kEffects[i], 1, depth));
+            if (n < 0 || static_cast<std::size_t>(n) + 2 > capacity - used) break;
+            used += n;
+            out[used++] = L'\n';
+        }
+        if (i == active.size()) {
+            out[used] = 0;
+            return true;
+        }
+    }
+    *out = 0;
+    return false;
 }
 }

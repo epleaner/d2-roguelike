@@ -154,25 +154,6 @@ namespace {
         return item && base &&
             RoguelikeDepthMagic::TomeIdentity(item->dwQuality, base->szCode);
     }
-    const wchar_t* TomeDepthLabel(unsigned stat) {
-        switch (stat) {
-        case 80: return L"%u%% Better Chance of Getting Magic Items";
-        case 85: return L"+%u%% to Experience Gained";
-        case 39: return L"All Resistances +%u";
-        case 0: return L"+%u to All Attributes";
-        case 76: return L"Increase Maximum Life %u%%";
-        case 77: return L"Increase Maximum Mana %u%%";
-        case 105: return L"%u%% Faster Cast Rate";
-        case 93: return L"%u%% Increased Attack Speed";
-        case 96: return L"%u%% Faster Run/Walk";
-        case 99: return L"%u%% Faster Hit Recovery";
-        case 36: return L"Physical Damage Reduced by %u%%";
-        case 119: return L"%u%% Bonus to Attack Rating";
-        case 60: return L"%u%% Life Stolen per Hit";
-        case 62: return L"%u%% Mana Stolen per Hit";
-        default: return nullptr;
-        }
-    }
     void __stdcall AppendDepthTooltip(UnitAny* item, wchar_t* out, unsigned capacity) {
         if (!item || item->dwType != UNIT_ITEM || !item->pItemData || !out ||
             !capacity || capacity > 4096) return;
@@ -191,40 +172,35 @@ namespace {
             D2COMMON_GetItemText(item->dwTxtFileNo) : nullptr;
         const bool bankedTome = IsBankedTomeTooltipItem(data, text);
         if (inCube && !bankedTome) return;
+        if (bankedTome) {
+            using namespace RoguelikeDepthMagic;
+            std::array<bool, kEffects.size()> active{};
+            for (size_t i = 0; i < active.size(); ++i) {
+                const auto& effect = kEffects[i];
+                active[i] = effect.tomeIntrinsic || (BankMask(effect.charmStatId,
+                    D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) & effect.charmBit);
+            }
+            FormatTomeTooltip(out, capacity, ServerSpawns::TooltipRunDepth(), active);
+            return;
+        }
         const bool charm = text && RoguelikeDepthMagic::CharmCode(text->szCode);
-        const unsigned legacyMask = charm && !bankedTome ?
+        const unsigned legacyMask = charm ?
             RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
                 item, RoguelikeDepthMagic::kLegacyCharmStatId, 0)) : 0;
-        if (bankedTome) {
-            constexpr wchar_t heading[] = L"\u00ffc8Based on run depth\u00ffc0\n";
-            constexpr size_t headingLength = _countof(heading) - 1;
-            if (headingLength + 1 > capacity - length) return;
-            wmemcpy(out + length, heading, headingLength + 1);
-            length += headingLength;
-        }
         unsigned depth = 0;
         bool depthLoaded = false;
         for (const auto& effect : RoguelikeDepthMagic::kEffects) {
             const bool legacyMagicFind = effect.statId == 80 && effect.charmBit == 1u;
             const bool legacyExperience = effect.statId == 85 && effect.charmBit == 2u;
-            const unsigned charmMask = !effect.tomeIntrinsic && bankedTome ?
-                RoguelikeDepthMagic::BankMask(effect.charmStatId,
-                    D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) :
-                (!effect.tomeIntrinsic && (legacyMagicFind || legacyExperience) ?
-                    legacyMask : 0u);
-            if (!(effect.tomeIntrinsic ? bankedTome :
-                RoguelikeDepthMagic::Matches(effect, data->wPrefix, data->wSuffix) ||
-                (charmMask & effect.charmBit))) continue;
+            const unsigned charmMask = legacyMagicFind || legacyExperience ? legacyMask : 0u;
+            if (!RoguelikeDepthMagic::Matches(effect, data->wPrefix, data->wSuffix) &&
+                !(charmMask & effect.charmBit)) continue;
             if (!depthLoaded) {
                 depth = ServerSpawns::TooltipRunDepth();
                 depthLoaded = true;
             }
             wchar_t line[128];
-            const wchar_t* label = bankedTome ? TomeDepthLabel(effect.statId) : nullptr;
-            if (!label) label = effect.tooltip;
-            const wchar_t* format = bankedTome ?
-                label :
-                L"+%u%% to %ls (based on run depth)";
+            const wchar_t* format = L"+%u%% to %ls (based on run depth)";
             const int lineLength = _snwprintf_s(line, _countof(line), _TRUNCATE,
                 format, RoguelikeDepthMagic::Bonus(effect, 1, depth), effect.tooltip);
             if (lineLength < 0 || wcsstr(out, line)) continue;
