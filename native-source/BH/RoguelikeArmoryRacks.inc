@@ -202,7 +202,7 @@ UnitAny* ConstructSummitContainer(const BYTE* factory, void* game, Room1* room,
     return rack;
 }
 
-struct SummitContainerSpec { DWORD classId; int operation; bool spent; bool clearNativePreopen = false; };
+struct SummitContainerSpec { DWORD classId; int operation; bool spent; };
 
 template<size_t N, class Spec>
 json CreateSummitContainers(void* game, UnitAny* player, int level, const RunLayout& layout,
@@ -253,12 +253,6 @@ json CreateSummitContainers(void* game, UnitAny* player, int level, const RunLay
             !Readable(rack->pObjectData, sizeof(ObjectData)) ||
             rack->pObjectData->pTxt != text)
             return rollback("Summit container placement or operation changed");
-        // Objects.txt PreOperate can construct an already-open altar. Restore only
-        // this authenticated instance, never the shared class or its natural spawns.
-        if (object.clearNativePreopen && rack->dwMode == 2) {
-            containerChangeMode(rack, 0);
-            rack->dwFlags |= UNITFLAG_SELECTABLE;
-        }
         if (rack->dwMode != 0) return rollback("Summit container neutral mode not established");
         if (object.spent) SetContainerSpent(rack);
         objects.push_back({{"object_id", id}, {"class_id", object.classId},

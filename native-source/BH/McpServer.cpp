@@ -455,7 +455,7 @@ json ToolsList() {
         {{"request_id", text}, {"expected_epoch", text}, {"from_level", integer}, {"item_id", integer}},
         json::array({"request_id", "expected_epoch", "from_level", "item_id"}));
     add("imbue_panel_action", "Inspect the Imbue panel or use its selection, confirmation, or cancel control for this visit.",
-        {{"action", {{"enum", {"status", "select", "confirm", "cancel"}}}}, {"object_id", integer},
+        {{"action", {{"enum", {"status", "click", "select", "confirm", "cancel"}}}}, {"object_id", integer},
          {"visit_token", integer}, {"item_id", integer}}, json::array({"action"}));
     add("interact_roguelike_chest", "Click one observed owned chest in the current run zone; verify its opening and rewards through native state.",
         {{"request_id", text}, {"expected_epoch", text}, {"from_level", integer}, {"object_id", integer}},

@@ -1,25 +1,25 @@
-// Included once by BH.cpp. The stock D2Client 9F830 confirm chooses quest
-// packets 44/38 (45FB0); S14 ProjectDiablo 2F1AF0 loads desecratepanel only
-// for object class 621. Neither is a generic slot. Leave both paths alone.
+// Use the S14 Horadric receptacle renderer, not its quest transaction.
+// D2Client+9F830 submits packets 44/38; PD2's class 621 consumes a desecration.
+// Only the run-owned altar may commit an offering.
 #include "Constants.h"
 #include "D2Stubs.h"
 #include "ServerSpawns.h"
 #include <atomic>
 #include <mutex>
 #include <cstdio>
+#include <utility>
 
 namespace RoguelikeImbuePanel {
 namespace {
 constexpr DWORD noItem = 0xffffffffu;
 struct Slot { DWORD id = noItem, x = 0, y = 0; };
-enum class Button { None, Select, Clear, Confirm, Cancel };
+enum class Button { None, Pick, Place, Select, Confirm, Cancel };
 struct Click { Button button = Button::None; DWORD id = noItem; };
 struct Panel {
     DWORD player = 0, altar = 0, token = 0;
     bool active = false, pending = false, permit = false, success = false;
     bool ready = false, rendered = false;
-    Slot slot;
-    wchar_t label[128]{};
+    Slot held, slot;
     char message[256]{};
     Click pressed, next;
 } panel;
@@ -27,19 +27,19 @@ std::mutex panelMutex;
 std::atomic<bool> needsFrame{false};
 // Window-thread input uses only published virtual-screen coordinates and a GUID;
 // never dereference an engine unit or perform an inventory operation there.
-int originX, originY, halfWidth, hoverX, hoverY;
-unsigned revision = 0;
+int halfWidth, hoverX, hoverY;
+BYTE* client = nullptr;
 DWORD hoverId = noItem;
 HWND window = nullptr;
 HHOOK mouseHook = nullptr;
 DWORD presented = 0, area = 0;
 bool openedBag = false;
 
-void Note(const char* text) { strncpy_s(panel.message, text, _TRUNCATE); ++revision; }
+void Note(const char* text) { strncpy_s(panel.message, text, _TRUNCATE); }
 void End() {
     panel.active = panel.pending = panel.permit = false;
     panel.pressed = panel.next = {};
-    panel.slot = {};
+    panel.held = panel.slot = {};
 }
 UnitAny* BackpackItem(UnitAny* player, DWORD id) {
     if (!player || !player->pInventory || id == noItem) return nullptr;
@@ -54,34 +54,47 @@ UnitAny* BackpackItem(UnitAny* player, DWORD id) {
     return nullptr;
 }
 
-// All player input, including the lab client probe, meets here on the client
-// thread. Placement takes no ownership. Only Confirm arms the server permit.
+bool Offer(Click click) {
+    // The cursor and receptacle preview the original. Nothing leaves its cell
+    // until the server revalidates that exact item at confirmation.
+    if (click.button == Button::Place) {
+        if (panel.held.id == noItem && panel.slot.id == noItem) return false;
+        std::swap(panel.held, panel.slot);
+        Note(panel.held.id != noItem ? "Place the item in the slot." :
+            "Imbue replaces all previous properties.");
+        return true;
+    }
+    if (click.button == Button::Pick && panel.held.id != noItem) {
+        panel.held = {};
+        Note("Choose an item from your backpack.");
+        return true;
+    }
+    UnitAny* player = D2CLIENT_GetPlayerUnit();
+    if (!player || player->dwUnitId != panel.player || D2CLIENT_GetCursorItem()) {
+        Note("Place the item in your backpack first."); return false;
+    }
+    UnitAny* item = BackpackItem(player, click.id);
+    if (!item || click.id == panel.slot.id) return false;
+    Slot& target = click.button == Button::Pick ? panel.held : panel.slot;
+    target = {click.id, item->pItemPath->dwPosX, item->pItemPath->dwPosY};
+    Note(click.button == Button::Pick ? "Place the item in the slot." :
+        "Imbue replaces all previous properties.");
+    return true;
+}
+
+// Only explicit confirmation can issue a one-use server permit.
 bool Activate(DWORD token, DWORD altar, Click click) {
     std::unique_lock<std::mutex> lock(panelMutex);
     if (!panel.active || panel.token != token || panel.altar != altar || !panel.ready) return false;
     if (panel.pending && (click.button != Button::Cancel || !panel.permit)) return false;
     if (click.button == Button::Cancel) { End(); Note("Cancelled. Your item was not changed."); return true; }
-    if (click.button == Button::Clear) { panel.slot = {}; Note("Choose an item from your backpack."); return true; }
+    if (click.button != Button::Confirm) return Offer(click);
+    const Slot slot = panel.slot;
+    if (panel.held.id != noItem || slot.id == noItem || D2CLIENT_GetCursorItem()) return false;
     UnitAny* player = D2CLIENT_GetPlayerUnit();
-    if (!player || player->dwUnitId != panel.player || D2CLIENT_GetCursorItem()) {
-        Note("Place the item in your backpack first."); return false;
-    }
-    const bool select = click.button == Button::Select;
-    UnitAny* item = BackpackItem(player, select ? click.id : panel.slot.id);
-    if (!item) { panel.slot = {}; Note("Select an item stored in your backpack."); return false; }
-    const Slot slot{item->dwUnitId, item->pItemPath->dwPosX, item->pItemPath->dwPosY};
-    if (select) {
-        panel.slot = slot;
-        wchar_t name[256]{};
-        D2CLIENT_GetItemName(item, name, _countof(name));
-        name[_countof(name) - 1] = 0;
-        name[wcscspn(name, L"\r\n")] = L'\0';
-        wcsncpy_s(panel.label, *name ? name : L"Selected backpack item", _TRUNCATE);
-        Note("Imbue replaces all previous properties.");
-        return true;
-    }
-    if (click.button != Button::Confirm) return false;
-    if (slot.x != panel.slot.x || slot.y != panel.slot.y) {
+    if (!player || player->dwUnitId != panel.player) return false;
+    UnitAny* item = BackpackItem(player, slot.id);
+    if (!item || slot.x != item->pItemPath->dwPosX || slot.y != item->pItemPath->dwPosY) {
         panel.slot = {}; Note("The item moved. Select it again."); return false;
     }
     BYTE packet[96] = {0x15, 1, 0};
@@ -99,42 +112,51 @@ bool Activate(DWORD token, DWORD altar, Click click) {
     return false;
 }
 
-constexpr int width = 296, height = 226;
-constexpr RECT slotBox{14, 65, width - 14, 111};
-constexpr RECT confirmBox{14, 185, 143, 212}, cancelBox{153, 185, width - 14, 212};
+// D2Client+9F460 draws the socket and both buttons in virtual coordinates.
+// Read the live layout so the controls track the game's resolution adjustments.
+constexpr RECT socketBox{123, 106, 212, 221}; // D2Client+A03AE and PD2+2C0FF0.
+RECT confirmBox, cancelBox;
+RECT ButtonRect(const BYTE* record) {
+    LONG bounds[4];
+    memcpy(bounds, record + 18, sizeof(bounds));
+    return {bounds[0], bounds[2], bounds[1] + 1, bounds[3] + 1};
+}
 bool Inside(const RECT& r, int x, int y) {
     return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
 }
 Click Target(int x, int y) {
-    if (x >= halfWidth) return {Button::Select, (x == hoverX && y == hoverY) ? hoverId : noItem};
-    x -= originX; y -= originY;
-    if (Inside(slotBox, x, y)) return {Button::Clear};
+    if (x >= halfWidth) return {Button::Pick, (x == hoverX && y == hoverY) ? hoverId : noItem};
+    if (Inside(socketBox, x, y)) return {Button::Place};
     if (Inside(confirmBox, x, y)) return {Button::Confirm};
     if (Inside(cancelBox, x, y)) return {Button::Cancel};
     return {};
+}
+void HandleMessage(MSG& msg) {
+    const UINT m = msg.message;
+    if (m == WM_LBUTTONDOWN) {
+        panel.pressed = Target(**Var_D2CLIENT_MouseX(), **Var_D2CLIENT_MouseY());
+    } else if (m == WM_LBUTTONUP) {
+        const Click start = std::exchange(panel.pressed, Click{});
+        const Click end = Target(**Var_D2CLIENT_MouseX(), **Var_D2CLIENT_MouseY());
+        if (panel.next.button == Button::None) {
+            if (start.button == end.button && start.id == end.id) panel.next = end;
+            else if (start.button == Button::Pick && end.button == Button::Place)
+                panel.next = {Button::Select, start.id};
+        }
+    } else if (m == WM_KEYUP && (msg.wParam == VK_ESCAPE || msg.wParam == VK_SPACE)) {
+        panel.next = {Button::Cancel};
+    }
+    // Consume both halves of each gesture; vanilla inventory must not also
+    // pick up, equip or drop the original behind the preview.
+    if ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST && m != WM_MOUSEMOVE) ||
+        (m >= WM_KEYFIRST && m <= WM_KEYLAST && m != WM_SYSKEYDOWN && m != WM_SYSKEYUP))
+        msg.message = WM_NULL;
 }
 LRESULT CALLBACK FilterMessage(int code, WPARAM removed, LPARAM param) {
     if (code == HC_ACTION && removed == PM_REMOVE) {
         auto* msg = reinterpret_cast<MSG*>(param);
         std::lock_guard<std::mutex> lock(panelMutex);
-        if (panel.active && msg->hwnd == window) {
-            const UINT m = msg->message;
-            if (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP) {
-                const Click hit = Target(**Var_D2CLIENT_MouseX(), **Var_D2CLIENT_MouseY());
-                if (m == WM_LBUTTONDOWN) panel.pressed = hit;
-                else {
-                    if (panel.next.button == Button::None && panel.pressed.button == hit.button &&
-                        panel.pressed.id == hit.id) panel.next = hit;
-                    panel.pressed = {};
-                }
-            }
-            if (m == WM_KEYUP && msg->wParam == VK_ESCAPE) panel.next = {Button::Cancel};
-            // Consume the entire native down/up gesture; nothing gets picked up,
-            // dropped, equipped, used, or issued as a world movement command.
-            if ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST && m != WM_MOUSEMOVE) ||
-                (m >= WM_KEYFIRST && m <= WM_KEYLAST && m != WM_SYSKEYDOWN && m != WM_SYSKEYUP))
-                msg->message = WM_NULL;
-        }
+        if (panel.active && msg->hwnd == window) HandleMessage(*msg);
     }
     return CallNextHookEx(nullptr, code, removed, param);
 }
@@ -148,6 +170,14 @@ void ClosePresentation(bool restoreBag = true) {
     presented = 0;
 }
 bool Present(DWORD token) {
+    client = reinterpret_cast<BYTE*>(GetModuleHandleW(L"D2Client.dll"));
+    if (!client || memcmp(client + 0x9F460, "\x81\xec\x60\x01\x00\x00\x56\xb9", 8) ||
+        memcmp(client + 0x6E930, "\x83\xec\x48\x57\x33\xc0\xb9\x12", 8) ||
+        memcmp(client + 0x6B5A0, "\x83\xec\x4c\x85\xdb\x55\x8b\x6c", 8) ||
+        !*reinterpret_cast<void**>(client + 0x11BC10) ||
+        *reinterpret_cast<void**>(client + 0x10B224) ||
+        *reinterpret_cast<DWORD*>(client + 0x10B214) ||
+        *reinterpret_cast<DWORD*>(client + 0xDECB0) != 2) return false;
     HWND hwnd = D2GFX_GetHwnd();
     DWORD process = 0;
     const DWORD thread = GetWindowThreadProcessId(hwnd, &process);
@@ -164,32 +194,35 @@ bool Present(DWORD token) {
     panel.ready = available && panel.active && panel.token == token;
     return panel.ready;
 }
-void Box(const RECT& r, int ox, int oy, int edge) {
-    const int left = ox + r.left, top = oy + r.top, right = ox + r.right, bottom = oy + r.bottom;
-    D2GFX_DrawRectangle(left, top, right, bottom, edge, 5);
-    D2GFX_DrawRectangle(left + 1, top + 1, right - 1, bottom - 1, 0, 5);
-}
-template <size_t N>
-void FitLines(const wchar_t* text, int available, wchar_t (&rows)[N][128]) {
-    for (auto& line : rows) {
-        line[0] = 0;
-        if (!*text) continue;
-        size_t count = 0, space = 0;
-        while (text[count] && count + 1 < _countof(line)) {
-            line[count] = text[count];
-            line[count + 1] = 0;
-            DWORD pixels = 0, file = 0;
-            D2WIN_GetTextWidthFileNo(line, &pixels, &file);
-            if (pixels > static_cast<DWORD>(available)) break;
-            if (line[count] == L' ') space = count;
-            ++count;
-        }
-        if (text[count] && space) count = space;
-        if (!count) return;
-        line[count] = 0;
-        text += count;
-        while (*text == L' ') ++text;
+// S14 +9FB00 measures an inventory cell at +6E930 and draws it via +6B5A0
+// (EBX = unit, callee pops x/y). Do not run its cursor-mode mutation.
+void DrawItem(UnitAny* item, int cx, int cy) {
+    using Measure = void (__stdcall*)(UnitAny*, int, int, int*, int*);
+    int w = 0, h = 0;
+    reinterpret_cast<Measure>(client + 0x6E930)(item, 0, 0, &w, &h);
+    if (!w || !h) return;
+    const int left = cx - w / 2, top = cy - h / 2;
+    const auto draw = client + 0x6B5A0;
+    __asm {
+        mov ebx, item
+        push top
+        push left
+        call draw
     }
+}
+
+void DrawReceptacle(Button pressed) {
+    auto& mode = *reinterpret_cast<DWORD*>(client + 0x10B210);
+    const DWORD previous = mode;
+    auto* buttons = client + 0xDEC60;
+    const BYTE accept = buttons[38], cancel = buttons[78];
+    mode = 0; // Horadric background, no NPC quest instructions.
+    buttons[38] = pressed == Button::Confirm;
+    buttons[78] = pressed == Button::Cancel;
+    reinterpret_cast<void (__cdecl*)()>(client + 0x9F460)();
+    buttons[38] = accept;
+    buttons[78] = cancel;
+    mode = previous;
 }
 } // namespace
 
@@ -200,7 +233,7 @@ void Open(DWORD player, DWORD altar, DWORD token) {
     if (!token || (panel.active && panel.token == token)) return;
     panel = {};
     panel.active = true; panel.player = player; panel.altar = altar; panel.token = token;
-    Note("Choose an item from your backpack.");
+    Note("Place an item in the Imbue Altar.");
     needsFrame.store(true, std::memory_order_release);
 }
 bool ConsumeSubmission(DWORD token, DWORD altar, DWORD item, DWORD x, DWORD y) {
@@ -238,7 +271,7 @@ void Tick() {
     if (presented && presented != token) ClosePresentation();
     if (!token) {
         if (success && D2CLIENT_GetPlayerUnit()) {
-            wchar_t message[] = L"Imbued! Your new rare item is in your backpack.";
+            wchar_t message[] = L"Imbued! Your new rare item is beside the altar.";
             D2CLIENT_PrintGameString(message, Gold);
         }
         return;
@@ -252,45 +285,36 @@ void Tick() {
 }
 void Draw() {
     if (!needsFrame.load(std::memory_order_acquire) || !presented) return;
-    const int hw = static_cast<int>(**Var_D2CLIENT_ScreenSizeX()) / 2;
-    const int x = (hw - width) / 2, y = (static_cast<int>(**Var_D2CLIENT_ScreenSizeY()) - height) / 2;
     const int mx = **Var_D2CLIENT_MouseX(), my = **Var_D2CLIENT_MouseY();
-    const UnitAny* hovered = **Var_D2CLIENT_SelectedInvItem();
-    static unsigned drawnRevision = 0;
-    static wchar_t names[1][128]{}, notes[4][128]{};
-    static wchar_t heading[64]{};
-    bool pending, selected, canCancel;
-    const DWORD font = D2WIN_SetTextSize(D2FONT_FONT8);
+    const auto* hovered = **Var_D2CLIENT_SelectedInvItem();
+    const auto* buttons = client + 0xDEC60;
+    Button pressed;
+    DWORD placed, held;
+    wchar_t message[256]{};
     {
         std::lock_guard<std::mutex> lock(panelMutex);
-        if (!panel.active || panel.token != presented) { D2WIN_SetTextSize(font); return; }
+        if (!panel.active || panel.token != presented) return;
         panel.rendered = true;
-        originX = x; originY = y; halfWidth = hw; hoverX = mx; hoverY = my;
+        hoverX = mx; hoverY = my;
+        halfWidth = static_cast<int>(**Var_D2CLIENT_ScreenSizeX()) / 2;
         hoverId = hovered && hovered->dwType == UNIT_ITEM ? hovered->dwUnitId : noItem;
-        pending = panel.pending; selected = panel.slot.id != noItem;
-        canCancel = !panel.pending || panel.permit;
-        if (drawnRevision != revision) {
-            wchar_t message[256]{};
-            MultiByteToWideChar(CP_UTF8, 0, panel.message, -1, message, _countof(message));
-            if (selected) swprintf_s(heading, L"Offering - Backpack (%lu, %lu)", panel.slot.x + 1, panel.slot.y + 1);
-            else wcscpy_s(heading, L"Offering");
-            FitLines(selected ? panel.label : L"Empty", width - 44, names);
-            FitLines(message, width - 28, notes);
-            drawnRevision = revision;
-        }
+        confirmBox = ButtonRect(buttons);
+        cancelBox = ButtonRect(buttons + 40);
+        pressed = panel.pressed.button;
+        placed = panel.slot.id;
+        held = pressed == Button::Pick ? panel.pressed.id : panel.held.id;
+        MultiByteToWideChar(CP_UTF8, 0, panel.message, -1, message, _countof(message));
     }
-    Box({0, 0, width, height}, x, y, 0xA8);
-    D2WIN_DrawText(L"Imbue Altar", x + 14, y + 23, Gold, 0);
-    D2WIN_DrawText(L"Select one item from your backpack.", x + 14, y + 45, White, 0);
-    Box(slotBox, x, y, selected ? 0xA8 : 0x76);
-    D2WIN_DrawText(heading, x + 22, y + 80, Gold, 0);
-    D2WIN_DrawText(names[0], x + 22, y + 100, selected ? White : Grey, 0);
-    for (int row = 0; row < 4 && *notes[row]; ++row)
-        D2WIN_DrawText(notes[row], x + 14, y + 132 + row * 12, Tan, 0);
-    Box(confirmBox, x, y, !pending && selected ? 0xA8 : 0x76);
-    Box(cancelBox, x, y, 0x76);
-    D2WIN_DrawText(L"Imbue", x + 54, y + 203, selected && !pending ? Gold : Grey, 0);
-    D2WIN_DrawText(L"Cancel", x + 193, y + 203, canCancel ? White : Grey, 0);
+    DrawReceptacle(pressed);
+    UnitAny* player = D2CLIENT_GetPlayerUnit();
+    const int cx = (socketBox.left + socketBox.right) / 2;
+    if (auto* item = BackpackItem(player, placed))
+        DrawItem(item, cx, (socketBox.top + socketBox.bottom) / 2);
+    if (auto* item = BackpackItem(player, held)) DrawItem(item, mx, my);
+    const DWORD font = D2WIN_SetTextSize(D2FONT_FONT8);
+    DWORD pixels = 0, file = 0;
+    D2WIN_GetTextWidthFileNo(message, &pixels, &file);
+    D2WIN_DrawText(message, std::max<int>(6, cx - int(pixels) / 2), 64, Gold, 0);
     D2WIN_SetTextSize(font);
 }
 void __declspec(naked) DrawIntercept() {
@@ -326,6 +350,14 @@ nlohmann::json Probe(const nlohmann::json& args) {
     bool ok = action == "status";
     DWORD token, altar, item = noItem;
     if (!ok && field("visit_token", token) && field("object_id", altar)) {
+        if (action == "click") {
+            Click hit;
+            {
+                std::lock_guard<std::mutex> lock(panelMutex);
+                hit = Target(hoverX, hoverY);
+            }
+            if (hit.button != Button::None) ok = Activate(token, altar, hit);
+        }
         if (action == "select" && field("item_id", item)) ok = Activate(token, altar, {Button::Select, item});
         if (action == "confirm") ok = Activate(token, altar, {Button::Confirm});
         if (action == "cancel") ok = Activate(token, altar, {Button::Cancel});
@@ -334,6 +366,7 @@ nlohmann::json Probe(const nlohmann::json& args) {
     return {{"ok", ok}, {"active", panel.active}, {"object_id", panel.altar}, {"visit_token", panel.token},
         {"has_item", panel.slot.id != noItem}, {"item_id", panel.slot.id == noItem ? 0u : panel.slot.id},
         {"input_ready", panel.active && panel.ready}, {"rendered", panel.rendered},
+        {"held_id", panel.held.id == noItem ? 0u : panel.held.id},
         {"pending", panel.pending}, {"success", panel.success}, {"message", panel.message}};
 }
 } // namespace RoguelikeImbuePanel

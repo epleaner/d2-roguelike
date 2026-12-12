@@ -1,5 +1,5 @@
-// S14 Patch #2 Objects.txt 205: altar token mt, InitFn 0. No quest initialization.
-constexpr int kImbueOperate = 14;
+// S14 Patch #2 Objects.txt 201 (mx): the shrine's white core disappears in opened mode.
+constexpr int kImbueOperate = 2;
 ContainerOperate stockAltarOperate = nullptr;
 DWORD lastImbueVisitToken = 0; // Server thread, process lifetime; never reuse a live or stale token.
 
@@ -7,7 +7,7 @@ json CreateImbueEvent(void* game, UnitAny* player, int level, ZoneSlot& zone,
     const RunLayout& layout) {
     if (lastImbueVisitToken == UINT32_MAX) return Failure("Imbue visit identity exhausted");
     json event = CreateSummitContainers(game, player, level, layout, zone.imbueAltarIds,
-        [&](unsigned) { return SummitContainerSpec{kImbueAltarClass, kImbueOperate, zone.imbueSpent, true}; },
+        [&](unsigned) { return SummitContainerSpec{kImbueAltarClass, kImbueOperate, zone.imbueSpent}; },
         "imbue_altar_spawned", "altars");
     if (!event.value("ok", false)) return event;
     zone.imbueVisitToken = ++lastImbueVisitToken;
@@ -33,7 +33,7 @@ int __fastcall OperateImbueAltar(ContainerOperation* op, int operation) {
     if (!op || !op->object || op->game != zoneGame || op->object->dwTxtFileNo != kImbueAltarClass)
         return stockAltarOperate(op, operation);
     const RunOwnedObject* owner = OwnedContainer(op);
-    if (!owner) return stockAltarOperate(op, operation); // Other class-205 objects and stashes are stock.
+    if (!owner) return stockAltarOperate(op, operation); // Natural shrines retain their original effect.
     if (operation != kImbueOperate || !AvailableImbueAltar(op, *owner)) return 0;
     RoguelikeImbuePanel::Open(owner->playerId, owner->unitId, zoneSlots[owner->area].imbueVisitToken);
     return 1;
@@ -42,9 +42,10 @@ int __fastcall OperateImbueAltar(ContainerOperation* op, int operation) {
 bool AttachImbueAltarOperator(BYTE* server) {
     // Pinned D2Game SHA-256 24b293b8…ef14f53. Same dispatcher/ABI as Summit racks.
     auto* slot = reinterpret_cast<ContainerOperate*>(server + 0x107BB8) + kImbueOperate;
-    const BYTE prefix[] = {0x57,0x8b,0xf9,0x8b,0x47,0x04,0x85,0xc0,0x74,0x0b};
-    if (!Readable(slot, sizeof(*slot)) || *slot != reinterpret_cast<ContainerOperate>(server + 0x6EC20) ||
-        !Readable(server + 0x6EC20, sizeof(prefix)) || memcmp(server + 0x6EC20, prefix, sizeof(prefix)))
+    const BYTE prefix[] = {0x83,0xec,0x14,0x56,0x8b,0xf1,0x8b,0x4e,0x08,0x57};
+    const BYTE* shrine = server + 0x6DA00;
+    if (!Readable(slot, sizeof(*slot)) || *slot != reinterpret_cast<ContainerOperate>(server + 0x6DA00) ||
+        !Readable(shrine, sizeof(prefix)) || memcmp(shrine, prefix, sizeof(prefix)))
         return false;
     stockAltarOperate = *slot;
     return DetourAttach(reinterpret_cast<void**>(&stockAltarOperate),

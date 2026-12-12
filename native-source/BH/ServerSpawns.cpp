@@ -505,7 +505,7 @@ bool AttachArmoryRackOperators(BYTE* server);
 bool IsArmoryRackClass(DWORD id);
 constexpr DWORD kEvilUrnClass = 466;
 bool AttachEvilUrnOperator(BYTE* server);
-constexpr DWORD kImbueAltarClass = 205;
+constexpr DWORD kImbueAltarClass = 201;
 bool AttachImbueAltarOperator(BYTE* server);
 constexpr DWORD kMalusClass = 108;
 bool AttachMalusOperator(BYTE* server);
