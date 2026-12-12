@@ -70,7 +70,7 @@ Except for magic find and monster experience, upgrade bonuses cap at depth 60.
 
 ## Roguelike items
 
-**Talisman of Transmutation** (`rrl`) rerolls one unopened portal. Right-click it, then click the portal you want to change.
+**Talisman of Transmutation** (`rrl`) rerolls one unopened portal at random. Right-click the Talisman to activate it, then click the portal you want to change.
 
 **Edicts** work the same way, but let you choose what the new offer focuses on:
 
