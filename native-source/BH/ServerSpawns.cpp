@@ -2273,7 +2273,7 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
     RoguelikeLoot::RerollEffect effect);
 struct ArenaLayouts {
     std::array<int, 255> ids{};
-    std::array<bool, 255> summit{}, tinyEncounter{};
+    std::array<bool, 255> summit{}, tinyEncounter{}, fortress{};
     std::array<std::uint64_t, 255> tiles{};
 };
 bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts);
@@ -4361,6 +4361,7 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
             {"monster_region_allocated", candidateRegion != nullptr}};
         entry["authored_map_tiles"] = layoutsVerified ? layouts.tiles[cave] : AuthoredMapTiles(*table, cave);
         entry["tiny_encounter_map"] = layoutsVerified && layouts.tinyEncounter[cave];
+        if (layoutsVerified && layouts.fortress[cave]) entry["fortress_map"] = true;
         entry["consumed"] = rolled;
         entry["magic_find"] = rolled ? json(zoneSlots[cave].magicFind) : json(nullptr);
         entry["run_level"] = rolled && zoneSlots[cave].depth ?
@@ -4696,6 +4697,18 @@ DWORD __stdcall ScopedArenaAct(DWORD level) {
     }
     return originalActLookup(level);
 }
+// D2Common #10476 sets the room's processed bit before returning the DS1
+// units. Keep that side effect, but never hand town presets to the server.
+using RoomPresets = PresetUnit* (__stdcall*)(Room1*);
+RoomPresets originalRoomPresets = nullptr;
+PresetUnit* __stdcall ArenaRoomPresets(Room1* room) {
+    PresetUnit* units = originalRoomPresets(room);
+    if (!units) return nullptr;
+    const DWORD level = room->pRoom2->pLevel->dwLevelNo;
+    if (level >= 138 && level <= 254 && zoneSlots[level].configured &&
+        zoneSlots[level].kind == Pending::ZoneKind::Imbue) return nullptr;
+    return units;
+}
 bool InstallArenaActLookup(std::string& error) {
     if (actLookupInstalled) return true;
     if (!LabProfile::VerifyCommon(error)) return false;
@@ -4742,6 +4755,13 @@ bool InstallArenaActLookup(std::string& error) {
         if (!ArenaBaseline(table->pLevelsTxt[level], level, table->dwMonStatsRecs)) {
             error = "expanded arena act profile differs at " + std::to_string(level); return false;
         }
+    BYTE* presets = reinterpret_cast<BYTE*>(common) + 0x3C020;
+    const BYTE prologue[] = {0x8b,0x44,0x24,0x04,0x85,0xc0,0x75,0x1f};
+    if (GetProcAddress(common, MAKEINTRESOURCEA(10476)) != reinterpret_cast<FARPROC>(presets) ||
+        !Readable(presets, sizeof(prologue)) || memcmp(presets, prologue, sizeof(prologue))) {
+        error = "unexpected room preset accessor"; return false;
+    }
+    originalRoomPresets = reinterpret_cast<RoomPresets>(presets);
     originalActLookup = reinterpret_cast<ActLookup>(const_cast<BYTE*>(entry));
     if (DetourTransactionBegin() != NO_ERROR) {
         error = "cannot begin scoped act lookup detour"; return false;
@@ -4771,6 +4791,8 @@ bool InstallArenaActLookup(std::string& error) {
     const DWORD endError = GetLastError();
     CloseHandle(snapshot);
     if (!ok || endError != ERROR_NO_MORE_FILES ||
+        DetourAttach(reinterpret_cast<void**>(&originalRoomPresets),
+            reinterpret_cast<void*>(ArenaRoomPresets)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalActLookup),
             reinterpret_cast<void*>(ScopedArenaAct)) != NO_ERROR) {
         DetourTransactionAbort();
@@ -4797,6 +4819,91 @@ bool UpdateLevelRow(LevelsTxt& row, const LevelsTxt& expected) {
     // The write already occurred; never claim a successful configuration.
     return false;
 }
+// The Abyss uses same-act travel. That can skip D2Client's normal palette
+// transition, leaving Fortress shadow index 225 bright pink in Act I.
+using LoadActPalette = BOOL (__fastcall*)(BYTE);
+LoadActPalette FortressPaletteLoader() {
+    const HMODULE win = GetModuleHandleA("D2Win.dll");
+    if (!win) return nullptr;
+    auto* entry = reinterpret_cast<BYTE*>(GetProcAddress(win, MAKEINTRESOURCEA(10065)));
+    constexpr BYTE signature[] = {0x81,0xec,0x08,0x02,0,0,0x56,0x0f,0xb6,0xf1,0x46};
+    if (entry != reinterpret_cast<BYTE*>(win) + 0xF2D0 ||
+        !Readable(entry, sizeof(signature)) || memcmp(entry, signature, sizeof(signature)))
+        return nullptr;
+    return reinterpret_cast<LoadActPalette>(entry);
+}
+void UpdateFortressPalette(int level) {
+    static bool active = false; // client thread only
+    const bool entering = level >= 138 && level <= 254 && zoneSlots[level].configured &&
+        zoneSlots[level].kind == Pending::ZoneKind::Imbue;
+    if (entering == active) return;
+    if (!IsGameReady()) { active = false; return; }
+    if (!PortalArea(D2CLIENT_GetPlayerUnit(), level)) return;
+    if (auto load = FortressPaletteLoader()) {
+        load(entering ? 3 : 0);
+        active = entering;
+    }
+}
+// Reference the installed town preset only after an unused destination is
+// committed to Imbue. Never change level 103, Act routing, links or offsets.
+struct FortressBinding {
+    DWORD level, index;
+    BYTE* definitions;
+    BYTE* presets;
+    std::array<DWORD, 0x9C / 4> definition, activeDefinition;
+    std::array<DWORD, 0x1B0 / 4> preset, activePreset;
+};
+std::vector<FortressBinding> fortressBindings;
+bool PrepareFortress(const sgptDataTable& table, DWORD level, FortressBinding& binding) {
+    using namespace RoguelikeSummitGeometry;
+    const BYTE* town = nullptr;
+    const BYTE* target = nullptr;
+    for (DWORD i = 0; i < table.dwLvlPrestRecs; ++i) {
+        const BYTE* row = table.pLvlPrest + i * 0x1B0;
+        const DWORD id = *reinterpret_cast<const DWORD*>(row + 4);
+        if (id == 103) town = row;
+        if (id == level) { target = row; binding.index = i; }
+    }
+    if (!town || !target || level < 138 || level > 254 ||
+        memcmp(town + 0x44, kFortressPath.data(), kFortressPath.size() + 1) ||
+        *reinterpret_cast<const DWORD*>(town + 0x1AC) != 127 ||
+        !Readable(table.pLvlDefs + 103 * 0x9C, 0x9C)) return false;
+    binding.level = level;
+    binding.definitions = table.pLvlDefs;
+    binding.presets = table.pLvlPrest;
+    memcpy(binding.definition.data(), table.pLvlDefs + level * 0x9C, 0x9C);
+    memcpy(binding.preset.data(), target, 0x1B0);
+    auto& def = binding.activeDefinition = binding.definition;
+    const auto* source = reinterpret_cast<const DWORD*>(table.pLvlDefs + 103 * 0x9C);
+    if (source[3] != kFortressWidth || source[6] != kFortressHeight || source[13] != 26)
+        return false;
+    std::copy_n(source + 3, 6, def.begin() + 3);
+    def[13] = source[13]; // LevelType selects the installed Act IV DT1s.
+    def[0x88 / 4] = source[0x88 / 4]; // ambient light
+    def[0x98 / 4] = source[0x98 / 4]; // LOS
+    auto& preset = binding.activePreset;
+    memcpy(preset.data(), town, 0x1B0);
+    preset[0] = binding.preset[0];
+    preset[1] = level;
+    preset[10] = kFortressWidth;
+    preset[11] = kFortressHeight;
+    preset[12] = 0; // no town automap or scan markers
+    preset[13] = 0;
+    return true;
+}
+bool FortressRowsOwned(const sgptDataTable& table, const FortressBinding& b) {
+    if (table.pLvlDefs != b.definitions || table.pLvlPrest != b.presets ||
+        b.index >= table.dwLvlPrestRecs) return false;
+    const auto* def = table.pLvlDefs + b.level * 0x9C;
+    const auto* preset = table.pLvlPrest + b.index * 0x1B0;
+    return Readable(def, 0x9C) && Readable(preset, 0x1B0) &&
+        (!memcmp(def, b.activeDefinition.data(), 0x9C) || !memcmp(def, b.definition.data(), 0x9C)) &&
+        (!memcmp(preset, b.activePreset.data(), 0x1B0) || !memcmp(preset, b.preset.data(), 0x1B0));
+}
+void SetFortressRows(const FortressBinding& b, bool active) {
+    memcpy(b.definitions + b.level * 0x9C, (active ? b.activeDefinition : b.definition).data(), 0x9C);
+    memcpy(b.presets + b.index * 0x1B0, (active ? b.activePreset : b.preset).data(), 0x1B0);
+}
 bool RestoreOwnedZoneRows(std::string& error, void* currentGame,
     std::string_view currentEpoch) {
     if (!zoneRows) return true;
@@ -4815,6 +4922,11 @@ bool RestoreOwnedZoneRows(std::string& error, void* currentGame,
         // or write the stale address, which may already contain unrelated data.
         return true;
     }
+    for (const auto& binding : fortressBindings) {
+        if (!FortressRowsOwned(*tables, binding)) {
+            error = "prior Imbue map rows changed unexpectedly"; return false;
+        }
+    }
     for (int i = 13; i <= 254; ++i) {
         const ZoneSlot& slot = zoneSlots[i];
         if (!slot.configured) continue;
@@ -4832,6 +4944,7 @@ bool RestoreOwnedZoneRows(std::string& error, void* currentGame,
             error = "cannot restore prior game's cave row"; return false;
         }
     }
+    for (const auto& binding : fortressBindings) SetFortressRows(binding, false);
     return true;
 }
 bool ResetZoneRows(std::string& error, void* currentGame,
@@ -4853,6 +4966,7 @@ bool ResetZoneRows(std::string& error, void* currentGame,
         }
         if (!ReleaseSummitRoomLeases(zone, error)) return false;
     }
+    fortressBindings.clear();
     zoneSlots = {};
     for (auto& room : treasureTowerGuids)
         for (auto& guid : room) guid.store(0, std::memory_order_release);
@@ -6174,6 +6288,17 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     const int originalLevel = *reinterpret_cast<int*>(region + 0x2dc);
     const int originalBaseLevel = *reinterpret_cast<int*>(region + 0x2e0);
     LevelsTxt replacement = row;
+    FortressBinding fortress;
+    if (zone.kind == Pending::ZoneKind::Imbue) {
+        if (!FortressPaletteLoader() || !PrepareFortress(*table, zone.level, fortress))
+            return Failure("installed Act IV Fortress preset unavailable");
+        replacement.nPal = 3;
+        replacement.nIsInside = 0;
+        replacement.nWaypoint = 255;
+        replacement.dwThemes = 0;
+        memset(replacement.nObjGroup, 0, sizeof(replacement.nObjGroup));
+        memset(replacement.nObjPrb, 0, sizeof(replacement.nObjPrb));
+    }
     replacement.dwNumMon = ordinary && !zone.resumeCleared ?
         zone.monsterClassCount * 0x01010101 : 0;
     for (unsigned difficulty = 0; difficulty < 3; ++difficulty) {
@@ -6231,6 +6356,10 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
         if (!UpdateLevelRow(row, slot.original))
             return Failure("native map context rejected and row restoration is uncertain: " + imageError);
         return Failure("native map context rejected: " + imageError);
+    }
+    if (zone.kind == Pending::ZoneKind::Imbue) {
+        fortressBindings.push_back(fortress);
+        SetFortressRows(fortress, true);
     }
     slot.magicFind = zone.magicFind;
     slot.depth = zone.depth;
@@ -12239,6 +12368,8 @@ bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts) {
         layouts.tiles[level] = tiles;
         layouts.summit[level] = width == RoguelikeSummitGeometry::kWidthTiles &&
             height == RoguelikeSummitGeometry::kHeightTiles && RoguelikeSummitGeometry::CompiledSummitPreset(file);
+        layouts.fortress[level] = width == RoguelikeSummitGeometry::kFortressWidth &&
+            height == RoguelikeSummitGeometry::kFortressHeight && file == RoguelikeSummitGeometry::kFortressPath;
         layouts.tinyEncounter[level] = tiles <= 144 &&
             RoguelikeSummitGeometry::CompiledTinyEncounterPreset(file, width, height);
         if (match == files.begin() + count) files[count++] = file;
@@ -12249,6 +12380,8 @@ bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts) {
 
 bool EventLayoutMatches(const ArenaLayouts& layouts, int level, Pending::ZoneKind kind, bool legacySummit) {
     if (kind == Pending::ZoneKind::Forge) return layouts.summit[level];
+    if (kind == Pending::ZoneKind::Imbue && zoneSlots[level].configured)
+        return layouts.fortress[level];
     return ImmediateThreeChoices(kind) &&
         (legacySummit ? layouts.summit[level] : layouts.tinyEncounter[level]);
 }
@@ -13389,6 +13522,7 @@ void SettleRunFrame() {
     FlushRemainingMonstersChat();
     RequestRunAuraPulse();
     const int level = runStage.load(std::memory_order_acquire);
+    UpdateFortressPalette(level);
     if (runResume.active) {
         if (resumeIntoSummitHunt.load(std::memory_order_acquire)) {
             RequestServerSettlement();

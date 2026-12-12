@@ -28,7 +28,7 @@ Each Sanctuary has five shrines—experience, stamina, skill, and two random shr
 
 ### Optional encounters
 
-From depth 5, portals to the Armory, Evil Urns, Imbue, Horadric Malus, and Treasure Fallen can appear. Newly opened encounters of these five types use only tiny maps. Each has three onward portals ready on entry; you can leave without collecting its reward.
+From depth 5, portals to the Armory, Evil Urns, Imbue, Horadric Malus, and Treasure Fallen can appear. Imbue always opens in the Pandemonium Fortress, empty except for the altar and three onward portals. There are no townsfolk or waypoint. The other four encounters use tiny maps. All five let you leave without collecting the reward.
 
 **Armory.** Four weapon racks face a parallel row of four armor stands. Each can be used once and drops 2–5 identified rares of its own type. The affixes are random and level-appropriate: an item takes up to three legal prefixes and three legal suffixes, with the best roll within each selected affix’s range. This does not guarantee the highest affix tier.
 

@@ -16,6 +16,8 @@ constexpr bool CompiledSummitPreset(std::string_view file) noexcept {
     return file == "DATA\\GLOBAL\\TILES\\Expansion\\mountaintop\\RogC-arreattop.ds1";
 }
 
+constexpr std::string_view kFortressPath = "DATA\\GLOBAL\\TILES\\Act4\\Fort\\Fortress.ds1";
+constexpr int kFortressWidth = 32, kFortressHeight = 24;
 constexpr int kWidthTiles = 20;
 constexpr int kHeightTiles = 28;
 constexpr int kSubtilesPerTile = 5;
@@ -55,7 +57,10 @@ constexpr bool WorldCenter(int levelX, int levelY, int levelWidth,
     int levelHeight, Tile& center) noexcept {
     if (levelX < 0 || levelY < 0) return false;
     Tile offset{kCircleX, kCircleY};
-    if (levelWidth != kWidthTiles || levelHeight != kHeightTiles) {
+    if (levelWidth == kFortressWidth && levelHeight == kFortressHeight) {
+        // The open hall between the two eastern stairheads.
+        offset = {90, 45};
+    } else if (levelWidth != kWidthTiles || levelHeight != kHeightTiles) {
         const auto* preset = TinyPresetForSize(levelWidth, levelHeight);
         if (!preset) return false;
         offset = preset->landing;
