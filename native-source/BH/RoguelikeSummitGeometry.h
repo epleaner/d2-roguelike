@@ -28,18 +28,34 @@ struct Tile { int x, y; };
 
 // Installed S14 town presets. Lut Gholein normally lets its outdoor
 // generator select an entrance; use the west variant (File2) explicitly.
-struct TownPreset {
+struct EventPreset {
     unsigned level, width, height, type, mask, fileIndex;
     std::string_view path;
     Tile plaza;
+    unsigned module = 0; // A maze piece has a Def but no LevelId of its own.
 };
-inline constexpr std::array<TownPreset, 5> kTowns{{
+inline constexpr std::array<EventPreset, 5> kTowns{{
     {1, 56, 40, 1, 1983, 0, "DATA\\GLOBAL\\TILES\\Act1\\Town\\TownN1.ds1", {140, 55}},
     {40, 56, 56, 12, 8191, 1, "DATA\\GLOBAL\\TILES\\Act2\\Town\\LutW.ds1", {100, 142}},
-    {75, 64, 48, 20, 1023, 0, "DATA\\GLOBAL\\TILES\\Act3\\Docktown\\DockTown3.ds1", {92, 94}},
+    {75, 64, 48, 20, 1023, 0, "DATA\\GLOBAL\\TILES\\Act3\\Docktown\\DockTown3.ds1", {225, 110}},
     {103, kFortressWidth, kFortressHeight, 26, 127, 0, kFortressPath, {90, 30}},
     {109, 40, 40, 29, 1048575, 0, "DATA\\GLOBAL\\TILES\\Expansion\\Town\\townWest.ds1", {87, 128}},
 }};
+
+inline constexpr EventPreset kBarracks{28, 10, 14, 7, 75, 0,
+    "DATA\\GLOBAL\\TILES\\Act1\\Barracks\\BarWForge.ds1", {21, 42}, 202};
+inline constexpr EventPreset kPalace{50, 16, 19, 14, 79, 0,
+    "DATA\\GLOBAL\\TILES\\Act2\\Palace\\Harem2.ds1", {42, 21}};
+inline constexpr EventPreset kCourtyard{81, 16, 16, 22, 4095, 0,
+    "DATA\\GLOBAL\\TILES\\Act3\\Kurast\\MetroTemple2.ds1", {51, 51}, 647};
+constexpr EventPreset At(EventPreset preset, Tile plaza) noexcept {
+    preset.plaza = plaza;
+    return preset;
+}
+inline constexpr EventPreset kSmithy = At(kTowns[4], {137, 64});
+inline constexpr EventPreset kImbueHall = At(kTowns[3], {90, 45});
+inline constexpr EventPreset kVaught{124, 84, 84, 32, 1, 0,
+    "DATA\\GLOBAL\\TILES\\Expansion\\wildtemple\\NihlE.ds1", {37, 211}};
 
 // These shipped DS1s each have a different footprint. Their centers are in
 // *game subtiles*, chosen on walkable floor with room for the three exits and
@@ -69,10 +85,13 @@ constexpr bool Same(Tile a, Tile b) noexcept {
     return a.x == b.x && a.y == b.y;
 }
 constexpr bool WorldCenter(int levelX, int levelY, int levelWidth,
-    int levelHeight, Tile& center) noexcept {
+    int levelHeight, Tile& center, const EventPreset* event = nullptr) noexcept {
     if (levelX < 0 || levelY < 0) return false;
     Tile offset{kCircleX, kCircleY};
-    if (levelWidth == kFortressWidth && levelHeight == kFortressHeight) {
+    if (event) {
+        if (levelWidth != int(event->width) || levelHeight != int(event->height)) return false;
+        offset = event->plaza;
+    } else if (levelWidth == kFortressWidth && levelHeight == kFortressHeight) {
         // The open hall between the two eastern stairheads.
         offset = {90, 45};
     } else if (levelWidth != kWidthTiles || levelHeight != kHeightTiles) {
@@ -87,9 +106,10 @@ constexpr bool WorldCenter(int levelX, int levelY, int levelWidth,
     return true;
 }
 constexpr bool Center(int levelX, int levelY, int levelWidth, int levelHeight,
-    int roomX, int roomY, int roomWidth, int roomHeight, Tile& center) noexcept {
+    int roomX, int roomY, int roomWidth, int roomHeight, Tile& center,
+    const EventPreset* event = nullptr) noexcept {
     Tile mapped{};
-    if (!WorldCenter(levelX, levelY, levelWidth, levelHeight, mapped) ||
+    if (!WorldCenter(levelX, levelY, levelWidth, levelHeight, mapped, event) ||
         roomWidth <= 0 || roomHeight <= 0 ||
         roomX < levelX || roomY < levelY ||
         int64_t(roomX) + roomWidth > int64_t(levelX) + levelWidth ||
@@ -110,7 +130,11 @@ constexpr std::array<Tile, 3> Triangle(Tile center) noexcept {
         {center.x + kTomeOffsets[1].x, center.y + kTomeOffsets[1].y},
         {center.x + kTomeOffsets[2].x, center.y + kTomeOffsets[2].y}}};
 }
-constexpr std::array<Tile, 3> PortalTriangle(Tile center) noexcept {
+constexpr std::array<Tile, 3> PortalTriangle(Tile center, const EventPreset* preset = nullptr) noexcept {
+    // The smithy has open paving below the two display rows, not beside them.
+    if (preset == &kSmithy)
+        return {{{center.x + 6, center.y + 14}, {center.x + 10, center.y + 10},
+                 {center.x + 14, center.y + 6}}};
     auto vertices = Triangle(center);
     for (auto& tile : vertices)
         tile = {center.x - (tile.x - center.x), center.y - (tile.y - center.y)};

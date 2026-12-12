@@ -16,7 +16,7 @@ bool PlanSummitContainers(Room1* current, UnitAny* player, int level, RunLayout&
         center = {guard->x, guard->y};
         layout.actors[count] = *guard; // Also certify an approach to the live guard.
     } else if (!RoguelikeSummitGeometry::WorldCenter(area->dwPosX, area->dwPosY,
-            area->dwSizeX, area->dwSizeY, center)) return false;
+            area->dwSizeX, area->dwSizeY, center, zoneSlots[level].preset)) return false;
     ChoiceFloor floor;
     const RunTile entry{player->pPath->xPos, player->pPath->yPos};
     if (!BuildChoiceFloor(area, entry, floor)) return false;

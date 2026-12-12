@@ -215,6 +215,7 @@ struct ZoneSlot {
     bool testOnly = false;
     bool legacySummit = false;
     int townAct = 0;
+    const RoguelikeSummitGeometry::EventPreset* preset = nullptr;
     bool merchantRoleOverride = false;
     std::array<int, 3> merchantRoleClasses{};
     RoguelikeAffixes::Roll affixes{};
@@ -2278,7 +2279,7 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
     RoguelikeLoot::RerollEffect effect);
 struct ArenaLayouts {
     std::array<int, 255> ids{};
-    std::array<bool, 255> summit{}, tinyEncounter{}, fortress{};
+    std::array<bool, 255> summit{}, tinyEncounter{}, fortress{}, eventPreset{};
     std::array<std::uint64_t, 255> tiles{};
 };
 bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts);
@@ -4367,6 +4368,8 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
         entry["authored_map_tiles"] = layoutsVerified ? layouts.tiles[cave] : AuthoredMapTiles(*table, cave);
         entry["tiny_encounter_map"] = layoutsVerified && layouts.tinyEncounter[cave];
         if (layoutsVerified && layouts.fortress[cave]) entry["fortress_map"] = true;
+        if (rolled && layoutsVerified && layouts.eventPreset[cave])
+            entry["event_map"] = zoneSlots[cave].preset->path.data();
         if (rolled && zoneSlots[cave].kind == Pending::ZoneKind::Merchant)
             entry["market_act"] = zoneSlots[cave].townAct;
         entry["consumed"] = rolled;
@@ -4716,6 +4719,27 @@ PresetUnit* __stdcall ArenaRoomPresets(Room1* room) {
         zoneSlots[level].townAct) return nullptr;
     return units;
 }
+// Vaught's two visible stair tiles request the campaign warp overlay even
+// with Vis cleared. The base floor has already been drawn. Omit only that
+// overlay for our disconnected Vaught; stock rooms keep the native lookup.
+void* originalWarpOverlay = nullptr;
+bool __stdcall IsIsolatedVaught(Room2* room) {
+    const DWORD level = room->pLevel->dwLevelNo;
+    return level < zoneSlots.size() && zoneSlots[level].configured &&
+        zoneSlots[level].preset == &RoguelikeSummitGeometry::kVaught;
+}
+// S14 D2Common+69360: Room2 in EDI, three callee-cleaned arguments, void.
+__declspec(naked) void ArenaWarpOverlay() {
+    __asm {
+        push edi
+        call IsIsolatedVaught
+        test al, al
+        jz campaign
+        ret 12
+    campaign:
+        jmp dword ptr [originalWarpOverlay]
+    }
+}
 bool InstallArenaActLookup(std::string& error) {
     if (actLookupInstalled) return true;
     if (!LabProfile::VerifyCommon(error)) return false;
@@ -4768,6 +4792,13 @@ bool InstallArenaActLookup(std::string& error) {
         !Readable(presets, sizeof(prologue)) || memcmp(presets, prologue, sizeof(prologue))) {
         error = "unexpected room preset accessor"; return false;
     }
+    BYTE* overlay = reinterpret_cast<BYTE*>(common) + 0x69360;
+    const BYTE warpCode[] = {0x8b,0x47,0x58,0x8b,0x90,0xd0,0x01,0x00,0x00,
+        0x8b,0x80,0xb4,0x01,0x00,0x00};
+    if (!Readable(overlay, sizeof(warpCode)) || memcmp(overlay, warpCode, sizeof(warpCode))) {
+        error = "unexpected warp overlay loader"; return false;
+    }
+    originalWarpOverlay = overlay;
     originalRoomPresets = reinterpret_cast<RoomPresets>(presets);
     originalActLookup = reinterpret_cast<ActLookup>(const_cast<BYTE*>(entry));
     if (DetourTransactionBegin() != NO_ERROR) {
@@ -4798,6 +4829,7 @@ bool InstallArenaActLookup(std::string& error) {
     const DWORD endError = GetLastError();
     CloseHandle(snapshot);
     if (!ok || endError != ERROR_NO_MORE_FILES ||
+        DetourAttach(&originalWarpOverlay, reinterpret_cast<void*>(ArenaWarpOverlay)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalRoomPresets),
             reinterpret_cast<void*>(ArenaRoomPresets)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalActLookup),
@@ -4860,19 +4892,37 @@ struct TownBinding {
     std::array<DWORD, 0x1B0 / 4> preset, activePreset;
 };
 std::vector<TownBinding> townBindings;
-bool PrepareTown(const sgptDataTable& table, DWORD level, int act, TownBinding& binding) {
+bool NeedsExtendedSlot(Pending::ZoneKind kind) {
+    using Kind = Pending::ZoneKind;
+    return kind == Kind::Merchant || kind == Kind::Chest || kind == Kind::Shrine;
+}
+const RoguelikeSummitGeometry::EventPreset* EventMap(const Pending::Zone& zone) {
     using namespace RoguelikeSummitGeometry;
-    if (act < 1 || act > 5 || level < 138 || level > 254 ||
+    using Kind = Pending::ZoneKind;
+    switch (zone.kind) {
+    case Kind::Merchant: return zone.marketAct >= 1 && zone.marketAct <= 5 ? &kTowns[zone.marketAct - 1] : nullptr;
+    case Kind::Armory: return &kSmithy;
+    case Kind::EvilUrns: return &kVaught;
+    case Kind::Malus: return &kBarracks;
+    case Kind::Chest: return &kPalace;
+    case Kind::Shrine: return &kCourtyard;
+    case Kind::Imbue: return &kImbueHall;
+    default: return nullptr;
+    }
+}
+bool PrepareEventMap(const sgptDataTable& table, DWORD level,
+    const RoguelikeSummitGeometry::EventPreset& spec, TownBinding& binding) {
+    if (level < 138 || level > 254 ||
         !table.pLvlDefs || !table.pLvlPrest || table.dwLvlPrestRecs > 8192 ||
         !Readable(table.pLvlPrest, table.dwLvlPrestRecs * 0x1B0) ||
         !Readable(table.pLvlDefs, 255 * 0x9C)) return false;
-    const auto& spec = kTowns[act - 1];
     const BYTE* town = nullptr;
     const BYTE* target = nullptr;
     for (DWORD i = 0; i < table.dwLvlPrestRecs; ++i) {
         const BYTE* row = table.pLvlPrest + i * 0x1B0;
         const DWORD id = *reinterpret_cast<const DWORD*>(row + 4);
-        if (id == spec.level) town = row;
+        if (spec.module ? !id && *reinterpret_cast<const DWORD*>(row) == spec.module :
+                id == spec.level) town = row;
         if (id == level) { target = row; binding.index = i; }
     }
     if (!town || !target ||
@@ -4886,20 +4936,27 @@ bool PrepareTown(const sgptDataTable& table, DWORD level, int act, TownBinding& 
     memcpy(binding.preset.data(), target, 0x1B0);
     auto& def = binding.activeDefinition = binding.definition;
     const auto* source = reinterpret_cast<const DWORD*>(table.pLvlDefs + spec.level * 0x9C);
-    if (source[3] != spec.width || source[6] != spec.height || source[13] != spec.type)
-        return false;
-    std::copy_n(source + 3, 6, def.begin() + 3);
-    // The original 44x45 slot pitch cannot contain the larger towns.
+    const auto* shape = spec.module ? reinterpret_cast<const DWORD*>(town) : source;
+    if (shape[spec.module ? 10 : 3] != spec.width || shape[spec.module ? 11 : 6] != spec.height ||
+        source[13] != spec.type) return false;
+    std::fill_n(def.begin() + 3, 3, spec.width);
+    std::fill_n(def.begin() + 6, 3, spec.height);
+    // Fit 84x84 Vaught slots above the Catacombs and keep automap 4*(x+y)+24 signed-16.
     if (spec.width > 44 || spec.height > 45) {
         const DWORD slot = level - 138;
-        def[9] = 3600 + slot % 12 * 72;
-        def[10] = 3000 + slot / 12 * 64;
+        def[9] = 3600 + slot % 12 * 96;
+        def[10] = 2200 + slot / 12 * 96;
     }
     def[13] = source[13];
     // Lut Gholein's sewer tiles require their warp art even with no links.
     std::fill_n(def.begin() + 0x48 / 4, 8, 0);
     std::copy_n(source + 0x68 / 4, 8, def.begin() + 0x68 / 4);
     def[0x88 / 4] = source[0x88 / 4]; // ambient light
+    // Both dungeons normally rely on the player's light radius. Keep the
+    // stand and the full ring of urns visible from the encounter entrance.
+    if (spec.level == RoguelikeSummitGeometry::kBarracks.level ||
+        spec.level == RoguelikeSummitGeometry::kVaught.level)
+        def[0x88 / 4] = (def[0x88 / 4] & 0xffffff00u) | 112u;
     def[0x98 / 4] = source[0x98 / 4]; // LOS
     auto& preset = binding.activePreset;
     memcpy(preset.data(), town, 0x1B0);
@@ -6311,12 +6368,15 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     const int originalBaseLevel = *reinterpret_cast<int*>(region + 0x2e0);
     LevelsTxt replacement = row;
     TownBinding town;
-    const int townAct = zone.kind == Pending::ZoneKind::Imbue ? 4 : zone.marketAct;
-    if (townAct) {
-        if (!TownPaletteLoader() || !PrepareTown(*table, zone.level, townAct, town))
-            return Failure("installed town preset or palette unavailable");
-        replacement.nPal = static_cast<BYTE>(townAct - 1);
-        replacement.nIsInside = 0;
+    const auto* preset = EventMap(zone);
+    if (!preset && zone.kind == Pending::ZoneKind::Merchant) return Failure("missing Market act");
+    if (preset) {
+        if (!TownPaletteLoader() || !PrepareEventMap(*table, zone.level, *preset, town))
+            return Failure("installed event preset or palette unavailable");
+        const auto& sourceRow = table->pLevelsTxt[preset->level];
+        if (sourceRow.nPal > 4) return Failure("invalid event palette");
+        replacement.nPal = sourceRow.nPal;
+        replacement.nIsInside = sourceRow.nIsInside;
         replacement.nWaypoint = 255;
         replacement.dwThemes = 0;
         memset(replacement.nObjGroup, 0, sizeof(replacement.nObjGroup));
@@ -6380,11 +6440,12 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
             return Failure("native map context rejected and row restoration is uncertain: " + imageError);
         return Failure("native map context rejected: " + imageError);
     }
-    if (townAct) {
+    if (preset) {
         townBindings.push_back(town);
         SetTownRows(town, true);
     }
-    slot.townAct = townAct;
+    slot.preset = preset;
+    slot.townAct = preset ? replacement.nPal + 1 : 0;
     slot.magicFind = zone.magicFind;
     slot.depth = zone.depth;
     slot.densityBaseline = zone.densityBaseline;
@@ -6689,7 +6750,10 @@ bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
     for (const size_t cell : queue) {
         const int x = map->dwPosGameX + int(cell % map->dwSizeGameX);
         const int y = map->dwPosGameY + int(cell / map->dwSizeGameX);
-        if (actorCount == 4 && (std::abs(x - entry.x) > 12 || std::abs(y - entry.y) > 12))
+        // Keep the whole event in its courtyard or chamber, even when
+        // the same Room1 also spans a distant corridor or another hall.
+        if ((actorCount == 4 || safeChestActors) &&
+            (std::abs(x - entry.x) > 12 || std::abs(y - entry.y) > 12))
             continue;
         if (!RunCandidateFree(map, occupied, x, y)) continue;
         candidates.push_back({x, y});
@@ -6802,7 +6866,7 @@ bool SummitCenter(Room1* room, int level, RunTile& center) {
     if (!RoguelikeSummitGeometry::Center(
             area->dwPosX, area->dwPosY, area->dwSizeX, area->dwSizeY,
             metadata->dwPosX, metadata->dwPosY,
-            metadata->dwSizeX, metadata->dwSizeY, authored))
+            metadata->dwSizeX, metadata->dwSizeY, authored, zoneSlots[level].preset))
         return false;
     center = {authored.x, authored.y};
     return true;
@@ -7026,33 +7090,39 @@ bool FindSummitLanding(Room1* room, const RunTile& center, RunTile& landing) {
     }
     return false;
 }
-bool PrepareMarketRoom(UnitAny* player, ActMisc* misc, int level, ZoneSlot& zone,
+bool PrepareSummitRooms(Act* act, int level, Level* area, ZoneSlot& zone,
+    Room1*& centerRoom, RunTile& center, RunTile& landing, std::string& error);
+bool PrepareEventRoom(UnitAny* player, ActMisc* misc, int level, ZoneSlot& zone,
     Room1*& room, RunTile& landing, std::string& error) {
     // #10816 searches around a campaign warp before returning a room. With
     // no warp it can halt on a blocked map midpoint. Initialize the level
     // directly, then activate only the room containing our authored plaza.
     TargetStatus status;
     if (!TargetUnused(player, level, &status) || !SummitRoomDataBindings(error)) {
-        if (error.empty()) error = "Market destination is already generated";
+        if (error.empty()) error = "event destination is already generated";
         return false;
     }
     Level* area = status.target ? status.target : D2COMMON_GetLevel(misc, level);
     if (!Readable(area, sizeof(Level)) || area->pMisc != misc ||
         area->dwLevelNo != static_cast<DWORD>(level)) {
-        error = "Market level allocation failed";
+        error = "event level allocation failed";
         return false;
     }
     D2COMMON_InitLevel(area);
-    const auto& town = RoguelikeSummitGeometry::kTowns[zone.townAct - 1];
+    if (SummitEvent(zone.kind)) {
+        RunTile center{};
+        return PrepareSummitRooms(misc->pAct, level, area, zone, room, center, landing, error);
+    }
+    const auto& town = *zone.preset;
     if (area->dwSizeX != town.width || area->dwSizeY != town.height) {
-        error = "generated Market dimensions differ from the installed town";
+        error = "generated event dimensions differ from installed preset";
         return false;
     }
     const RunTile plaza{int(area->dwPosX) * 5 + town.plaza.x,
                         int(area->dwPosY) * 5 + town.plaza.y};
     if (AcquireSummitRoom(misc->pAct, level, area, plaza.x / 5, plaza.y / 5, zone, room, error) &&
         FindSummitLanding(room, plaza, landing)) return true;
-    if (error.empty()) error = "Market plaza has no walkable landing";
+    if (error.empty()) error = "event plaza has no walkable landing";
     AppendForgeLeaseReleaseError(zone, error);
     return false;
 }
@@ -7061,7 +7131,7 @@ bool PrepareSummitRooms(Act* act, int level, Level* area, ZoneSlot& zone,
     RoguelikeSummitGeometry::Tile authored{};
     if (!Readable(area, sizeof(Level)) || !ConfiguredEventMapBound(level, area) ||
         !RoguelikeSummitGeometry::WorldCenter(area->dwPosX, area->dwPosY,
-            area->dwSizeX, area->dwSizeY, authored)) {
+            area->dwSizeX, area->dwSizeY, authored, zone.preset)) {
         error = "authenticated Summit geometry is invalid";
         return false;
     }
@@ -7090,7 +7160,7 @@ bool PrepareSummitRooms(Act* act, int level, Level* area, ZoneSlot& zone,
                 zone, actorRoom, error))
             goto rollback;
     }
-    for (const auto& tile : RoguelikeSummitGeometry::PortalTriangle(authored)) {
+    for (const auto& tile : RoguelikeSummitGeometry::PortalTriangle(authored, zone.preset)) {
         Room1* portalRoom = nullptr;
         if (!AcquireSummitRoom(act, level, area,
                 tile.x / RoguelikeSummitGeometry::kSubtilesPerTile,
@@ -7129,9 +7199,9 @@ json SummitCenterDiagnostic(Room1* room, int level) {
     detail["one_room_mapping"] = RoguelikeSummitGeometry::Center(
         area->dwPosX, area->dwPosY, area->dwSizeX, area->dwSizeY,
         metadata->dwPosX, metadata->dwPosY,
-        metadata->dwSizeX, metadata->dwSizeY, mapped);
+        metadata->dwSizeX, metadata->dwSizeY, mapped, zoneSlots[level].preset);
     if (!RoguelikeSummitGeometry::WorldCenter(area->dwPosX, area->dwPosY,
-            area->dwSizeX, area->dwSizeY, mapped)) return detail;
+            area->dwSizeX, area->dwSizeY, mapped, zoneSlots[level].preset)) return detail;
     const RunTile center{mapped.x, mapped.y};
     detail["authored_center"] = {{"x", center.x}, {"y", center.y}};
     if (!Readable(room->Coll, sizeof(CollMap))) return detail;
@@ -7296,7 +7366,7 @@ bool PlanSummitForgeLayout(Room1* room, UnitAny* player, int level,
     Level* area = room->pRoom2->pLevel;
     RoguelikeSummitGeometry::Tile center{};
     if (!RoguelikeSummitGeometry::WorldCenter(area->dwPosX, area->dwPosY,
-            area->dwSizeX, area->dwSizeY, center)) return false;
+            area->dwSizeX, area->dwSizeY, center, zoneSlots[level].preset)) return false;
     const RunTile entry{player->pPath->xPos, player->pPath->yPos};
     ChoiceFloor floor;
     if (!BuildChoiceFloor(room->pRoom2->pLevel, entry, floor) ||
@@ -7310,7 +7380,7 @@ bool PlanSummitForgeLayout(Room1* room, UnitAny* player, int level,
     layout.portalRoom = room;
     layout.actorCount = actorCount;
     const auto triangle = actorCount ? RoguelikeSummitGeometry::Triangle(center) :
-        RoguelikeSummitGeometry::PortalTriangle(center);
+        RoguelikeSummitGeometry::PortalTriangle(center, zoneSlots[level].preset);
     const unsigned count = actorCount ? actorCount : static_cast<unsigned>(triangle.size());
     for (unsigned index = 0; index < count; ++index) {
         const auto ideal = triangle[index];
@@ -8311,12 +8381,12 @@ json WarpToFreshLevel(void* game, UnitAny* player, int level) {
         return Failure("event destination no longer matches its authenticated map");
     int x = 0, y = 0;
     using GenerateRoom = Room1* (__stdcall*)(Act*, int, int, int*, int*, int);
-    const bool market = level >= 13 && level <= 254 && zoneSlots[level].configured &&
-        zoneSlots[level].kind == Pending::ZoneKind::Merchant;
+    const bool installed = level >= 138 && level <= 254 && zoneSlots[level].configured &&
+        zoneSlots[level].preset;
     Room1* destination = nullptr;
-    if (market) {
+    if (installed) {
         RunTile landing{};
-        if (!PrepareMarketRoom(player, misc, level, zoneSlots[level], destination, landing, error))
+        if (!PrepareEventRoom(player, misc, level, zoneSlots[level], destination, landing, error))
             return Failure(error);
         x = landing.x;
         y = landing.y;
@@ -8330,7 +8400,7 @@ json WarpToFreshLevel(void* game, UnitAny* player, int level) {
         destination->pRoom2->pLevel->dwLevelNo != static_cast<DWORD>(level) ||
         x <= 0 || x > UINT16_MAX || y <= 0 || y > UINT16_MAX)
         return Failure("game could not generate a valid destination room");
-    const bool summitForge = level >= 13 && level <= 254 &&
+    const bool summitForge = !installed && level >= 13 && level <= 254 &&
         zoneSlots[level].configured &&
         SummitEvent(zoneSlots[level].kind);
     if (summitForge) {
@@ -8362,7 +8432,7 @@ json WarpToFreshLevel(void* game, UnitAny* player, int level) {
         call transfer
         mov accepted, eax
     }
-    if (!accepted && (summitForge || market)) {
+    if (!accepted && (summitForge || installed)) {
         std::string error;
         if (!ReleaseSummitRoomLeases(zoneSlots[level], error))
             return Failure("Summit transfer rejected and room lease cleanup is uncertain: " +
@@ -10652,8 +10722,8 @@ json CreateTestPortal(void* game, UnitAny* player, Pending& request) {
         if (selected != selectedTriggerEpochBySource.end() && selected->second == runEpoch)
             return Failure("source choice was already selected");
     }
-    if (request.zoneJob->kind == Pending::ZoneKind::Merchant && target < 138)
-        return Failure("Markets require an unallocated extended arena");
+    if (NeedsExtendedSlot(request.zoneJob->kind) && target < 138)
+        return Failure("event requires an unallocated extended arena");
     if (!FreshRunArenaAvailable(player, target) || OfferedDestinations(source)[target])
         return Failure("test portal destination is consumed, retired or already offered");
     if (SummitEvent(request.zoneJob->kind) &&
@@ -10797,14 +10867,14 @@ bool ParseRunSnapshot(const json& snapshot, const std::string& character,
         resume.path.resize(static_cast<size_t>(
             activePosition - resume.path.begin()) + 1);
     }
-    // Old Markets could occupy campaign cave stubs, whose dimensions are
+    // Older events could occupy campaign cave stubs, whose dimensions are
     // cached before the route is read. Move only those entries to free IDs.
     int unused = 254;
     for (int& id : resume.path) {
-        if (id >= 138 || id == 20 || resume.zones.at(id).kind != Pending::ZoneKind::Merchant)
+        if (id >= 138 || id == 20 || !NeedsExtendedSlot(resume.zones.at(id).kind))
             continue;
         while (unused >= 138 && destinationSeen[unused]) --unused;
-        if (unused < 138) { error = "no free town slot for saved Market"; return false; }
+        if (unused < 138) { error = "no free extended slot for saved event"; return false; }
         const auto move = [&](auto& values) {
             auto node = values.extract(id);
             node.key() = unused;
@@ -12485,6 +12555,9 @@ bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts) {
         if (!AuthoredMapDimensions(table, level, width, height)) return false;
         const auto tiles = std::uint64_t(width) * height;
         layouts.tiles[level] = tiles;
+        const auto* preset = zoneSlots[level].preset;
+        layouts.eventPreset[level] = preset && file == preset->path &&
+            width == preset->width && height == preset->height;
         layouts.summit[level] = width == RoguelikeSummitGeometry::kWidthTiles &&
             height == RoguelikeSummitGeometry::kHeightTiles && RoguelikeSummitGeometry::CompiledSummitPreset(file);
         layouts.fortress[level] = width == RoguelikeSummitGeometry::kFortressWidth &&
@@ -12499,8 +12572,8 @@ bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts) {
 
 bool EventLayoutMatches(const ArenaLayouts& layouts, int level, Pending::ZoneKind kind, bool legacySummit) {
     if (kind == Pending::ZoneKind::Forge) return layouts.summit[level];
-    if (kind == Pending::ZoneKind::Imbue && zoneSlots[level].configured)
-        return layouts.fortress[level];
+    if (zoneSlots[level].configured && zoneSlots[level].preset)
+        return kind == zoneSlots[level].kind && layouts.eventPreset[level];
     return ImmediateThreeChoices(kind) &&
         (legacySummit ? layouts.summit[level] : layouts.tinyEncounter[level]);
 }
@@ -12552,9 +12625,7 @@ RoguelikeProgression::ArenaUsage ArenaUsageForZone(Pending::ZoneKind kind) {
     using RoguelikeProgression::ArenaUsage;
     if (kind == Pending::ZoneKind::Forge) return ArenaUsage::Summit;
     if (ImmediateThreeChoices(kind)) return ArenaUsage::TinyEncounter;
-    if (kind == Pending::ZoneKind::Merchant) return ArenaUsage::Market;
-    if (kind == Pending::ZoneKind::Shrine || kind == Pending::ZoneKind::Chest)
-        return ArenaUsage::TinyEvent;
+    if (NeedsExtendedSlot(kind)) return ArenaUsage::TinyEvent;
     return ArenaUsage::Combat;
 }
 int TakeZoneArena(RoguelikeProgression::FreshArenas& fresh,
@@ -12942,10 +13013,7 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
                     encounter, densityBaseline, random, newZone, error,
                     !marketAlreadyOffered, zoneKind, themed ? acts : 0)) return false;
             const auto usage = ArenaUsageForZone(zoneKind);
-            const bool market = usage == RoguelikeProgression::ArenaUsage::Market;
-            if (market || (usage == RoguelikeProgression::ArenaUsage::TinyEvent &&
-                (!themeTable || !AuthoredMapTiles(*themeTable, oldTarget) ||
-                 AuthoredMapTiles(*themeTable, oldTarget) > 144))) {
+            if (usage == RoguelikeProgression::ArenaUsage::TinyEvent) {
                 ArenaLayouts layouts{};
                 if (!themeTable || (themed && !ReadArenaLayouts(*themeTable, layouts)))
                     return false;

@@ -30,7 +30,7 @@ constexpr unsigned ActBit(unsigned act) noexcept {
     return act < 5 ? 1u << act : 0u;
 }
 
-enum class ArenaUsage { Combat, TinyEvent, Summit, SpaciousCombat, TinyEncounter, Market };
+enum class ArenaUsage { Combat, TinyEvent, Summit, SpaciousCombat, TinyEncounter };
 
 struct ArenaSlot {
     int level = 0;
@@ -45,8 +45,7 @@ struct ArenaSlot {
         if (summit || usage == ArenaUsage::Summit) return summit && usage == ArenaUsage::Summit;
         if (usage == ArenaUsage::TinyEncounter) return tiny && tinyEncounter;
         // Act I preallocates caves 13–16 with their original 8x8 bounds.
-        if (usage == ArenaUsage::Market) return level >= 138 && tiny;
-        return usage != ArenaUsage::TinyEvent || tiny;
+        return usage != ArenaUsage::TinyEvent || (level >= 138 && tiny);
     }
 };
 

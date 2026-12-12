@@ -25,11 +25,13 @@ The [release tables](https://abyss.elipleaner.com/tables) show portal odds, mons
 - Use a reroll item or an Edict on an unopened portal to change that choice. If the reroll creates a boss, it replaces the other forward choices; a boss portal cannot become a non-boss portal.
 - After a kill, chat shows how many monsters remain in the area, including monsters you haven't encountered yet. The final kill doesn't print a count.
 
-Each Sanctuary has five shrines—experience, stamina, skill, and two random shrines—in a ring around the well and chest. The unlocked chest holds 20 rejuvenation potions. Full rejuvenation potions gradually replace regular ones and make up the entire supply from level 40.
+Sanctuary opens in an Upper Kurast temple courtyard. Five shrines—experience, stamina, skill, and two random shrines—surround the well and chest. The unlocked chest holds 20 rejuvenation potions. Full rejuvenation potions gradually replace regular ones and make up the entire supply from level 40.
+
+Treasure brings you to the palace in Lut Gholein. Look for three unlocked chests in the same room.
 
 ### Optional encounters
 
-From depth 5, portals to the Armory, Evil Urns, Imbue, Horadric Malus, and Treasure Fallen can appear. Imbue always opens in the Pandemonium Fortress, empty except for the altar and three onward portals. There are no townsfolk or waypoint. The other four encounters use tiny maps. All five let you leave without collecting the reward.
+From depth 5, look for the Armory at Harrogath’s smithy, Evil Urns in the Halls of Vaught and The Smith at the Barracks forge. Imbue opens in the Pandemonium Fortress, empty except for the altar and three onward portals. Treasure Fallen still uses random small maps. All five let you leave without collecting the reward.
 
 **Armory.** Four weapon racks face a parallel row of four armor stands. Each can be used once and drops 2–5 identified rares of its own type. The affixes are random and level-appropriate: an item takes up to three legal prefixes and three legal suffixes, with the best roll within each selected affix’s range. This does not guarantee the highest affix tier.
 
