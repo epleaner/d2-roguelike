@@ -194,7 +194,7 @@ struct RunResumeState {
     std::vector<int> path;
     std::map<int, Pending::Zone> zones;
     std::map<int, bool> cleared;
-    std::map<int, std::array<bool, 3>> chestSettled;
+    std::map<int, RoguelikeLoot::ChestProgress> chestSettled;
     std::map<int, std::array<int, RoguelikeLoot::kMaximumChestUniqueIds>> chestUniqueIds;
     std::map<int, unsigned> chestUniqueCounts;
     int desiredLevel = 20;
@@ -384,12 +384,12 @@ WORD runDamageNativeLevel = 0;
 bool runDamageMissile = false;
 std::array<std::array<DWORD, 6>, 255> runShrineIds{};
 std::array<std::array<DWORD, 2>, 255> runClearRewardIds{};
-std::array<std::array<DWORD, 3>, 255> runChestIds{};
-std::array<std::array<std::array<DWORD, RoguelikeLoot::kMaximumChestRewardIds>, 3>, 255> runChestRewardIds{};
-std::array<std::array<BYTE, 3>, 255> runChestRewardCounts{};
+std::array<std::array<DWORD, RoguelikeLoot::kTreasureChests>, 255> runChestIds{};
+std::array<std::array<std::array<DWORD, RoguelikeLoot::kMaximumChestRewardIds>, RoguelikeLoot::kTreasureChests>, 255> runChestRewardIds{};
+std::array<std::array<BYTE, RoguelikeLoot::kTreasureChests>, 255> runChestRewardCounts{};
 std::array<std::array<int, RoguelikeLoot::kMaximumChestUniqueIds>, 255> runChestUniqueIds{};
 std::array<unsigned, 255> runChestUniqueCounts{};
-std::array<std::array<bool, 3>, 255> runChestSettled{};
+std::array<RoguelikeLoot::ChestProgress, 255> runChestSettled{};
 std::string runError;
 std::string runDropError;
 unsigned runDropFailureCount = 0;
@@ -8823,11 +8823,19 @@ bool PlanNonCombatLayout(UnitAny* player, int level, const ZoneSlot& zone, RunLa
     using Kind = Pending::ZoneKind;
     switch (zone.kind) {
     case Kind::Merchant: return PlanRunLayout(room, player, 4, layout, false);
-    case Kind::Chest: return PlanRunLayout(room, player, 3, layout, true);
     case Kind::Shrine: return PlanSanctuaryLayout(room, player, layout);
     case Kind::Forge: return PlanSummitForgeLayout(room, player, level, zone.forgeCount, layout);
     case Kind::Armory: return PlanArmoryLayout(room, player, level, layout);
-    case Kind::EvilUrns: return PlanEvilUrnsLayout(room, player, level, layout);
+    case Kind::Chest:
+    case Kind::EvilUrns:
+        static_assert(RoguelikeSummitGeometry::ContainerRing{}.size() == RoguelikeLoot::kTreasureChests);
+        static_assert(RoguelikeSummitGeometry::ContainerRing{}.size() == std::tuple_size_v<decltype(zone.urnIds)>);
+        return PlanSummitContainers(room, player, level, layout, RoguelikeSummitGeometry::ContainerRing{}.size(),
+            [](unsigned i, int step) {
+                const auto& rings = RoguelikeSummitGeometry::kContainerRings;
+                const auto offset = (step == 4 ? rings.front() : rings.back())[i];
+                return RunTile{offset.x, offset.y};
+            });
     case Kind::Malus: return true; // CreateMalusEvent plans around the Smith's native AutoPos landing.
     case Kind::TreasureFallen: return PlanTreasureFallenLayout(room, player, level, layout);
     case Kind::Imbue: return PlanSummitContainers(room, player, level, layout, 1,
@@ -8931,9 +8939,9 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
     } else if (zone.kind == Pending::ZoneKind::Chest) {
         event = {{"ok", true}, {"status", "chests_spawned"},
             {"chests", json::array()}};
-        for (unsigned i = 0; i < 3; ++i) {
+        for (unsigned i = 0; i < layout.actorCount; ++i) {
             const RunTile& tile = layout.actors[i];
-            json chest = CreateZoneChest(game, player, tile);
+            json chest = CreateZoneChest(game, player, tile, layout.actorRooms[i]);
             event["chests"].push_back(chest);
             if (!chest.value("ok", false)) {
                 event["ok"] = false;
@@ -8968,12 +8976,12 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
         return event;
     }
     if (zone.kind == Pending::ZoneKind::Chest) {
-        if (event["chests"].size() != 3) {
+        if (event["chests"].size() != runChestIds[level].size()) {
             runEncounters[level] = 3;
             runError = "treasure chest identity ledger incomplete";
             return Failure(runError);
         }
-        for (unsigned i = 0; i < 3; ++i)
+        for (unsigned i = 0; i < runChestIds[level].size(); ++i)
             runChestIds[level][i] = event["chests"][i]["object_id"].get<DWORD>();
     }
     runEncounters[level] = 2;
@@ -10412,7 +10420,7 @@ bool ReadAffixSnapshot(const json& value, RoguelikeAffixes::Roll& roll) {
     return true;
 }
 json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
-    const std::array<bool, 3>& chestSettled,
+    const RoguelikeLoot::ChestProgress& chestSettled,
     const std::array<int, RoguelikeLoot::kMaximumChestUniqueIds>& chestUniqueIds,
     unsigned chestUniqueCount) {
     json chests = json::array();
@@ -10465,7 +10473,7 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
 }
 bool ReadZoneSnapshot(const json& value, int expectedLevel,
     Pending::Zone& zone, bool& cleared,
-    std::array<bool, 3>& chestSettled,
+    RoguelikeLoot::ChestProgress& chestSettled,
     std::array<int, RoguelikeLoot::kMaximumChestUniqueIds>& chestUniqueIds, unsigned& chestUniqueCount) {
     int kind, reward, otherShrine, secondOtherShrine, bossId;
     int level, classId, monsterLevel, density, magicFind, depth, densityBaseline;
@@ -10486,7 +10494,7 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel,
         !value.contains("test_only") || !value["test_only"].is_boolean() ||
         !value.contains("chest_settled") ||
         !value["chest_settled"].is_array() ||
-        value["chest_settled"].size() != chestSettled.size() ||
+        (value["chest_settled"].size() != 3 && value["chest_settled"].size() != chestSettled.size()) ||
         !value.contains("affixes")) return false;
     if (kind == static_cast<int>(Pending::ZoneKind::Imbue)) {
         const auto spent = value.find("imbue_spent");
@@ -10593,7 +10601,8 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel,
             kind == static_cast<int>(Pending::ZoneKind::Monster) &&
             !value["test_only"].get<bool>() ? 1600 : density;
     }
-    for (unsigned i = 0; i < chestSettled.size(); ++i) {
+    chestSettled.fill(false); // Through v0.8.49 only the first three slots existed.
+    for (unsigned i = 0; i < value["chest_settled"].size(); ++i) {
         if (!value["chest_settled"][i].is_boolean()) return false;
         chestSettled[i] = value["chest_settled"][i].get<bool>();
     }
@@ -10785,7 +10794,7 @@ bool ParseRunSnapshot(const json& snapshot, const std::string& character,
             } else {
                 Pending::Zone zone{};
                 bool cleared = false;
-                std::array<bool, 3> chests{};
+                RoguelikeLoot::ChestProgress chests{};
                 std::array<int, RoguelikeLoot::kMaximumChestUniqueIds> uniqueIds{};
                 unsigned uniqueCount = 0;
                 if (!edge.contains("zone") ||
@@ -10811,7 +10820,7 @@ bool ParseRunSnapshot(const json& snapshot, const std::string& character,
             }
             Pending::Zone zone{};
             bool cleared = false;
-            std::array<bool, 3> chests{};
+            RoguelikeLoot::ChestProgress chests{};
             std::array<int, RoguelikeLoot::kMaximumChestUniqueIds> uniqueIds{};
             unsigned uniqueCount = 0;
             if (!ReadZoneSnapshot(
@@ -11371,7 +11380,7 @@ void ContinueRunResume(void* game, UnitAny* player) {
         runEncounters[destination] = combat && cleared ? 2 : 0;
         runChestSettled[destination] =
             zone.kind == Pending::ZoneKind::Chest || zone.kind == Pending::ZoneKind::Shrine ?
-            chestFound->second : std::array<bool, 3>{};
+            chestFound->second : RoguelikeLoot::ChestProgress{};
         runChestUniqueIds[destination] = uniqueIdsFound->second;
         runChestUniqueCounts[destination] = uniqueCountFound->second;
         std::string error;
@@ -11601,7 +11610,7 @@ void SettleChestRewards(void* game, UnitAny* player, int level) {
         !runCleared[level] || !runError.empty() ||
         !ObservationTelemetry::MatchesContext(runEpoch, game, player))
         return;
-    for (unsigned index = 0; index < 3; ++index) {
+    for (unsigned index = 0; index < runChestIds[level].size(); ++index) {
         const DWORD id = runChestIds[level][index];
         if (!id || runChestSettled[level][index]) continue;
         UnitAny* chest = FindServerObject(game, id, 397);
@@ -13744,8 +13753,8 @@ void SettleRunFrame() {
         zoneSlots[level].configured &&
         runError.empty() &&
         ((zoneSlots[level].kind == Pending::ZoneKind::Chest &&
-          (!runChestSettled[level][0] || !runChestSettled[level][1] ||
-           !runChestSettled[level][2])) ||
+          std::find(runChestSettled[level].begin(), runChestSettled[level].end(), false) !=
+              runChestSettled[level].end()) ||
          (zoneSlots[level].kind == Pending::ZoneKind::Shrine &&
           !runChestSettled[level][0]));
     const bool placementPending = runChoicePlacementPending.load(std::memory_order_acquire);

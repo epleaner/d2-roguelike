@@ -114,7 +114,9 @@ constexpr ChestReward ChestRewardForRoll(std::uint32_t roll) noexcept {
         sample < 7000 ? ChestReward::Rare : ChestReward::Rune;
 }
 constexpr unsigned kChestRewardCount = 5;
-constexpr unsigned kMaximumChestUniqueIds = 3u * kChestRewardCount;
+constexpr unsigned kTreasureChests = 5;
+using ChestProgress = std::array<bool, kTreasureChests>;
+constexpr unsigned kMaximumChestUniqueIds = kTreasureChests * kChestRewardCount;
 constexpr int kChestMaximumGoldPiles = 3;
 constexpr int ChestGoldMinimum(int runDepth) noexcept {
     // Keep early rewards near 5,000, with most of the growth in deeper zones.

@@ -27,7 +27,7 @@ The [release tables](https://abyss.elipleaner.com/tables) show portal odds, mons
 
 Sanctuary opens in an Upper Kurast temple courtyard. Five shrines—experience, stamina, skill, and two random shrines—surround the well and chest. The unlocked chest holds 20 rejuvenation potions. Full rejuvenation potions gradually replace regular ones and make up the entire supply from level 40.
 
-Treasure brings you to the palace in Lut Gholein. Look for three unlocked chests in the same room.
+Treasure brings you to the palace in Lut Gholein. Look for five unlocked chests arranged in a circle.
 
 ### Optional encounters
 

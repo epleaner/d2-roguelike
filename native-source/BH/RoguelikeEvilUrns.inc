@@ -1,15 +1,5 @@
 // S14 Patch #2 Objects.txt: evilurn, class 466, token 8c, InitFn 3, OperateFn 68.
 constexpr int kEvilUrnOperate = 68;
-constexpr unsigned kEvilUrnCount = 5;
-
-bool PlanEvilUrnsLayout(Room1* current, UnitAny* player, int level, RunLayout& layout) {
-    // D2 projects (dx,dy) to (16*(dx-dy),8*(dx+dy)). These integer
-    // pentagons inscribe a roughly circular ring on screen, not in world XY.
-    constexpr RunTile wide[] = {{-8,-8}, {1,-6}, {9,4}, {4,9}, {-6,1}};
-    constexpr RunTile compactRing[] = {{-6,-6}, {1,-5}, {7,3}, {3,7}, {-5,1}};
-    return PlanSummitContainers(current, player, level, layout, kEvilUrnCount,
-        [&](unsigned i, int step) { return step == 4 ? wide[i] : compactRing[i]; });
-}
 
 bool SpawnEvilUrnPack(void* game, UnitAny* player, UnitAny* urn, int level, unsigned index);
 ContainerOperate stockEvilUrn = nullptr;

@@ -45,7 +45,7 @@ inline constexpr std::array<EventPreset, 5> kTowns{{
 inline constexpr EventPreset kBarracks{28, 10, 14, 7, 75, 0,
     "DATA\\GLOBAL\\TILES\\Act1\\Barracks\\BarWForge.ds1", {21, 42}, 202};
 inline constexpr EventPreset kPalace{50, 16, 19, 14, 79, 0,
-    "DATA\\GLOBAL\\TILES\\Act2\\Palace\\Harem2.ds1", {42, 21}};
+    "DATA\\GLOBAL\\TILES\\Act2\\Palace\\Harem2.ds1", {64, 48}};
 inline constexpr EventPreset kCourtyard{81, 16, 16, 22, 4095, 0,
     "DATA\\GLOBAL\\TILES\\Act3\\Kurast\\MetroTemple2.ds1", {51, 51}, 647};
 constexpr EventPreset At(EventPreset preset, Tile plaza) noexcept {
@@ -130,9 +130,20 @@ constexpr std::array<Tile, 3> Triangle(Tile center) noexcept {
         {center.x + kTomeOffsets[1].x, center.y + kTomeOffsets[1].y},
         {center.x + kTomeOffsets[2].x, center.y + kTomeOffsets[2].y}}};
 }
+// Clockwise from twelve o'clock. A subtile projects to (2*(x-y), x+y),
+// so a regular pentagon on screen needs asymmetric world offsets.
+using ContainerRing = std::array<Tile, 5>;
+inline constexpr std::array<ContainerRing, 2> kContainerRings{{
+    {{{-8,-8}, {2,-6}, {9,4}, {4,9}, {-6,2}}},
+    {{{-6,-6}, {1,-5}, {7,3}, {3,7}, {-5,1}}},
+}};
 constexpr std::array<Tile, 3> PortalTriangle(Tile center, const EventPreset* preset = nullptr) noexcept {
-    // The smithy has open paving below the two display rows, not beside them.
-    if (preset == &kSmithy)
+    // Keep exits outside the displays: left of the palace arcade, below
+    // the racks and urns in the two wider chambers.
+    if (preset == &kPalace)
+        return {{{center.x - 16, center.y + 12}, {center.x - 12, center.y + 10},
+                 {center.x - 8, center.y + 8}}};
+    if (preset == &kSmithy || preset == &kVaught)
         return {{{center.x + 6, center.y + 14}, {center.x + 10, center.y + 10},
                  {center.x + 14, center.y + 6}}};
     auto vertices = Triangle(center);

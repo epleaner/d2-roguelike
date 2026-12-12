@@ -56,7 +56,9 @@ bool PlanSummitContainers(Room1* current, UnitAny* player, int level, RunLayout&
     };
     // Prefer the wider spacing. Try both sides of the landing and keep the
     // actual footprint off Room1 seams; never scatter actors to make them fit.
-    for (int step : {4, 3}) {
+    // The wide ring reaches behind the palace's foreground wall.
+    const int maxStep = zone.preset == &RoguelikeSummitGeometry::kPalace ? 3 : 4;
+    for (int step = maxStep; step >= 3; --step) {
         for (int radius = guard ? 3 : 0; radius <= (guard ? 6 : 12); ++radius) {
             for (int dy = -radius; dy <= radius; ++dy) {
                 for (int dx = -radius; dx <= radius; ++dx) {
