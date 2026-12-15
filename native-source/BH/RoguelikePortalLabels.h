@@ -23,6 +23,8 @@ struct Request {
     const RoguelikeAffixes::NativeStat* stats = nullptr;
     unsigned statCount = 0;
     const wchar_t* reward = nullptr;
+    RoguelikeLoot::RewardFocus focus = RoguelikeLoot::RewardFocus::Equipment;
+    unsigned rewardBonusBP = 0;
     const wchar_t* forgeOutcome = nullptr;
 };
 
@@ -39,9 +41,8 @@ struct StatEffect {
 inline constexpr StatEffect kStatEffects[] = {
     {370, L"Magic Find ", L"", Unit::Percent},
     {371, L"Gold Find ", L"", Unit::Percent},
-    {373, L"Experience ", L"", Unit::Percent},
+    {373, L"Monster XP ", L"", Unit::Percent},
     {374, L"Area level ", L"", Unit::Number},
-    {375, L"Monster Rarity ", L"", Unit::Percent},
     {388, L"Monsters have ", L" to Fire Skill Damage", Unit::Percent},
     {389, L"Monsters have ", L" to Lightning Skill Damage", Unit::Percent},
     {390, L"Monsters have ", L" to Cold Skill Damage", Unit::Percent},
@@ -87,10 +88,6 @@ inline constexpr StatEffect kStatEffects[] = {
     {442, L"Map contains Ghosts", L"", Unit::None},
     {470, L"Map contains Burning Souls", L"", Unit::None},
     {471, L"Map contains Fetishes", L"", Unit::None},
-    {494, L"Monsters have ", L" chance of dropping additional jewelry and charms", Unit::Percent},
-    {495, L"Monsters have ", L" chance of dropping additional weapons", Unit::Percent},
-    {496, L"Monsters have ", L" chance of dropping additional armor", Unit::Percent},
-    {497, L"Monsters have ", L" chance of dropping additional crafting materials", Unit::Percent},
     {498, L"Map contains an additional boss", L"", Unit::None},
     {499, L"Map contains Minions of Destruction", L"", Unit::None},
 };
@@ -211,6 +208,30 @@ inline bool AppendEffect(wchar_t* output, std::size_t capacity,
     return AppendText(output, capacity, length, effect->suffix);
 }
 
+inline bool AppendRewardBonus(wchar_t* output, std::size_t capacity,
+    std::size_t& length, const Request& request) {
+    if (!request.rewardBonusBP) return true;
+    using Focus = RoguelikeLoot::RewardFocus;
+    const wchar_t* label = nullptr;
+    switch (request.focus) {
+    case Focus::Equipment: label = L"Rare gear chance"; break;
+    case Focus::Socketables: label = L"Extra rune chance per kill"; break;
+    case Focus::Unique: label = L"Unique drop chance"; break;
+    case Focus::Set: label = L"Set drop chance"; break;
+    case Focus::Jewelry: label = L"Jewelry drop chance"; break;
+    case Focus::Charms: label = L"Charm drop chance"; break;
+    default: return false;
+    }
+    if (length >= capacity) return false;
+    const unsigned bp = request.rewardBonusBP;
+    const int written = std::swprintf(output + length, capacity - length,
+        L"\n%ls +%u.%02u%%", label, bp / 100, bp % 100);
+    if (written < 0 || static_cast<std::size_t>(written) >= capacity - length)
+        return false;
+    length += static_cast<std::size_t>(written);
+    return true;
+}
+
 inline wchar_t QualityColor(RoguelikeAffixes::Quality quality) {
     switch (quality) {
     case RoguelikeAffixes::Quality::Normal: return L'0';
@@ -316,6 +337,7 @@ inline bool Format(const Request& request, wchar_t* output,
     if (!AppendText(output, capacity, length, L"Reward: ") ||
         !AppendText(output, capacity, length, request.reward)) return fail();
     if (request.kind == Kind::Monster) {
+        if (!AppendRewardBonus(output, capacity, length, request)) return fail();
         for (unsigned index = request.statCount; index > 0; --index) {
             const auto& stat = request.stats[index - 1];
             if (stat.mapStat != 372 && !AppendEffect(output, capacity, length, stat))

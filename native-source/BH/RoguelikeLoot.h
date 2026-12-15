@@ -29,10 +29,12 @@ constexpr unsigned WithMagicFind(unsigned chance, int magicFind) noexcept {
     return chance + static_cast<unsigned>(
         std::uint64_t(chance) * magicFind / (std::uint64_t(magicFind) + 200));
 }
-constexpr int EquipmentDropQuality(int depth, std::uint32_t roll, int magicFind = 0) noexcept {
+constexpr int EquipmentDropQuality(int depth, std::uint32_t roll,
+    int magicFind = 0, unsigned rewardBonusBP = 0) noexcept {
     const unsigned steps = depth < 1 ? 0u : depth > 46 ? 45u : unsigned(depth - 1);
     const unsigned baseRare = 1000u + 100u * steps;
-    const unsigned rare = (baseRare + WithMagicFind(baseRare, magicFind)) / 2;
+    // Map points upgrade magic rolls to rare, after the usual MF adjustment.
+    const unsigned rare = (baseRare + WithMagicFind(baseRare, magicFind)) / 2 + rewardBonusBP;
     const unsigned normal = 3500u - 2500u * steps / 45u;
     return roll < rare ? 6 : roll < kBasisPoints - normal ? 4 : 2;
 }
@@ -356,6 +358,22 @@ enum class RewardFocus : std::uint8_t {
     Equipment = 0, Socketables = 1, Unique = 2, Set = 3,
     Jewelry = 4, Charms = 5
 };
+constexpr unsigned FocusChanceBase(RewardFocus focus) noexcept {
+    switch (focus) {
+    case RewardFocus::Unique: return 250;
+    case RewardFocus::Set: return 400;
+    case RewardFocus::Jewelry: return 600;
+    case RewardFocus::Charms: return 800;
+    default: return kBasisPoints;
+    }
+}
+// Absolute percentage points, expressed in hundredths. Ten points of
+// affix strength reach half the ceiling; repeated sources share one curve.
+constexpr unsigned MapRewardBonusBP(RewardFocus focus, unsigned strength) noexcept {
+    const unsigned ceiling = focus == RewardFocus::Equipment ? 500u :
+        focus == RewardFocus::Socketables ? 300u : FocusChanceBase(focus) / 5;
+    return static_cast<unsigned>(std::uint64_t(ceiling) * strength / (10ull + strength));
+}
 constexpr unsigned RewardFocusWeight(RewardFocus focus) noexcept {
     return focus == RewardFocus::Unique || focus == RewardFocus::Set ? 1u : 12u;
 }
@@ -364,14 +382,12 @@ constexpr bool SparseFocus(RewardFocus focus) noexcept {
            focus == RewardFocus::Jewelry || focus == RewardFocus::Charms;
 }
 // One attempt per enemy (and one on clear), never one per planned gear slot.
-constexpr unsigned FocusChance(RewardFocus focus, int magicFind) noexcept {
-    switch (focus) {
-    case RewardFocus::Unique: return WithMagicFind(250, magicFind);
-    case RewardFocus::Set: return WithMagicFind(400, magicFind);
-    case RewardFocus::Jewelry: return 600;
-    case RewardFocus::Charms: return 800;
-    default: return kBasisPoints;
-    }
+constexpr unsigned FocusChance(RewardFocus focus, int magicFind,
+    unsigned rewardBonusBP = 0) noexcept {
+    if (!SparseFocus(focus)) return kBasisPoints;
+    const unsigned base = FocusChanceBase(focus);
+    const bool named = focus == RewardFocus::Unique || focus == RewardFocus::Set;
+    return (named ? WithMagicFind(base, magicFind) : base) + rewardBonusBP;
 }
 constexpr RewardFocus RewardFocusForRoll(const RewardFocus* available,
     unsigned count, std::uint32_t roll) noexcept {

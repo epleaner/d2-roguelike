@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RoguelikeLoot.h"
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -50,16 +51,7 @@ struct Candidate {
     bool prefix;
 };
 
-// S14 group 318 consists only of monster weapon, armor and crafting drops.
-// Equipment retains the native gear roll; the other focuses replace it.
-inline bool CompatibleDropStat(unsigned stat, bool equipment) noexcept {
-    switch (stat) {
-    case 495: case 496: return equipment;
-    case 494: case 497: case 502: case 506: return false;
-    default: return true;
-    }
-}
-
+constexpr unsigned kElevated = 0x10000;
 struct Modifier { unsigned id = 0; };
 struct NativeStat {
     unsigned mapStat = 0;
@@ -73,25 +65,59 @@ struct Roll {
     unsigned count = 0;
     std::array<NativeStat, 48> stats{};
     unsigned statCount = 0;
+    // Only the active prefix is applied or displayed. Keep original values
+    // in the tail for reversible reward Edicts and legacy route snapshots.
+    unsigned convertedCount = 0;
+    unsigned rewardBonusBP = 0;
     int areaLevel = 0;
     int densityPercent = 0;
     int magicFind = 0;
     int monsterHealthPercent = 0;
 };
-// A reward Edict or old save may carry the previous focus's modifier.
-// Drop-only rows have no density, level, MF or combat effects to recompute.
-template<class IsDropRow>
-void FilterDropModifiers(Roll& roll, bool equipment, IsDropRow isDropRow) {
-    const auto last = roll.stats.begin() + roll.statCount;
-    const auto stats = std::remove_if(roll.stats.begin(), last,
-        [&](const NativeStat& stat) { return !CompatibleDropStat(stat.mapStat, equipment); });
-    if (stats == last) return;
-    roll.statCount = static_cast<unsigned>(stats - roll.stats.begin());
-    const auto end = roll.modifiers.begin() + roll.count;
-    const auto kept = std::remove_if(roll.modifiers.begin(), end,
-        [&](Modifier mod) { return isDropRow(mod.id); });
-    roll.count = static_cast<unsigned>(kept - roll.modifiers.begin());
-    if (!roll.count && !roll.statCount) roll.quality = Quality::Normal;
+inline void ApplyRewardFocus(Roll& roll, RoguelikeLoot::RewardFocus focus,
+    unsigned depth, bool maxLevel) {
+    unsigned strength = 0;
+    const unsigned total = roll.statCount + roll.convertedCount;
+    roll.areaLevel = roll.magicFind = 0;
+    const auto keep = [&](NativeStat& stat) {
+        unsigned divisor = 1;
+        switch (stat.mapStat) {
+        case 370:
+            if (focus != RoguelikeLoot::RewardFocus::Socketables) {
+                roll.magicFind += stat.value;
+                return true;
+            }
+            divisor = 5;
+            break;
+        case 373:
+            if (!maxLevel) return true;
+            break;
+        case 374:
+            if (depth < 99) {
+                stat.value = (std::min)(stat.value, 99 - int(depth));
+                roll.areaLevel = stat.value;
+                return true;
+            }
+            break;
+        case 375: // Legacy Champion's offers.
+            divisor = 5;
+            break;
+        case 494: case 495: case 496: case 497: case 502: case 506:
+            break;
+        default: return true;
+        }
+        strength += static_cast<unsigned>((std::clamp)(stat.value, 1, 10000) + int(divisor) - 1) / divisor;
+        return false;
+    };
+    unsigned active = 0;
+    for (unsigned i = 0; i < total; ++i) {
+        if (!keep(roll.stats[i])) continue;
+        if (i != active) std::swap(roll.stats[i], roll.stats[active]);
+        ++active;
+    }
+    roll.statCount = active;
+    roll.convertedCount = total - active;
+    roll.rewardBonusBP = RoguelikeLoot::MapRewardBonusBP(focus, strength);
 }
 
 // S14 Patch #2 retains map-stat IDs 503 and 187; the S13-derived categories
@@ -165,6 +191,9 @@ Roll Generate(unsigned depth, const Candidate* pool, std::size_t poolCount, Rand
     unsigned prefixCount = 0, suffixCount = 0;
     while (result.count < target) {
         const auto eligible = [&](const Candidate& candidate) {
+            // Draw without dead rows instead of deleting a slot after selection.
+            if (candidate.group == 150 || (candidate.id == kElevated && depth >= 99))
+                return false;
             if (!(candidate.tierMask & tierBit) || !candidate.weight ||
                 (result.quality == Quality::Rare && !candidate.rareAllowed) ||
                 (result.quality == Quality::Magic &&
