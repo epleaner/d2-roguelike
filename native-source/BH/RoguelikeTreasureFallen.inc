@@ -282,4 +282,8 @@ void AwardTreasureFallen(void* game, UnitAny* player, UnitAny* defender, int lev
     zone.fallenHalfMask |= bit;
     // A one-shot between settlement frames still earns the full chase bounty.
     SpillTreasureFallen(game, player, defender, zone, missedHalf ? 4u : 3u, "death");
+    std::minstd_rand chase(GetTickCount() ^ (defender->dwUnitId * 2654435761u) ^ 0x74bc392du);
+    chase.discard(1);
+    if (runError.empty() && RollChaseMaterial(chase, RoguelikeLoot::kMirrorOneIn))
+        DropChaseMaterial(game, player, defender, "llmr", chase());
 }

@@ -31,6 +31,7 @@ constexpr bool IsArenaNeutralBoss(int classId) noexcept {
 }
 
 constexpr int kUberTristram = 704;
+constexpr int kDiabloClone = 789;
 constexpr int kRathmaAndMendeln = 933;
 constexpr int kLucion = 1112;
 constexpr bool DropsScriptedLootOnDeath(int classId) noexcept {
@@ -38,7 +39,7 @@ constexpr bool DropsScriptedLootOnDeath(int classId) noexcept {
 }
 constexpr bool IsUberEncounterRoot(int classId) noexcept {
     // PD2's Diablo Clone is 789; 333 is the old LoD world-event class.
-    return classId == 789 || classId == kUberTristram ||
+    return classId == kDiabloClone || classId == kUberTristram ||
         classId == kRathmaAndMendeln ||
         (classId >= 706 && classId <= 708) ||
         (classId >= 989 && classId <= 991);
@@ -75,10 +76,42 @@ struct EncounterReward {
 constexpr std::array<EncounterReward, 2> ScriptedRewards(int classId) noexcept {
     switch (classId) {
     case kUberTristram: return {{{"cm2 ", "Hellfire Torch"}, {"dcho"}}};
-    case 789: return {{{"cm1 ", "Annihilus"}}};
+    case kDiabloClone: return {{{"cm1 ", "Annihilus"}}};
     case kRathmaAndMendeln: return {{{"cwss"}}};
     default: return {};
     }
+}
+
+// S14 rarity-zero unique rows. One winning ticket per name out of
+// kExclusiveOneIn * pool size, not an independent roll for each name.
+constexpr unsigned kExclusiveOneIn = 200;
+constexpr int kExclusiveLevel = 131;
+inline constexpr std::array<EncounterReward, 5> kCloneExclusives{{
+    {"utb ", "Itheraels Path"}, {"uh9 ", "Overlords Helm"}, {"uth ", "Dark Abyss"},
+    {"7qr ", "Aidans Scar"}, {"7bs ", "Hadriels Hand"},
+}};
+inline constexpr std::array<EncounterReward, 3> kRathmaExclusives{{
+    {"rbe ", "Band of Skulls"}, {"rar ", "Cage of the Unsullied"}, {"ram ", "The Third Eye"},
+}};
+
+constexpr unsigned ExclusivePoolSize(int classId) noexcept {
+    if (classId == kDiabloClone) return kCloneExclusives.size();
+    if (classId == kRathmaAndMendeln) return kRathmaExclusives.size();
+    return 0;
+}
+constexpr unsigned ExclusiveTicketCount(int classId) noexcept {
+    return kExclusiveOneIn * ExclusivePoolSize(classId);
+}
+constexpr EncounterReward ExclusiveReward(int classId, unsigned ticket) noexcept {
+    if (ticket >= ExclusivePoolSize(classId)) return {};
+    return classId == kDiabloClone ? kCloneExclusives[ticket] : kRathmaExclusives[ticket];
+}
+constexpr const char* ExclusiveName(std::string_view code) noexcept {
+    for (const auto& item : kCloneExclusives)
+        if (code == std::string_view(item.code, 3)) return item.unique;
+    for (const auto& item : kRathmaExclusives)
+        if (code == std::string_view(item.code, 3)) return item.unique;
+    return nullptr;
 }
 
 // 20 unique tickets split evenly among four or five level-eligible names.
@@ -95,7 +128,7 @@ constexpr bool SuppressNativeEventReward(int classId, std::string_view code,
     int quality) noexcept {
     switch (classId) {
     case kUberTristram: return code == "dcho" || (code == "cm2" && quality == 7);
-    case 789: return code == "cm1" && quality == 7;
+    case kDiabloClone: return code == "cm1" && quality == 7;
     case kRathmaAndMendeln: return code == "cwss";
     case 706: case 707: case 708: return code == "dhn" || code == "bey" || code == "mbr";
     case 989: case 990: case 991: return code == "std";
@@ -119,7 +152,7 @@ constexpr bool IsUberName(std::string_view name) noexcept {
 constexpr bool IsUberClass(int classId) noexcept {
     // S14 Patch #2 MonStats hcIdx values retain the S13 Id/NameStr pairs
     // for Diablo Clone, Ubers, Uber Diablo, and Uber Ancients.
-    return classId == 333 || classId == 789 ||
+    return classId == 333 || classId == kDiabloClone ||
         (classId >= 704 && classId <= 709) ||
         (classId >= 933 && classId <= 936) ||
         (classId >= 989 && classId <= 991);

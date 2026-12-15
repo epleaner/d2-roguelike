@@ -1931,8 +1931,9 @@ bool RewardLevelsValid(int itemLevel, int playerLevel) {
         playerLevel >= 1 && playerLevel <= 99;
 }
 bool RewardBaseRowEligible(const ItemsTxt& row, int itemLevel,
-    int playerLevel, bool starter, RoguelikeLoot::BaseKind kind) {
-    if (!row.bspawnable || row.bquest || row.bstackable ||
+    int playerLevel, bool starter, RoguelikeLoot::BaseKind kind,
+    bool allowStackable = false) {
+    if (!row.bspawnable || row.bquest || (row.bstackable && !allowStackable) ||
         (kind == RoguelikeLoot::BaseKind::Equipment && row.buseable))
         return false;
     if (!row.binvwidth || !row.binvheight) return false;
@@ -2306,8 +2307,20 @@ struct NamedRewardPool {
     int itemLevel, playerLevel;
     RoguelikeLoot::BaseKind kind;
     int charmSize;
-    bool dedicatedReward;
+    RoguelikeLoot::NamedRewardSource source;
+    const bool uniqueEquipment = reward.quality == 7 &&
+        kind == RoguelikeLoot::BaseKind::Equipment &&
+        source != RoguelikeLoot::NamedRewardSource::Other;
     std::uint64_t totalWeight = 0;
+
+    bool StackableEquipment(int index, const ItemsTxt& base) const {
+        const std::string_view type(records.pItemsTypeTxt[base.nType].szCode, 4);
+        if (index < bases.nWeaponsTxtRecordCount)
+            return type == "tkni" || type == "taxe" || type == "jave" || type == "ajav";
+        // Quivers are equippable but live in Misc, not Weapons or Armor.
+        return index >= bases.nWeaponsTxtRecordCount + bases.nArmorTxtRecordCount &&
+            (type == "bowq" || type == "xboq");
+    }
 
     // RewardTables authenticated both ranges. Match all four bytes: PD2
     // includes distinct item codes sharing their first three characters.
@@ -2317,22 +2330,21 @@ struct NamedRewardPool {
         if (index < 0 || index >= bases.nItemsTxtRecordCount ||
             base != bases.pItemsTxt + index || base->dwcode != code ||
             base->nType >= records.dwItemsTypeRecs ||
-            !RewardBaseRowEligible(*base, itemLevel, playerLevel, false, kind) ||
-            !RewardBaseEligible(bases, *base, index, false, 0, kind, charmSize))
+            !RewardBaseRowEligible(*base, itemLevel, playerLevel, false, kind, uniqueEquipment))
             return -1;
-        return index;
+        if (base->bstackable) return StackableEquipment(index, *base) ? index : -1;
+        return RewardBaseEligible(bases, *base, index, false, 0, kind, charmSize) ? index : -1;
     }
 
     template <class Row>
-    void Consider(const Row& row, int id) {
-        // S14's event gear and maps have zero rarity, even when enabled.
-        if (!row.dwRarity || !RoguelikeLoot::RewardNamedLevelsEligible(
-                row.wLvl, row.wLvlReq, itemLevel, playerLevel, dedicatedReward))
+    void Consider(const Row& row, int id, std::uint64_t weight) {
+        if (!weight || !RoguelikeLoot::RewardNamedLevelsEligible(
+                row.wLvl, row.wLvlReq, itemLevel, playerLevel,
+                source == RoguelikeLoot::NamedRewardSource::Dedicated))
             return;
         const int index = MatchingRewardBase(row.dwCode);
         if (index < 0) return;
         const ItemsTxt& base = bases.pItemsTxt[index];
-        std::uint64_t weight = row.dwRarity;
         if (reward.quality == 7) {
             // Equal-rarity uniques: normal / exceptional / elite = 4 / 2 / 1.
             weight *= base.dwcode == base.dwultracode ? 1 :
@@ -2361,7 +2373,14 @@ struct NamedRewardPool {
             if (kind == RoguelikeLoot::BaseKind::Charm &&
                 !RoguelikeLoot::RewardSpecialBaseCode(row.szCode, kind, 3))
                 continue;
-            Consider(row, static_cast<int>(i));
+            // S14's blank Embersworn rarity compiles to zero, as do explicit
+            // zeroes on event items. Never promote those other rows.
+            DWORD rarity = row.dwRarity;
+            if (!rarity && uniqueEquipment &&
+                !memcmp(row.szName, "Embersworn", sizeof("Embersworn")) &&
+                !memcmp(row.szCode, "obd", 3) && (row.szCode[3] == ' ' || !row.szCode[3]))
+                rarity = 1;
+            Consider(row, static_cast<int>(i), rarity);
         }
     }
 
@@ -2383,7 +2402,7 @@ struct NamedRewardPool {
         for (unsigned i = 0; i < records.dwSetItemsRecs; ++i) {
             const SetItemsTxt& row = records.pSetItemsTxt[i];
             if (row.nSetId < records.dwSetsRecs)
-                Consider(row, static_cast<int>(i));
+                Consider(row, static_cast<int>(i), row.dwRarity);
         }
         return totalWeight != 0;
     }
@@ -2438,7 +2457,7 @@ bool SelectReward(Pending& reward, int itemLevel, int playerLevel, bool starter,
     RoguelikeLoot::BaseKind kind = RoguelikeLoot::BaseKind::Equipment,
     int charmSize = 0, int* maximumSockets = nullptr,
     const int* excludedUniqueIds = nullptr, unsigned excludedUniqueCount = 0,
-    bool dedicatedReward = false) {
+    RoguelikeLoot::NamedRewardSource source = RoguelikeLoot::NamedRewardSource::Other) {
     D2ItemDataTbl* bases = nullptr;
     sgptDataTable* records = nullptr;
     if (!RewardLevelsValid(itemLevel, playerLevel) || !RewardTables(bases, records))
@@ -2446,7 +2465,7 @@ bool SelectReward(Pending& reward, int itemLevel, int playerLevel, bool starter,
     std::minstd_rand random(entropy ? entropy : 1);
     if (reward.quality == 7 || reward.quality == 5) {
         NamedRewardPool pool{reward, random, *bases, *records, itemLevel,
-            playerLevel, kind, charmSize, dedicatedReward};
+            playerLevel, kind, charmSize, source};
         if (!pool.Select(excludedUniqueIds, excludedUniqueCount)) return false;
     } else {
         unsigned eligible = 0;
@@ -2595,14 +2614,31 @@ UnitAny* NativeCombatDrop(void* game, Drop* drop, int flags, bool designatedBoss
     }
     return originalNaturalDrop(game, drop, flags);
 }
+bool SuppressNativeExclusive(const Drop& drop, std::string_view code) {
+    if (drop.quality != 7) return false;
+    const char* name = RoguelikeBosses::ExclusiveName(code);
+    if (!name) return false;
+    // Native event drops can have a non-monster anchor. Block an eligible
+    // unpinned roll, but don't suppress an explicit Giantskull on the same uh9.
+    if (drop.uniqueIndex <= 0) return drop.level >= RoguelikeBosses::kExclusiveLevel;
+    const auto* records = Tables();
+    const DWORD index = static_cast<DWORD>(drop.uniqueIndex - 1);
+    if (!records || index >= records->dwUniqItemsRecs || records->dwUniqItemsRecs > 32768 ||
+        !Readable(records->pUniqueItemsTxt, records->dwUniqItemsRecs * sizeof(UniqueItemsTxt)))
+        return true;
+    const auto& row = records->pUniqueItemsTxt[index];
+    return std::string_view(row.szName, strnlen_s(row.szName, sizeof(row.szName))) == name;
+}
 bool SuppressRunBossEventDrop(void* game, const Drop& drop, const ItemsTxt& base) {
     if (!game || game != runGame.load(std::memory_order_acquire) ||
         drop.game != game || drop.spawnType != ITEM_MODE_ON_GROUND) return false;
+    const unsigned length = base.szCode[3] && base.szCode[3] != ' ' ? 4u : 3u;
+    const std::string_view code(base.szCode, length);
+    if (SuppressNativeExclusive(drop, code)) return true;
     const int level = runStage.load(std::memory_order_acquire);
     if (level < 13 || level > 254 || !BossZone(zoneSlots[level].kind)) return false;
-    const unsigned length = base.szCode[3] && base.szCode[3] != ' ' ? 4u : 3u;
     return RoguelikeBosses::SuppressNativeEventReward(
-        zoneSlots[level].selectedClassId, std::string_view(base.szCode, length), drop.quality);
+        zoneSlots[level].selectedClassId, code, drop.quality);
 }
 
 UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags) {
@@ -2762,9 +2798,9 @@ bool ResolveBossUnique(const sgptDataTable& records, const char* name,
     reward.quality = 7;
     return reward.uniqueId >= 0;
 }
-json DropRunMisc(void* game, UnitAny* player, UnitAny* dropper,
+json DropRunExact(void* game, UnitAny* player, UnitAny* dropper,
     int itemLevel, DWORD entropy, const char* code,
-    const char* uniqueName = nullptr, UnitAny** itemOut = nullptr,
+    const char* uniqueName, bool miscOnly, UnitAny** itemOut = nullptr,
     int quality = 2, bool identify = false, int goldAmount = 0) {
     D2ItemDataTbl* bases = nullptr;
     sgptDataTable* records = nullptr;
@@ -2777,11 +2813,11 @@ json DropRunMisc(void* game, UnitAny* player, UnitAny* dropper,
     const int miscOffset = bases->nWeaponsTxtRecordCount +
         bases->nArmorTxtRecordCount;
     if (!Readable(base, sizeof(ItemsTxt)) ||
-        baseId < miscOffset || baseId >= bases->nItemsTxtRecordCount ||
+        baseId < (miscOnly ? miscOffset : 0) || baseId >= bases->nItemsTxtRecordCount ||
         base != bases->pItemsTxt + baseId || base->dwcode != itemCode)
-        return Failure("run misc item base unavailable");
+        return Failure("exact reward base unavailable");
     Pending reward;
-    reward.id = "run-misc";
+    reward.id = "run-exact";
     reward.playerId = player->dwUnitId;
     reward.level = itemLevel;
     reward.quality = quality;
@@ -2791,6 +2827,10 @@ json DropRunMisc(void* game, UnitAny* player, UnitAny* dropper,
     reward.uniqueId = reward.setId = -1;
     if (uniqueName && !ResolveBossUnique(*records, uniqueName, itemCode, reward))
         return Failure("native boss unique item record unavailable");
+    if (!miscOnly && (reward.uniqueId < 0 ||
+        records->pUniqueItemsTxt[reward.uniqueId].wLvl != RoguelikeBosses::kExclusiveLevel ||
+        records->pUniqueItemsTxt[reward.uniqueId].dwRarity != 0))
+        return Failure("expected a pinnacle-exclusive unique record");
     const GroundItemResult generated = CreateGroundItem(
         game, player, reward, dropper, false, 0, identify, goldAmount);
     if (generated.error) {
@@ -2814,7 +2854,7 @@ json DropRunMisc(void* game, UnitAny* player, UnitAny* dropper,
         (uniqueName ?
             item->pItemData->dwFileIndex != static_cast<DWORD>(reward.uniqueId) :
             item->pItemData->dwItemLevel != static_cast<DWORD>(itemLevel))) {
-        json failure = Failure("run misc constructor changed exact item or ground mode");
+        json failure = Failure("constructor changed exact reward or ground mode");
         failure["cleanup_uncertain"] = !Readable(item, sizeof(UnitAny)) ||
             !Readable(item->pItemData, sizeof(ItemData)) ||
             !RemoveRolledItem(game, player, item);
@@ -2822,6 +2862,22 @@ json DropRunMisc(void* game, UnitAny* player, UnitAny* dropper,
     }
     if (itemOut) *itemOut = item;
     return {{"ok", true}, {"item_id", item->dwUnitId}};
+}
+json DropRunMisc(void* game, UnitAny* player, UnitAny* dropper,
+    int itemLevel, DWORD entropy, const char* code,
+    const char* uniqueName = nullptr, UnitAny** itemOut = nullptr,
+    int quality = 2, bool identify = false, int goldAmount = 0) {
+    return DropRunExact(game, player, dropper, itemLevel, entropy, code,
+        uniqueName, true, itemOut, quality, identify, goldAmount);
+}
+// PD2 requests these at level 131; the constructor returns normal misc bases.
+bool RollChaseMaterial(std::minstd_rand& random, unsigned oneIn) {
+    return std::uniform_int_distribution<unsigned>(1, oneIn)(random) == 1;
+}
+void DropChaseMaterial(void* game, UnitAny* player, UnitAny* monster,
+    const char* code, DWORD seed) {
+    const json item = DropRunMisc(game, player, monster, 131, seed, code);
+    if (!item.value("ok", false)) ReportRunDropFailure(game, player, item);
 }
 json DropForgeToken(void* game, UnitAny* player, unsigned effect,
     int itemLevel, DWORD entropy) {
@@ -2873,6 +2929,21 @@ json DropForgeToken(void* game, UnitAny* player, unsigned effect,
     dropped["code"] = std::string(code, 3);
     return dropped;
 }
+bool PrepareUniqueRewardStack(UnitAny* item) {
+    const ItemsTxt* base = D2COMMON_GetItemText(item->dwTxtFileNo);
+    if (!Readable(base, sizeof(*base))) return false;
+    if (!base->bstackable) return true;
+    // Keep a valid native roll. For an empty stack use this base's own
+    // spawn quantity before the WSS selector reads the item.
+    const DWORD quantity = D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0);
+    if (quantity && quantity >= base->dwminstack && quantity <= base->dwmaxstack)
+        return true;
+    const DWORD spawn = base->dwspawnstack;
+    if (!setNativeItemStat || !spawn || spawn < base->dwminstack ||
+        spawn > base->dwmaxstack || spawn > INT_MAX) return false;
+    setNativeItemStat(item, STAT_AMMOQUANTITY, static_cast<int>(spawn), 0);
+    return D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0) == spawn;
+}
 json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
     int quality, bool starter, DWORD entropy, bool socketed = false,
     UnitAny* dropper = nullptr,
@@ -2891,10 +2962,15 @@ json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
     reward.baseId = reward.uniqueId = reward.setId = -1;
     reward.seed = entropy ? entropy : 1;
     reward.expectedEpoch = runEpoch;
+    using RoguelikeLoot::NamedRewardSource;
+    // Only premium boss slots request corrupted drops from a monster.
+    // The corruption diagnostic and Treasure rolls have no monster anchor.
+    const auto source = dedicatedReward ? NamedRewardSource::Dedicated :
+        corrupt && dropper ? NamedRewardSource::PremiumBoss : NamedRewardSource::Other;
     if (!SelectReward(reward, itemLevel, playerLevel, starter, entropy,
             socketed ? kMinimumRewardSockets : 0,
             baseKind, charmSize, &maximumSockets,
-            excludedUniqueIds, excludedUniqueCount, dedicatedReward))
+            excludedUniqueIds, excludedUniqueCount, source))
         return Failure("no compiled level-eligible reward base and quality");
     if (!RetainCombatItem(combatRandom))
         return {{"ok", true}, {"omitted", true}};
@@ -2927,13 +3003,15 @@ json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
             return failure;
         }
     }
-    if (dedicatedReward &&
+    if ((dedicatedReward || (source == NamedRewardSource::PremiumBoss && quality == 7)) &&
         (item->dwMode != ITEM_MODE_ON_GROUND ||
+         item->dwTxtFileNo != static_cast<DWORD>(reward.baseId) ||
          item->pItemData->dwItemLevel != static_cast<DWORD>(itemLevel) ||
          item->pItemData->dwQuality != static_cast<DWORD>(quality) ||
          item->pItemData->dwFileIndex != static_cast<DWORD>(
-             quality == 7 ? reward.uniqueId : reward.setId))) {
-        json failure = Failure("dedicated named reward constructor changed level, quality or identity");
+             quality == 7 ? reward.uniqueId : reward.setId) ||
+         (quality == 7 && !PrepareUniqueRewardStack(item)))) {
+        json failure = Failure("named reward constructor changed level, quality, identity or stack");
         failure["cleanup_uncertain"] = !RemoveRolledItem(game, player, item);
         return failure;
     }
@@ -10895,6 +10973,11 @@ void SettleChestRewards(void* game, UnitAny* player, int level) {
             RecordChestBonus(game, player, level, index,
                 DropTreasureShards(game, player, itemLevel, shardSeed, shardCount));
             if (!runError.empty()) return;
+            if (RollChaseMaterial(shardRandom, RoguelikeLoot::kVialOneIn)) {
+                RecordChestBonus(game, player, level, index,
+                    DropRunMisc(game, player, nullptr, 131, shardRandom(), "lsvl"));
+                if (!runError.empty()) return;
+            }
         }
         for (unsigned rewardIndex = 0; rewardIndex < rewardCount; ++rewardIndex) {
             const DWORD rewardSeed = entropy ^
@@ -12130,10 +12213,11 @@ bool RewardFocusAvailable(const Pending::Zone& zone,
     case Pending::RewardFocus::Equipment:
         return true;
     }
-    const bool dedicatedReward = focus == Pending::RewardFocus::Unique ||
-        focus == Pending::RewardFocus::Set;
+    using RoguelikeLoot::NamedRewardSource;
+    const auto source = focus == Pending::RewardFocus::Unique || focus == Pending::RewardFocus::Set ?
+        NamedRewardSource::Dedicated : NamedRewardSource::Other;
     return SelectReward(candidate, itemLevel, playerLevel, false,
-        static_cast<DWORD>(random()), sockets, kind, 0, nullptr, nullptr, 0, dedicatedReward);
+        static_cast<DWORD>(random()), sockets, kind, 0, nullptr, nullptr, 0, source);
 }
 bool IsSiblingMarketOffer(const std::string& id,
     const std::shared_ptr<Pending>& candidate, const Pending& choice) {
@@ -12452,6 +12536,12 @@ void DropBossReward(void* game, UnitAny* player, UnitAny* boss, int itemLevel, Z
         if (!result.value("ok", false)) ReportRunDropFailure(game, player, result);
         zone.bossRewards.push_back(std::move(result));
     }
+    if (!runError.empty()) return;
+    if (RollChaseMaterial(random, RoguelikeLoot::kVialOneIn))
+        DropChaseMaterial(game, player, boss, "lsvl", random());
+    if (zone.depth >= RoguelikeLoot::kMirrorBossDepth && runError.empty() &&
+        RollChaseMaterial(random, RoguelikeLoot::kMirrorOneIn))
+        DropChaseMaterial(game, player, boss, "llmr", random());
 }
 // The 0x15 callback is the client-to-server chat receiver, not a sender.
 // Transfer the latest server census to the client frame's chat printer.
@@ -12685,6 +12775,18 @@ bool AwardLucionAmulet(void* game, UnitAny* player, UnitAny* dropper,
     if (runError.empty()) runError = runDropError;
     return false;
 }
+bool AwardExclusiveBossLoot(void* game, UnitAny* player, int classId, DWORD seed) {
+    const unsigned tickets = RoguelikeBosses::ExclusiveTicketCount(classId);
+    if (!tickets) return true;
+    std::minstd_rand random(seed ^ 0xbc37a1d5u);
+    const unsigned ticket = std::uniform_int_distribution<unsigned>(0, tickets - 1)(random);
+    const auto reward = RoguelikeBosses::ExclusiveReward(classId, ticket);
+    if (!reward.code) return true;
+    const json item = DropRunExact(game, player, nullptr, RoguelikeBosses::kExclusiveLevel,
+        static_cast<DWORD>(random()), reward.code, reward.unique, false);
+    if (!item.value("ok", false)) ReportRunDropFailure(game, player, item);
+    return runError.empty();
+}
 bool AwardScriptedBossLoot(void* game, UnitAny* player, const ZoneSlot& zone,
     UnitAny* dropper) {
     if (zone.selectedClassId == RoguelikeBosses::kLucion)
@@ -12709,7 +12811,8 @@ bool AwardScriptedBossLoot(void* game, UnitAny* player, const ZoneSlot& zone,
         ReportRunDropFailure(game, player, item);
         return false;
     }
-    return true;
+    // The bonus is independent of the guaranteed trophy and never replaces it.
+    return AwardExclusiveBossLoot(game, player, zone.selectedClassId, seed);
 }
 void TryCompleteClear(void* game, int level) {
     if (!runError.empty() || runCleared[level]) return;

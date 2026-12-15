@@ -163,6 +163,9 @@ constexpr ChestReroll ChestRerollForRoll(std::uint32_t roll) noexcept {
         sample < 1400 ? ChestReroll::Edict : ChestReroll::None;
 }
 constexpr unsigned kBossMaximumRewards = 3;
+constexpr unsigned kMirrorOneIn = 10000;
+constexpr unsigned kVialOneIn = 1000;
+constexpr int kMirrorBossDepth = 65;
 constexpr unsigned BossUniqueChance(int magicFind) noexcept {
     return WithMagicFind(2500, magicFind);
 }
@@ -171,7 +174,8 @@ constexpr bool BossDropsTalisman(std::uint32_t roll) noexcept {
 }
 constexpr unsigned kSanctuaryMaximumRejuvenations = 10;
 constexpr unsigned kMaximumChestRewardIds = kSanctuaryMaximumRejuvenations;
-static_assert(kMaximumChestRewardIds >= kChestMaximumRewards + kChestMaximumGoldPiles + 2);
+// Shard stack, scroll, and Vial can all accompany the first claim.
+static_assert(kMaximumChestRewardIds >= kChestMaximumRewards + kChestMaximumGoldPiles + 3);
 constexpr bool SanctuaryFullRejuvenation(int playerLevel,
     std::uint32_t roll) noexcept {
     return playerLevel >= 65 ||
@@ -192,6 +196,7 @@ constexpr bool RewardBaseLevelsEligible(int baseLevel, int requiredLevel,
     return (ignoreBaseLevel || baseLevel <= itemLevel) &&
         (!starter || requiredLevel <= playerLevel);
 }
+enum class NamedRewardSource : std::uint8_t { Other, Dedicated, PremiumBoss };
 // Level zero is reserved for quest rows. Dedicated drops may precede equip level.
 constexpr bool RewardNamedLevelsEligible(int rowLevel, int requiredLevel,
     int itemLevel, int playerLevel, bool dedicatedReward) noexcept {
