@@ -15,7 +15,6 @@
 #include "MerchantQuality.h"
 #include "RoguelikeLoot.h"
 #include "RoguelikeSummitGeometry.h"
-#include "RoguelikeMerchantPrice.h"
 #include "RoguelikeResistance.h"
 #include "RoguelikeDepthMagic.h"
 #include <array>
@@ -49,6 +48,7 @@ namespace RoguelikeImbuePanel {
     void Invalidate();
     bool ConsumeSubmission(DWORD token, DWORD altar, DWORD item, DWORD x, DWORD y);
 }
+using RoguelikeSummitGeometry::kArmoryRackCount;
 struct RunTile { int x = 0, y = 0; };
 struct RunLayout {
     std::array<RunTile, 8> actors{};
@@ -134,7 +134,7 @@ struct Pending {
         int forgeSelection = -1;
         bool forgeTokenDropped = false;
         DWORD forgeTokenId = 0;
-        std::array<int, 8> armoryRemaining{};
+        std::array<int, kArmoryRackCount> armoryRemaining{};
         bool imbueSpent = false;
         bool malusGuardDead = false, malusClaimed = false;
         unsigned fallenCount = 0, fallenHalfMask = 0, fallenKilledMask = 0;
@@ -246,9 +246,9 @@ struct ZoneSlot {
     std::array<DWORD, 3> fallenIds{};
     unsigned fallenCount = 0, fallenHalfMask = 0, fallenKilledMask = 0;
     json fallenDrops;
-    std::array<DWORD, 8> armoryRackIds{};
-    std::array<int, 8> armoryRemaining{};
-    std::array<json, 8> armoryRackDrops{};
+    std::array<DWORD, kArmoryRackCount> armoryRackIds{};
+    std::array<int, kArmoryRackCount> armoryRemaining{};
+    std::array<json, kArmoryRackCount> armoryRackDrops{};
     std::array<DWORD, 5> urnIds{};
     std::array<bool, 5> urnOpened{};
     bool bossDeathLootPaid = false;
@@ -583,7 +583,6 @@ __declspec(naked) wchar_t* PortalHoverHook() {
         jmp dword ptr [originalHoverCall]
     }
 }
-bool MarketStockCall(void* game, UnitAny* npc, int level, const void* caller);
 bool RewardTables(D2ItemDataTbl*& bases, sgptDataTable*& records);
 bool RewardBase(const D2ItemDataTbl* table, const sgptDataTable* itemTypes,
     int index, int itemLevel, int playerLevel, bool starter, int sockets,
@@ -634,35 +633,33 @@ bool MarketMerchantRole(DWORD npcClass, MerchantQuality::Merchant& role) {
     return MerchantQuality::RandomMerchantForNpcClass(static_cast<int>(npcClass), role);
 }
 bool IsCustomMarketRole(MerchantQuality::Merchant role) {
-    return role != MerchantQuality::Merchant::Gheed &&
-        role != MerchantQuality::Merchant::Kashya;
+    return role != MerchantQuality::Merchant::Kashya;
 }
 int MarketTabForStockItem(UnitAny* item,
     MerchantQuality::Merchant role);
-bool MarketMatchingClass(UnitAny* item) {
-    if (!stockMarketTypes || !stockMarketPlayer ||
-        !Readable(item, sizeof(UnitAny)) || item->dwType != UNIT_ITEM)
-        return false;
-    const ItemsTxt* base = D2COMMON_GetItemText(item->dwTxtFileNo);
-    if (!Readable(base, sizeof(ItemsTxt)) ||
-        base->nType >= stockMarketTypes->dwItemsTypeRecs) return false;
-    DWORD code = 0;
-    memcpy(&code, stockMarketTypes->pItemsTypeTxt[base->nType].szCode,
-        sizeof(code));
-    return MerchantQuality::ClassForType(code) ==
-        static_cast<int>(stockMarketPlayer->dwTxtFileNo);
+bool MarketActive(int area) {
+    return area >= 13 && area < 255 && runGame.load(std::memory_order_acquire) &&
+        runStage.load(std::memory_order_acquire) == area &&
+        zoneSlots[area].configured &&
+        zoneSlots[area].kind == Pending::ZoneKind::Merchant && runCleared[area];
+}
+// Sold-back items can reach native placement outside the stock fill scope.
+bool MarketRejectsResale(UnitAny* item) {
+    return Readable(item, sizeof(UnitAny)) && item->dwType == UNIT_ITEM &&
+        Readable(item->pItemData, sizeof(ItemData)) &&
+        MerchantQuality::IsNamedQuality(item->pItemData->dwQuality) &&
+        MarketActive(runStage.load(std::memory_order_acquire));
+}
+BYTE MarketPlacementPage(UnitAny* item, BYTE nativePage) {
+    MerchantQuality::Merchant role{};
+    if (!stockMarketNpc || !MarketMerchantRole(stockMarketNpc->dwTxtFileNo, role) ||
+        !IsCustomMarketRole(role))
+        return MarketRejectsResale(item) ? 0xff : nativePage;
+    const int tab = MarketTabForStockItem(item, role);
+    return tab >= 0 && tab <= 3 ? static_cast<BYTE>(tab) : 0xff;
 }
 void __stdcall MarketSetInvPageHook(UnitAny* item, BYTE page) {
-    MerchantQuality::Merchant role{};
-    if (stockMarketNpc && MarketMerchantRole(
-            stockMarketNpc->dwTxtFileNo, role) && IsCustomMarketRole(role)) {
-        const int tab = MarketTabForStockItem(item, role);
-        page = tab >= 0 && tab <= 3 ? static_cast<BYTE>(tab) : 0xff;
-    } else if (page == 2 && stockMarketNpc &&
-        stockMarketNpc->dwTxtFileNo == 148 && !MarketMatchingClass(item)) {
-        page = 1;
-    }
-    originalMarketSetInvPage(item, page);
+    originalMarketSetInvPage(item, MarketPlacementPage(item, page));
 }
 // Intercept only the two vendor fallback calls. Ordinary player placement must
 // call the untouched D2Common routine, including its native register effects.
@@ -690,41 +687,7 @@ BYTE __stdcall MarketStorePageHook(UnitAny* item) {
         if (Readable(base, sizeof(ItemsTxt)) && MerchantQuality::ForbiddenCode(base->dwcode))
             return 0xff; // Includes sold-back duplicates, not just generated stock.
     }
-    const BYTE page = originalMarketStorePage(item);
-    MerchantQuality::Merchant role{};
-    if (!stockMarketTypes || !stockMarketNpc ||
-        !Readable(item, sizeof(UnitAny)) || item->dwType != UNIT_ITEM ||
-        !MarketMerchantRole(stockMarketNpc->dwTxtFileNo, role))
-        return page;
-    if (IsCustomMarketRole(role)) {
-        const int tab = MarketTabForStockItem(item, role);
-        return tab >= 0 && tab <= 3 ? static_cast<BYTE>(tab) : 0xff;
-    }
-    if (!Readable(item->pItemData, sizeof(ItemData))) return page;
-    return static_cast<BYTE>(MerchantQuality::StorePage(
-        page, item->pItemData->dwQuality, true,
-        role == MerchantQuality::Merchant::Akara,
-        role == MerchantQuality::Merchant::Akara &&
-            MarketMatchingClass(item)));
-}
-using MarketItemPrice = DWORD (__stdcall *)(UnitAny*, UnitAny*, DWORD, DWORD, DWORD, DWORD);
-MarketItemPrice originalMarketItemPrice = nullptr;
-struct MarketPriceIat {
-    const char* moduleName;
-    DWORD rva;
-    const BYTE* image = nullptr;
-    DWORD* slot = nullptr;
-    DWORD original = 0;
-    bool installed = false;
-};
-constexpr DWORD kMarketPriceOrdinal = 10107;
-MarketPriceIat clientMarketPriceIat{"D2Client.dll", 0xCE8CC};
-MarketPriceIat serverMarketPriceIat{"D2Game.dll", 0xF8294};
-bool MarketStoreRequest(void* game, UnitAny* npc, int itemLevel,
-    const void* caller) {
-    const BYTE* image = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2Game.dll"));
-    return image && (caller == image + 0xBF464 || caller == image + 0xBF577) &&
-        MarketStockCall(game, npc, itemLevel, image + 0xBF352);
+    return MarketPlacementPage(item, originalMarketStorePage(item));
 }
 int MarketCharacterLevel() {
     return Readable(runPlayer, sizeof(UnitAny)) && runPlayer->dwType == UNIT_PLAYER ?
@@ -733,291 +696,6 @@ int MarketCharacterLevel() {
 bool RoguelikeMarketVendor(DWORD vendorId) {
     return vendorId == static_cast<DWORD>(MerchantQuality::NpcClass::Kashya) ||
         MerchantQuality::IsRandomMerchantNpcClass(static_cast<int>(vendorId));
-}
-bool RoguelikeMarketPriceContext(UnitAny* player, UnitAny* item,
-    DWORD vendorId, DWORD transactionType) {
-    if (transactionType != 0 || !RoguelikeMarketVendor(vendorId) ||
-        !Readable(player, sizeof(UnitAny)) ||
-        !Readable(item, sizeof(UnitAny)) || item->dwType != UNIT_ITEM ||
-        !Readable(item->pItemData, sizeof(ItemData)))
-        return false;
-    const DWORD quality = item->pItemData->dwQuality;
-    if (quality != 5 && quality != 7) return false;
-    const int area = runStage.load(std::memory_order_acquire);
-    return area >= 13 && area < 255 &&
-        runGame.load(std::memory_order_acquire) != nullptr &&
-        zoneSlots[area].configured &&
-        zoneSlots[area].kind == Pending::ZoneKind::Merchant &&
-        runCleared[area] && PortalArea(player, area);
-}
-DWORD SameBaseRareStockPrice(UnitAny* player, UnitAny* item, DWORD difficulty,
-    DWORD questInfo, DWORD vendorId, DWORD transactionType) {
-    UnitAny* vendor = D2CLIENT_GetCurrentInteractingNPC();
-    if (!Readable(vendor, sizeof(UnitAny)) || vendor->dwType != UNIT_MONSTER ||
-        vendor->dwTxtFileNo != vendorId ||
-        !Readable(vendor->pInventory, sizeof(Inventory)) ||
-        vendor->pInventory->pOwner != vendor ||
-        vendor->pInventory->dwOwnerId != vendor->dwUnitId)
-        return 0;
-    Inventory* stockInventory = vendor->pInventory;
-    DWORD highest = 0;
-    unsigned visited = 0;
-    for (UnitAny* rare = D2COMMON_GetItemFromInventory(stockInventory); rare;
-         rare = D2COMMON_GetNextItemFromInventory(rare)) {
-        if (++visited > 512 || !Readable(rare, sizeof(UnitAny)) ||
-            rare->dwType != UNIT_ITEM ||
-            !Readable(rare->pItemData, sizeof(ItemData)) ||
-            rare->pItemData->pOwnerInventory != stockInventory)
-            return 0;
-        if (rare == item || rare->dwMode != ITEM_MODE_INV_STASH_CUBE_STORE ||
-            rare->dwTxtFileNo != item->dwTxtFileNo ||
-            rare->pItemData->dwQuality != 6 ||
-            rare->pItemData->dwItemLevel != item->pItemData->dwItemLevel)
-            continue;
-        const DWORD quote = originalMarketItemPrice(
-            player, rare, difficulty, questInfo, vendorId, transactionType);
-        if (quote > highest) highest = quote;
-    }
-    return highest;
-}
-
-DWORD __stdcall MarketItemPriceHook(UnitAny* player, UnitAny* item,
-    DWORD difficulty, DWORD questInfo, DWORD vendorId, DWORD transactionType) {
-    if (!originalMarketItemPrice) return 0;
-    const DWORD nativePrice = originalMarketItemPrice(
-        player, item, difficulty, questInfo, vendorId, transactionType);
-    if (!RoguelikeMarketPriceContext(player, item, vendorId, transactionType))
-        return nativePrice;
-    // Quote a rare-quality copy without mutating the live vendor item.
-    ItemData rareData = *item->pItemData;
-    rareData.dwQuality = 6;
-    rareData.dwFileIndex = 0;
-    UnitAny rareItem = *item;
-    rareItem.pItemData = &rareData;
-    const DWORD rarePrice = originalMarketItemPrice(
-        player, &rareItem, difficulty, questInfo, vendorId, transactionType);
-    const DWORD stockRarePrice = SameBaseRareStockPrice(
-        player, item, difficulty, questInfo, vendorId, transactionType);
-    return RoguelikeMerchantPrice::SpecialQualityFloor(
-        item->pItemData->dwQuality, nativePrice,
-        (std::max)(rarePrice, stockRarePrice));
-}
-bool PrepareMarketPriceIat(MarketPriceIat& binding, std::string& error) {
-    static_assert(sizeof(void*) == sizeof(DWORD), "pinned S13 PE32 IAT");
-    HMODULE module = GetModuleHandleA(binding.moduleName);
-    HMODULE common = GetModuleHandleA("D2Common.dll");
-    FARPROC nativePrice = common ? GetProcAddress(
-        common, MAKEINTRESOURCEA(kMarketPriceOrdinal)) : nullptr;
-    if (!module || !nativePrice) {
-        error = std::string("offline ") + binding.moduleName +
-            " or D2Common item-price export unavailable";
-        return false;
-    }
-    const BYTE* image = reinterpret_cast<const BYTE*>(module);
-    const BYTE* entry = image + binding.rva;
-    if (!Readable(entry, sizeof(DWORD))) {
-        error = std::string("pinned S13 ") + binding.moduleName +
-            " item-price IAT is unreadable";
-        return false;
-    }
-    DWORD target = 0;
-    memcpy(&target, entry, sizeof(target));
-    const DWORD expected = static_cast<DWORD>(
-        reinterpret_cast<uintptr_t>(nativePrice));
-    if (!expected || target != expected) {
-        error = std::string("pinned S13 ") + binding.moduleName +
-            " item-price IAT changed (target " + std::to_string(target) +
-            ", expected " + std::to_string(expected) + ")";
-        return false;
-    }
-    binding.image = image;
-    binding.slot = reinterpret_cast<DWORD*>(
-        const_cast<BYTE*>(entry));
-    binding.original = target;
-    return true;
-}
-bool PatchMarketPriceIat(MarketPriceIat& binding, std::string& error) {
-    if (!originalMarketItemPrice || !binding.slot ||
-        !binding.original || binding.installed) {
-        error = std::string("invalid market price IAT patch state for ") +
-            binding.moduleName;
-        return false;
-    }
-    DWORD oldProtection = 0;
-    if (!VirtualProtect(binding.slot, sizeof(DWORD),
-            PAGE_READWRITE, &oldProtection)) {
-        error = std::string("cannot make ") + binding.moduleName +
-            " item-price IAT writable";
-        return false;
-    }
-    const PVOID expected = reinterpret_cast<PVOID>(
-        static_cast<uintptr_t>(binding.original));
-    const PVOID hook = reinterpret_cast<PVOID>(MarketItemPriceHook);
-    const PVOID observed = InterlockedCompareExchangePointer(
-        reinterpret_cast<PVOID volatile*>(binding.slot), hook, expected);
-    DWORD ignoredProtection = 0;
-    const bool protectionRestored = VirtualProtect(binding.slot,
-        sizeof(DWORD), oldProtection, &ignoredProtection) != 0;
-    if (observed != expected) {
-        error = std::string("item-price IAT changed after validation in ") +
-            binding.moduleName;
-        return false;
-    }
-    binding.installed = true;
-    if (!protectionRestored) {
-        error = std::string("item-price IAT patched but page protection restore failed in ") +
-            binding.moduleName;
-        return false;
-    }
-    return true;
-}
-bool RestoreMarketPriceIat(MarketPriceIat& binding, std::string& error) {
-    if (!binding.installed) return true;
-    HMODULE module = GetModuleHandleA(binding.moduleName);
-    if (!module || reinterpret_cast<const BYTE*>(module) != binding.image) {
-        binding.image = nullptr;
-        binding.slot = nullptr;
-        binding.original = 0;
-        binding.installed = false;
-        return true;
-    }
-    if (!Readable(binding.slot, sizeof(DWORD))) {
-        error = std::string("item-price IAT became unreadable in ") +
-            binding.moduleName;
-        return false;
-    }
-    DWORD oldProtection = 0;
-    if (!VirtualProtect(binding.slot, sizeof(DWORD),
-            PAGE_READWRITE, &oldProtection)) {
-        error = std::string("cannot make item-price IAT writable for restore in ") +
-            binding.moduleName;
-        return false;
-    }
-    const PVOID expected = reinterpret_cast<PVOID>(
-        static_cast<uintptr_t>(binding.original));
-    const PVOID hook = reinterpret_cast<PVOID>(MarketItemPriceHook);
-    const PVOID observed = InterlockedCompareExchangePointer(
-        reinterpret_cast<PVOID volatile*>(binding.slot), expected, hook);
-    DWORD ignoredProtection = 0;
-    const bool protectionRestored = VirtualProtect(binding.slot,
-        sizeof(DWORD), oldProtection, &ignoredProtection) != 0;
-    binding.installed = false;
-    if (observed != hook && observed != expected) {
-        error = std::string("item-price IAT belongs to another hook in ") +
-            binding.moduleName + "; left unchanged";
-        return false;
-    }
-    if (!protectionRestored) {
-        error = std::string("item-price IAT restored but page protection restore failed in ") +
-            binding.moduleName;
-        return false;
-    }
-    return true;
-}
-bool EnsureMarketPriceIats(std::string& error) {
-    if (!originalMarketItemPrice) {
-        error = "native item-price wrapper unavailable";
-        return false;
-    }
-    MarketPriceIat* const imports[] = {
-        &clientMarketPriceIat, &serverMarketPriceIat};
-    std::array<MarketPriceIat*, 2> patched{};
-    size_t patchedCount = 0;
-    auto rollback = [&](const std::string& cause) {
-        error = cause;
-        while (patchedCount) {
-            std::string restoreError;
-            if (!RestoreMarketPriceIat(*patched[--patchedCount], restoreError))
-                error += "; rollback failed: " + restoreError;
-        }
-        return false;
-    };
-    for (MarketPriceIat* binding : imports) {
-        HMODULE module = GetModuleHandleA(binding->moduleName);
-        if (!module)
-            return rollback(std::string("offline image unavailable: ") +
-                binding->moduleName);
-        if (binding->image &&
-            reinterpret_cast<const BYTE*>(module) != binding->image) {
-            binding->image = nullptr;
-            binding->slot = nullptr;
-            binding->original = 0;
-            binding->installed = false;
-        }
-        if (binding->installed) continue;
-        if (!binding->slot && !PrepareMarketPriceIat(*binding, error))
-            return rollback(error);
-        patched[patchedCount++] = binding;
-        if (!PatchMarketPriceIat(*binding, error))
-            return rollback(error);
-    }
-    return true;
-}
-void RestoreMarketPriceIatsOrLog() {
-    MarketPriceIat* const imports[] = {
-        &serverMarketPriceIat, &clientMarketPriceIat};
-    for (MarketPriceIat* binding : imports) {
-        std::string error;
-        if (!RestoreMarketPriceIat(*binding, error))
-            OutputDebugStringA(("Roguelike market-price IAT restore failed: " +
-                error + "\n").c_str());
-    }
-}
-const ItemsTxt* MarketEquipmentBase(D2ItemDataTbl* bases,
-    const sgptDataTable* itemTypes, DWORD code,
-    int itemLevel, int playerLevel, int& baseId) {
-    const ItemsTxt* base = D2COMMON_GetItemTextFromItemCode(code, &baseId);
-    const int count = bases->nWeaponsTxtRecordCount + bases->nArmorTxtRecordCount;
-    return base && baseId >= 0 && baseId < count &&
-        base == bases->pItemsTxt + baseId && base->dwcode == code &&
-        RewardBase(bases, itemTypes, baseId, itemLevel, playerLevel, false, 0) ? base : nullptr;
-}
-DWORD MarketStoreCode(void*, UnitAny*, DWORD code, int, const void*) {
-    // Keep native stock bases unchanged; special tiers substitute only a validated matching base.
-    return code;
-}
-
-bool MarketUniqueBaseEligible(const sgptDataTable* records, const ItemsTxt& base,
-    int itemLevel, int playerLevel) {
-    if (!records->dwUniqItemsRecs || records->dwUniqItemsRecs > 32768 ||
-        !Readable(records->pUniqueItemsTxt,
-            size_t(records->dwUniqItemsRecs) * sizeof(UniqueItemsTxt)))
-        return false;
-    for (unsigned i = 0; i < records->dwUniqItemsRecs; ++i) {
-        const UniqueItemsTxt& row = records->pUniqueItemsTxt[i];
-        if (!(row.dwUniqueItemFlags & 1) || row.wLvl > itemLevel ||
-            row.wLvlReq > playerLevel) continue;
-        if (row.dwCode == base.dwcode) return true;
-    }
-    return false;
-}
-
-bool MarketSetBaseEligible(const sgptDataTable* records, const ItemsTxt& base,
-    int itemLevel, int playerLevel) {
-    if (!records->dwSetItemsRecs || records->dwSetItemsRecs > 32768 ||
-        !records->dwSetsRecs || records->dwSetsRecs > 32768 ||
-        !Readable(records->pSetItemsTxt,
-            size_t(records->dwSetItemsRecs) * sizeof(SetItemsTxt)) ||
-        !Readable(records->pSetsTxt,
-            size_t(records->dwSetsRecs) * sizeof(SetsTxt)))
-        return false;
-    for (unsigned i = 0; i < records->dwSetItemsRecs; ++i) {
-        const SetItemsTxt& row = records->pSetItemsTxt[i];
-        if (row.nSetId >= records->dwSetsRecs || row.wLvl > itemLevel ||
-            row.wLvlReq > playerLevel) continue;
-        if (row.dwCode == base.dwcode) return true;
-    }
-    return false;
-}
-
-bool MarketSpecialEligible(const sgptDataTable* records, int quality,
-    const ItemsTxt& base, int itemLevel, int playerLevel) {
-    if (!Readable(records, sizeof(*records))) return false;
-    if (quality == 7)
-        return MarketUniqueBaseEligible(records, base, itemLevel, playerLevel);
-    if (quality == 5)
-        return MarketSetBaseEligible(records, base, itemLevel, playerLevel);
-    return false;
 }
 // The pinned S13 RNG returns values in [lower, upper); upper is exclusive.
 __declspec(naked) int __stdcall MarketNativeRandom(DWORD* seed, int lower, int upper) {
@@ -1066,177 +744,8 @@ bool SelectMarketRoles(void* game, const ZoneSlot& zone,
     selected = roles;
     return true;
 }
-bool MarketClassEligible(const sgptDataTable* records, const ItemsTxt& base) {
-    if (!stockMarketPlayer || !stockMarketNpc) return true;
-    if (base.nType >= records->dwItemsTypeRecs) return false;
-    DWORD typeCode = 0;
-    memcpy(&typeCode, records->pItemsTypeTxt[base.nType].szCode,
-        sizeof(typeCode));
-    return MerchantQuality::MayStockType(typeCode,
-        static_cast<int>(stockMarketPlayer->dwTxtFileNo),
-        stockMarketNpc->dwTxtFileNo == 148);
-}
-template <typename Visit>
-bool ForEachMarketSpecialBase(const D2ItemDataTbl* bases,
-    const sgptDataTable* records, int quality, int itemLevel, int playerLevel,
-    bool weapons, Visit visit) {
-    const int count = bases->nWeaponsTxtRecordCount + bases->nArmorTxtRecordCount;
-    const auto accept = [&](const char* itemCode) {
-        DWORD code = 0;
-        memcpy(&code, itemCode, sizeof(code));
-        int baseId = -1;
-        const ItemsTxt* base = D2COMMON_GetItemTextFromItemCode(code, &baseId);
-        if (!base || baseId < 0 || baseId >= count ||
-            base != bases->pItemsTxt + baseId || base->dwcode != code ||
-            (baseId < bases->nWeaponsTxtRecordCount) != weapons ||
-            !RewardBase(bases, records, baseId, itemLevel, playerLevel, false, 0) ||
-            !MarketClassEligible(records, *base))
-            return;
-        visit(code);
-    };
-    if (quality == 7) {
-        if (!records->dwUniqItemsRecs || records->dwUniqItemsRecs > 32768 ||
-            !Readable(records->pUniqueItemsTxt,
-                size_t(records->dwUniqItemsRecs) * sizeof(UniqueItemsTxt)))
-            return false;
-        for (unsigned i = 0; i < records->dwUniqItemsRecs; ++i) {
-            const UniqueItemsTxt& row = records->pUniqueItemsTxt[i];
-            if ((row.dwUniqueItemFlags & 1) && row.wLvl <= itemLevel &&
-                row.wLvlReq <= playerLevel) accept(row.szCode);
-        }
-        return true;
-    }
-    if (quality == 5) {
-        if (!records->dwSetItemsRecs || records->dwSetItemsRecs > 32768 ||
-            !records->dwSetsRecs || records->dwSetsRecs > 32768 ||
-            !Readable(records->pSetItemsTxt,
-                size_t(records->dwSetItemsRecs) * sizeof(SetItemsTxt)) ||
-            !Readable(records->pSetsTxt,
-                size_t(records->dwSetsRecs) * sizeof(SetsTxt)))
-            return false;
-        for (unsigned i = 0; i < records->dwSetItemsRecs; ++i) {
-            const SetItemsTxt& row = records->pSetItemsTxt[i];
-            if (row.nSetId < records->dwSetsRecs && row.wLvl <= itemLevel &&
-                row.wLvlReq <= playerLevel) accept(row.szCode);
-        }
-        return true;
-    }
-    return false;
-}
-DWORD MarketSpecialBase(D2ItemDataTbl* bases, const sgptDataTable* records,
-    int quality, int itemLevel, int playerLevel, bool weapons, DWORD* seed) {
-    unsigned count = 0;
-    if (!ForEachMarketSpecialBase(bases, records, quality, itemLevel, playerLevel,
-            weapons, [&](DWORD) { ++count; }) || !count)
-        return 0;
-    const int selected = MarketNativeRandom(seed, 0, static_cast<int>(count));
-    if (selected < 0 || static_cast<unsigned>(selected) >= count) return 0;
-    unsigned index = 0;
-    DWORD code = 0;
-    ForEachMarketSpecialBase(bases, records, quality, itemLevel, playerLevel,
-        weapons, [&](DWORD candidate) {
-            if (index++ == static_cast<unsigned>(selected)) code = candidate;
-        });
-    return code;
-}
-
-DWORD MarketCompatibleSpecialBase(D2ItemDataTbl* bases,
-    const sgptDataTable* records, int quality, int itemLevel,
-    int playerLevel, bool weapons, DWORD* seed) {
-    const DWORD replacement = MarketSpecialBase(bases, records, quality,
-        itemLevel, playerLevel, weapons, seed);
-    if (!replacement) return 0;
-    int replacementId = -1;
-    const ItemsTxt* replacementBase = MarketEquipmentBase(
-        bases, records, replacement, itemLevel, playerLevel, replacementId);
-    return replacementBase && MarketSpecialEligible(records, quality,
-        *replacementBase, itemLevel, playerLevel) ? replacement : 0;
-}
-
-int MarketStoreQuality(void* game, UnitAny* npc, DWORD code, int itemLevel,
-    int playerLevel, int nativeQuality, const void* caller, DWORD* outputCode) {
-    if (!MarketStoreRequest(game, npc, itemLevel, caller) ||
-        playerLevel < 1 || playerLevel > 99 || !originalMarketRandom || !outputCode) {
-        return nativeQuality;
-    }
-    D2ItemDataTbl* bases = nullptr;
-    sgptDataTable* records = nullptr;
-    if (!RewardTables(bases, records)) {
-        return nativeQuality;
-    }
-    int baseId = -1;
-    const ItemsTxt* base = MarketEquipmentBase(
-        bases, records, code, itemLevel, playerLevel, baseId);
-    DWORD* seed = MarketStoreSeed(game);
-    if (!base || !seed) {
-        return nativeQuality;
-    }
-    const int roll = MarketNativeRandom(seed, 0, static_cast<int>(MerchantQuality::kBasisPoints));
-    if (roll < 0 || roll >= static_cast<int>(MerchantQuality::kBasisPoints)) {
-        return nativeQuality;
-    }
-    const auto tier = MerchantQuality::Select(playerLevel,
-        static_cast<unsigned>(roll));
-    int quality = MerchantQuality::ToItemQuality(tier,
-        nativeQuality);
-    if (quality == 5 || quality == 7) {
-        if (!MarketSpecialEligible(records, quality, *base, itemLevel, playerLevel)) {
-            const DWORD replacement = MarketCompatibleSpecialBase(bases, records,
-                quality, itemLevel, playerLevel,
-                baseId < bases->nWeaponsTxtRecordCount, seed);
-            if (replacement) *outputCode = replacement;
-            else quality = 6;
-        }
-    }
-    return quality;
-}
-// Preserve the special ECX code and EAX game inputs to the native constructor.
-// The fourth stock argument is the native item level at [ESP+16].
-__declspec(naked) void StoreItemHook() {
-    __asm {
-        pushad
-        mov edx, [esp + 32]
-        mov ebx, [esp + 48]
-        push edx
-        push ebx
-        push ecx
-        push dword ptr [esp + 48]
-        push eax
-        call MarketStoreCode
-        add esp, 20
-        mov [esp + 24], eax
-        lea eax, [esp + 24]
-        push eax
-        mov eax, [esp + 32]
-        mov ebx, [esp + 40]
-        mov ecx, [esp + 28]
-        mov edx, [esp + 52]
-        mov esi, [esp + 56]
-        mov edi, [esp + 48]
-        mov ebp, [esp + 36]
-        push ebp
-        push edi
-        push esi
-        push edx
-        push ecx
-        push ebx
-        push eax
-        call MarketStoreQuality
-        add esp, 32
-        mov [esp + 44], eax
-        popad
-        jmp dword ptr [originalStoreItem]
-    }
-}
-// S13 NPC store inventory at BF34D calls the shared normal-difficulty
-// stock-level cap at BCB20 with ECX=game, EAX=NPC and EDI=player level+5.
-// Uncap only that exact call in an owned market; all other callers retain
-// stock behavior, including native hire price/level calculations.
-void* originalStockLevel = nullptr;
-bool MarketStockCall(void* game, UnitAny* npc, int level, const void* caller) {
-    const BYTE* image = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2Game.dll"));
-    if (!image || caller != image + 0xBF352 || level < 1 || level > 104 ||
-        game != runGame.load(std::memory_order_acquire) || !npc ||
+bool MarketStockCall(void* game, UnitAny* npc) {
+    if (!game || game != runGame.load(std::memory_order_acquire) || zoneGame != game ||
         !Readable(npc, sizeof(UnitAny)) ||
         !MerchantQuality::IsRandomMerchantNpcClass(static_cast<int>(npc->dwTxtFileNo)) ||
         !Readable(npc->pPath, sizeof(Path)) ||
@@ -1245,33 +754,7 @@ bool MarketStockCall(void* game, UnitAny* npc, int level, const void* caller) {
         !Readable(npc->pPath->pRoom1->pRoom2->pLevel, sizeof(Level)))
         return false;
     const int area = npc->pPath->pRoom1->pRoom2->pLevel->dwLevelNo;
-    return area >= 13 && area < 255 && zoneGame == game &&
-        runStage.load(std::memory_order_acquire) == area &&
-        zoneSlots[area].configured &&
-        zoneSlots[area].kind == Pending::ZoneKind::Merchant &&
-        runCleared[area];
-}
-__declspec(naked) void StockLevelHook() {
-    __asm {
-        pushad
-        push dword ptr [esp + 32]
-        push edi
-        push eax
-        push ecx
-        call MarketStockCall
-        add esp, 16
-        test al, al
-        popad
-        jnz uncap
-        jmp dword ptr [originalStockLevel]
-    uncap:
-        mov eax, edi
-        cmp eax, 99
-        jle done
-        mov eax, 99
-    done:
-        ret
-    }
+    return MarketActive(area);
 }
 using StockFill = void (__stdcall*)(void*, UnitAny*, UnitAny*, void*);
 StockFill originalStockFill = nullptr;
@@ -1295,59 +778,6 @@ __declspec(naked) UnitAny* __stdcall CreateMarketStockItem(
         pop ebx
         ret 24
     }
-}
-// Fill remaining one-cell slots from this vendor's authenticated permanent
-// stock. Stop once a full pass cannot place an item; never manufacture codes.
-bool FillMarketSmallItems(void* game, UnitAny* player, UnitAny* npc, void* trade) {
-    const BYTE* bytes = static_cast<const BYTE*>(game);
-    if (!originalStoreItem || !Readable(bytes + 0x1D24, sizeof(void*))) return false;
-    const BYTE* control = *reinterpret_cast<const BYTE* const*>(bytes + 0x1D24);
-    if (!Readable(control, 8)) return false;
-    const BYTE* records = *reinterpret_cast<const BYTE* const*>(control + 4);
-    if (!Readable(records, 64 * 0x44)) return false;
-    const BYTE* record = nullptr;
-    for (unsigned i = 0; i < 64; ++i) {
-        const BYTE* candidate = records + i * 0x44;
-        if (*reinterpret_cast<const DWORD*>(candidate) == npc->dwTxtFileNo) {
-            record = candidate;
-            break;
-        }
-    }
-    if (!record || trade != record + 0x20) return false;
-    const unsigned count = *reinterpret_cast<const DWORD*>(record + 0x38);
-    const DWORD* codes = *reinterpret_cast<const DWORD* const*>(record + 0x34);
-    if (count > 128 || (count && !Readable(codes, count * sizeof(DWORD))))
-        return false;
-    const int playerLevel = D2COMMON_GetUnitStat(player, STAT_LEVEL, 0);
-    if (playerLevel < 1 || playerLevel > 99) return false;
-    const int itemLevel = (std::min)(99, playerLevel + 5);
-    std::array<DWORD, 128> candidates{};
-    unsigned eligible = 0;
-    for (unsigned i = 0; i < count; ++i) {
-        const DWORD code = codes[i];
-        int baseId = -1;
-        const ItemsTxt* base = D2COMMON_GetItemTextFromItemCode(code, &baseId);
-        if (MerchantQuality::ForbiddenCode(code) ||
-            !Readable(base, sizeof(ItemsTxt)) ||
-            baseId < 0 || base->dwcode != code || !base->bspawnable || base->bquest ||
-            base->blevel > itemLevel || base->binvwidth != 1 || base->binvheight != 1)
-            continue;
-        candidates[eligible++] = code;
-    }
-    if (!eligible) return true;
-    DWORD* seed = MarketStoreSeed(game);
-    if (!seed || !originalMarketRandom) return false;
-    for (unsigned pass = 0; pass < 10; ++pass) {
-        const int start = MarketNativeRandom(seed, 0, static_cast<int>(eligible));
-        if (start < 0 || static_cast<unsigned>(start) >= eligible) return false;
-        unsigned created = 0;
-        for (unsigned i = 0; i < eligible; ++i)
-            if (CreateMarketStockItem(game, npc, candidates[(start + i) % eligible],
-                    2, itemLevel, playerLevel))
-                ++created;
-        if (!created) break;
-    }
-    return true;
 }
 struct MarketEquipmentDiagnostic {
     unsigned attempts = 0;
@@ -1409,145 +839,19 @@ bool MarketGridFreeCells(const Inventory* inventory, unsigned page,
         if (!cells[i]) ++freeCells;
     return true;
 }
-bool FillMarketEquipment(void* game, UnitAny* player, UnitAny* npc) {
-    const unsigned attempts = marketEquipmentDiagnostic.attempts + 1;
-    marketEquipmentDiagnostic = {};
-    marketEquipmentDiagnostic.attempts = attempts;
-    marketEquipmentDiagnostic.npcClass = npc ? npc->dwTxtFileNo : 0;
-    marketEquipmentDiagnostic.playerId = player ? player->dwUnitId : 0;
-    marketEquipmentDiagnostic.status = "checking_context";
-    if (!originalStoreItem)
-        return MarketEquipmentFailure("missing_stock_constructor");
-    if (!originalMarketRandom)
-        return MarketEquipmentFailure("missing_market_random");
-    if (!stockMarketPlayer || stockMarketPlayer != player ||
-        stockMarketNpc != npc)
-        return MarketEquipmentFailure("inactive_market_scope");
-    // NPC vendor inventories are allocated by the proxy with no pOwner;
-    // ownership here is the scoped, run-validated NPC, not Inventory::pOwner.
-    if (!Readable(npc->pInventory, sizeof(Inventory)))
-        return MarketEquipmentFailure("invalid_npc_inventory");
-    const int playerLevel = D2COMMON_GetUnitStat(player, STAT_LEVEL, 0);
-    const int playerClass = static_cast<int>(player->dwTxtFileNo);
-    marketEquipmentDiagnostic.playerLevel = playerLevel;
-    marketEquipmentDiagnostic.playerClass = playerClass;
-    if (playerLevel < 1 || playerLevel > 99 ||
-        playerClass < 0 || playerClass > 6)
-        return MarketEquipmentFailure("invalid_player_class_or_level");
-    D2ItemDataTbl* bases = nullptr;
-    sgptDataTable* records = nullptr;
-    if (!RewardTables(bases, records))
-        return MarketEquipmentFailure("invalid_reward_tables");
-    DWORD* seed = MarketStoreSeed(game);
-    if (!seed) return MarketEquipmentFailure("invalid_market_seed");
-    const int itemLevel = (std::min)(99, playerLevel + 5);
-    const int count = bases->nWeaponsTxtRecordCount + bases->nArmorTxtRecordCount;
-    // Fill the magic page before weapons: the native page-1 fallback is page 2.
-    constexpr unsigned pages[] = {2u, 0u, 1u};
-    for (unsigned page : pages) {
-        marketEquipmentDiagnostic.page = page;
-        marketEquipmentDiagnostic.eligible = 0;
-        marketEquipmentDiagnostic.rewardEligible = 0;
-        marketEquipmentDiagnostic.matchingClassBases = 0;
-        marketEquipmentDiagnostic.pageTypeBases = 0;
-        marketEquipmentDiagnostic.gridCount = 0;
-        marketEquipmentDiagnostic.gridWidth = 0;
-        marketEquipmentDiagnostic.gridHeight = 0;
-        marketEquipmentDiagnostic.gridCellsPresent = false;
-        marketEquipmentDiagnostic.placed = 0;
-        std::array<DWORD, 2048> candidates;
-        unsigned freeCells = 0;
-        if (!MarketGridFreeCells(npc->pInventory, page, freeCells)) return false;
-        marketEquipmentDiagnostic.freeCells = freeCells;
-        unsigned eligible = 0;
-        for (int id = 0; id < count; ++id) {
-            if (!RewardBase(bases, records, id, itemLevel, playerLevel, false, 0))
-                continue;
-            ++marketEquipmentDiagnostic.rewardEligible;
-            const ItemsTxt& base = bases->pItemsTxt[id];
-            if (base.nType >= records->dwItemsTypeRecs)
-                return MarketEquipmentFailure("invalid_base_type");
-            const D2ItemTypesTxt& type = records->pItemsTypeTxt[base.nType];
-            const unsigned nativePage = type.nStorePage;
-            DWORD typeCode = 0;
-            memcpy(&typeCode, type.szCode, sizeof(typeCode));
-            if (MerchantQuality::ClassForType(typeCode) == playerClass)
-                ++marketEquipmentDiagnostic.matchingClassBases;
-            if (nativePage <= 1)
-                ++marketEquipmentDiagnostic.pageTypeBases;
-            if (!MerchantQuality::CandidateForPage(
-                    nativePage, page, typeCode, playerClass,
-                    npc->dwTxtFileNo == 148) ||
-                MerchantQuality::ForbiddenCode(base.dwcode))
-                continue;
-            if (eligible == candidates.size())
-                return MarketEquipmentFailure("candidate_capacity_exceeded");
-            candidates[eligible++] = base.dwcode;
-        }
-        marketEquipmentDiagnostic.eligible = eligible;
-        if (!eligible) return MarketEquipmentFailure("no_eligible_base");
-        unsigned placed = 0;
-        while (freeCells) {
-            if (++placed > 100)
-                return MarketEquipmentFailure("grid_not_filling");
-            const int start = MarketNativeRandom(seed, 0, static_cast<int>(eligible));
-            if (start < 0 || static_cast<unsigned>(start) >= eligible)
-                return MarketEquipmentFailure("invalid_market_random");
-            bool created = false;
-            for (unsigned i = 0; i < eligible; ++i) {
-                const unsigned index = (static_cast<unsigned>(start) + i) %
-                    eligible;
-                if (CreateMarketStockItem(game, npc, candidates[index],
-                        page == 2 && npc->dwTxtFileNo != 148 ? 4 : 2,
-                        itemLevel, playerLevel)) {
-                    created = true;
-                    break;
-                }
-            }
-            if (!created) {
-                if (marketEquipmentDiagnostic.unfillablePage == 255) {
-                    marketEquipmentDiagnostic.unfillablePage = page;
-                    marketEquipmentDiagnostic.unfillableFreeCells = freeCells;
-                }
-                marketEquipmentDiagnostic.status = "no_candidate_fits";
-                break; // No eligible footprint fits the remaining grid.
-            }
-            unsigned remaining = 0;
-            if (!MarketGridFreeCells(npc->pInventory, page, remaining))
-                return false;
-            if (remaining >= freeCells)
-                return MarketEquipmentFailure("item_did_not_occupy_page");
-            freeCells = remaining;
-            marketEquipmentDiagnostic.freeCells = freeCells;
-            marketEquipmentDiagnostic.placed = placed;
-        }
-    }
-    marketEquipmentDiagnostic.status =
-        marketEquipmentDiagnostic.unfillablePage == 255 ?
-            "completed" : "completed_partial_grid";
-    return true;
-}
 bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc);
 void __stdcall StockFillHook(void* game, UnitAny* player, UnitAny* npc,
     void* trade) {
-    const BYTE* image = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2Game.dll"));
-    const bool ownedMarket = image && player && Readable(player, sizeof(UnitAny)) &&
-        npc && Readable(npc, sizeof(UnitAny)) &&
-        MarketStockCall(game, npc,
-            D2COMMON_GetUnitStat(player, STAT_LEVEL, 0) + 5, image + 0xBF352);
-    ScopedMarketStock marketScope(ownedMarket ? player : nullptr,
-        ownedMarket ? npc : nullptr);
-    if (ownedMarket && npc->dwTxtFileNo != 147) {
-        if (!FillMarketRoleStock(game, player, npc))
-            OutputDebugStringA("Roguelike: merchant role stock fill failed\n");
+    if (!MarketStockCall(game, npc)) {
+        originalStockFill(game, player, npc, trade);
         return;
     }
-    for (unsigned attempt = 0; attempt < (ownedMarket ? 3u : 1u); ++attempt)
-        originalStockFill(game, player, npc, trade);
-    if (ownedMarket && !FillMarketSmallItems(game, player, npc, trade))
-        OutputDebugStringA("Roguelike: market stock top-up failed\n");
-    if (ownedMarket && !FillMarketEquipment(game, player, npc))
-        OutputDebugStringA("Roguelike: market equipment fill failed\n");
+    // All six trading roles use validated codes, qualities and item levels.
+    // Never fall back to native random or permanent stock in an owned Market.
+    if (!Readable(player, sizeof(UnitAny)) || player->dwType != UNIT_PLAYER) return;
+    ScopedMarketStock marketScope(player, npc);
+    if (!FillMarketRoleStock(game, player, npc))
+        OutputDebugStringA("Roguelike: merchant role stock fill failed\n");
 }
 Create originalNaturalDrop = nullptr;
 UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags);
@@ -1574,7 +878,7 @@ const wchar_t* __fastcall MarketCaption(WORD stockLabel, DWORD record) {
                 {L"Jewelry", L"Charms", L"Circlets", L"Class Gear"},
                 {L"Wpn Bases", L"Arm Bases", L"Gem/Jewel", L"Runes"},
                 {L"Crafting", L"Weapons", L"Armor", L"Jewelry"},
-                {L"Uniques", nullptr, nullptr, nullptr},
+                {L"Armor", L"Weapons", nullptr, nullptr},
             };
             if (const wchar_t* label = captions[static_cast<unsigned>(role)][offset / 0x12])
                 return label;
@@ -1995,21 +1299,14 @@ bool InstallChoiceNames(std::string& error) {
     marketCaptionFirst = reinterpret_cast<DWORD>(client) + 0xE1186;
     const BYTE signature[] = {0x83,0xec,0x08,0x56,0x8b,0xf0,0x85,0xf6};
     BYTE* gameImage = reinterpret_cast<BYTE*>(GetModuleHandleA("D2Game.dll"));
-    const BYTE capSignature[] = {0x8a,0x51,0x6d,0x83,0xec,0x18,0x84,0xd2};
-    const BYTE stockCall[] = {0xe8,0xce,0xd7,0xff,0xff};
     const BYTE randomSignature[] = {
         0x56,0x8b,0xf0,0x3b,0xf7,0x7f,0x04,0x8b,0xc7,0x5e,0xc3};
     if (!gameImage ||
         !Readable(gameImage + 0x1780, sizeof(randomSignature)) ||
-        memcmp(gameImage + 0x1780, randomSignature, sizeof(randomSignature)) ||
-        !Readable(gameImage + 0xBCB20, sizeof(capSignature)) ||
-        memcmp(gameImage + 0xBCB20, capSignature, sizeof(capSignature)) ||
-        !Readable(gameImage + 0xBF34D, sizeof(stockCall)) ||
-        memcmp(gameImage + 0xBF34D, stockCall, sizeof(stockCall))) {
-        error = "unrecognized pinned S13 store level cap, RNG, or caller";
+        memcmp(gameImage + 0x1780, randomSignature, sizeof(randomSignature))) {
+        error = "unrecognized pinned S13 market RNG";
         return false;
     }
-    originalStockLevel = gameImage + 0xBCB20;
     originalMarketRandom = gameImage + 0x1780;
     // S14 D2Game BF080 calls the D2Common 11075 store-page getter.
     // The getter reads the compiled item type's page at offset 0x22.
@@ -2069,26 +1366,9 @@ bool InstallChoiceNames(std::string& error) {
     marketAlternateFallbackPage = gameImage + 0xBFC9B;
     marketAlternateFallbackPageNext = gameImage + 0xBFCA3;
     const BYTE constructor[] = {0x83,0xec,0x08,0x56,0x57,0x8b,0xf8,0x85,0xff};
-    // Only normal/magic equipment calls are covered; the permanent-stock
-    // call at BF5C9 differs from the pinned image at runtime.
-    const BYTE itemCalls[][5] = {
-        {0xe8,0xcc,0xf9,0xff,0xff}, {0xe8,0xb9,0xf8,0xff,0xff}};
-    const uintptr_t itemCallRvas[] = {0xBF45F, 0xBF572};
     if (!Readable(gameImage + 0xBEE30, sizeof(constructor)) ||
         memcmp(gameImage + 0xBEE30, constructor, sizeof(constructor))) {
         error = "unrecognized pinned S13 store item constructor"; return false;
-    }
-    for (unsigned i = 0; i < 2; ++i) {
-        if (!Readable(gameImage + itemCallRvas[i], sizeof(itemCalls[i]))) {
-            error = "unreadable pinned S13 store item caller " + std::to_string(i);
-            return false;
-        }
-        if (memcmp(gameImage + itemCallRvas[i], itemCalls[i], sizeof(itemCalls[i]))) {
-            error = "unrecognized pinned S13 store item caller " +
-                std::to_string(i) + " opcode " +
-                std::to_string(gameImage[itemCallRvas[i]]);
-            return false;
-        }
     }
     originalStoreItem = gameImage + 0xBEE30;
     BYTE* naturalDrop = gameImage + 0x11490;
@@ -2151,23 +1431,16 @@ bool InstallChoiceNames(std::string& error) {
     originalHoverCall = hover;
     hoverAfterCall = hover + sizeof(call);
     originalUnitName = getter;
-    if (!D2COMMON_GetItemPrice) {
-        error = "pinned S13 native item price function unavailable";
-        return false;
-    }
-    originalMarketItemPrice = D2COMMON_GetItemPrice;
-    if (!EnsureMarketPriceIats(error)) return false;
     if (DetourTransactionBegin() != NO_ERROR) {
-        RestoreMarketPriceIatsOrLog();
         error = "cannot begin client name detour"; return false;
     }
     if (DetourUpdateThread(GetCurrentThread()) != NO_ERROR) {
-        DetourTransactionAbort(); RestoreMarketPriceIatsOrLog();
+        DetourTransactionAbort();
         error = "cannot update current thread for name detour"; return false;
     }
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snapshot == INVALID_HANDLE_VALUE) {
-        DetourTransactionAbort(); RestoreMarketPriceIatsOrLog();
+        DetourTransactionAbort();
         error = "cannot enumerate threads for name detour"; return false;
     }
     std::array<HANDLE, 1024> threads{};
@@ -2206,10 +1479,6 @@ bool InstallChoiceNames(std::string& error) {
         (originalEntryBanner && DetourAttach(reinterpret_cast<void**>(&originalEntryBanner),
             reinterpret_cast<void*>(AbyssEntryBanner)) != NO_ERROR) ||
         DetourAttach(&originalHoverCall, reinterpret_cast<void*>(PortalHoverHook)) != NO_ERROR ||
-        DetourAttach(&originalStockLevel, reinterpret_cast<void*>(StockLevelHook)) != NO_ERROR ||
-        DetourAttach(&originalStoreItem, reinterpret_cast<void*>(StoreItemHook)) != NO_ERROR ||
-        DetourAttach(reinterpret_cast<void**>(&originalMarketItemPrice),
-            reinterpret_cast<void*>(MarketItemPriceHook)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalNaturalDrop),
             reinterpret_cast<void*>(NaturalDropHook)) != NO_ERROR ||
         !AttachArmoryRackOperators(gameImage) ||
@@ -2229,28 +1498,24 @@ bool InstallChoiceNames(std::string& error) {
         for (size_t i = 0; i < used; ++i) CloseHandle(threads[i]);
         originalUnitName = nullptr;
         originalHoverCall = nullptr;
-        originalStockLevel = nullptr;
         originalStoreItem = nullptr;
         originalNaturalDrop = nullptr;
         originalStockFill = nullptr;
         originalMarketStorePage = nullptr;
         originalMarketSetInvPage = nullptr;
-        RestoreMarketPriceIatsOrLog();
-        error = "cannot attach pinned client, drop, and market-price detours"; return false;
+        error = "cannot attach pinned client, drop, and market detours"; return false;
     }
     const LONG committed = DetourTransactionCommit();
     for (size_t i = 0; i < used; ++i) CloseHandle(threads[i]);
     if (committed != NO_ERROR) {
         originalUnitName = nullptr;
         originalHoverCall = nullptr;
-        originalStockLevel = nullptr;
         originalStoreItem = nullptr;
         originalNaturalDrop = nullptr;
         originalStockFill = nullptr;
         originalMarketStorePage = nullptr;
         originalMarketSetInvPage = nullptr;
-        RestoreMarketPriceIatsOrLog();
-        error = "cannot commit pinned client, drop, and market-price detours"; return false;
+        error = "cannot commit pinned client, drop, and market detours"; return false;
     }
     unitNameInstalled = true;
     return true;
@@ -2830,22 +2095,13 @@ int MarketTabForStockItem(UnitAny* item,
     if (!MarketTypeFactsForBase(
             stockMarketBases, stockMarketTypes, baseId, itemLevel, facts))
         return -1;
+    if (!Readable(item->pItemData, sizeof(ItemData))) return -1;
+    const int quality = item->pItemData->dwQuality;
     const ItemsTxt& base = stockMarketBases->pItemsTxt[baseId];
-    const auto provisional = MerchantQuality::ClassifyItem(
-        role, facts, 2, base.dwcode);
-    if (provisional == MerchantQuality::Category::Unknown) return -1;
-    int quality = 2;
-    if (MerchantQuality::IsSocketableBase(provisional) ||
-        MerchantQuality::IsEquipment(provisional)) {
-        if (!Readable(item->pItemData, sizeof(ItemData))) return -1;
-        quality = item->pItemData->dwQuality;
-    }
     const auto category = MerchantQuality::ClassifyItem(
         role, facts, quality, base.dwcode);
-    if (category == MerchantQuality::Category::Unknown ||
-        !MerchantQuality::MayStockItem(role, category, facts.itemClass,
+    if (!MerchantQuality::MayStockItem(role, category, facts.itemClass,
             playerClass, quality, base.dwcode) ||
-        !MerchantQuality::AllowsQuality(category, quality) ||
         !RewardQualityAllowed(stockMarketBases, stockMarketTypes,
             baseId, quality))
         return -1;
@@ -2868,7 +2124,7 @@ bool MarketRoleCandidateForBase(const D2ItemDataTbl* bases,
     const ItemsTxt& base = bases->pItemsTxt[baseId];
     const int equipmentCount =
         bases->nWeaponsTxtRecordCount + bases->nArmorTxtRecordCount;
-    if (!base.bspawnable || base.bquest || !base.binvwidth ||
+    if (!base.bspawnable || base.bquest || base.bunique || !base.binvwidth ||
         !base.binvheight || (baseId < equipmentCount && base.buseable) ||
         !RoguelikeLoot::RewardBaseLevelsEligible(base.blevel,
             base.blevelreq, itemLevel, playerLevel, false, false) ||
@@ -2878,29 +2134,19 @@ bool MarketRoleCandidateForBase(const D2ItemDataTbl* bases,
     MerchantQuality::ItemTypeFacts facts{};
     if (!MarketTypeFactsForBase(bases, records, baseId, itemLevel, facts))
         return false;
-    const auto provisional = MerchantQuality::ClassifyItem(
+    const auto category = MerchantQuality::ClassifyItem(
         role, facts, 2, base.dwcode);
     // Throwing knives use native stack quantities; other stackable
     // equipment is excluded from the custom stock pool.
     if (baseId < equipmentCount && base.bstackable &&
-        provisional != MerchantQuality::Category::ThrowingKnife)
+        category != MerchantQuality::Category::ThrowingKnife)
         return false;
-    if (provisional == MerchantQuality::Category::Unknown) return false;
-    const bool socketable = MerchantQuality::IsSocketableBase(provisional);
-    const int quality = socketable ? 2 :
-        MerchantQuality::IsEquipment(provisional) ? 4 : 2;
-    const auto category = MerchantQuality::ClassifyItem(
-        role, facts, quality, base.dwcode);
-    if (category == MerchantQuality::Category::Unknown ||
-        !MerchantQuality::MayStockItem(role, category, facts.itemClass,
+    const int quality = MerchantQuality::IsEquipment(category) ? 4 : 2;
+    if (!MerchantQuality::MayStockItem(role, category, facts.itemClass,
             playerClass, quality, base.dwcode) ||
-        !MerchantQuality::AllowsQuality(category, quality) ||
         !RewardQualityAllowed(bases, records, baseId, quality))
         return false;
-    const bool superiorAllowed = socketable &&
-        MerchantQuality::MayStockItem(role, category, facts.itemClass,
-            playerClass, 3, base.dwcode) &&
-        MerchantQuality::AllowsQuality(category, 3) &&
+    const bool superiorAllowed = MerchantQuality::IsSocketableBase(category) &&
         RewardQualityAllowed(bases, records, baseId, 3);
     const bool rareAllowed = MerchantQuality::IsEquipment(category) &&
         RewardQualityAllowed(bases, records, baseId, 6);
@@ -3049,85 +2295,96 @@ bool ConsiderRewardBaseId(int baseId, std::minstd_rand& random,
     selectedBase = baseId;
     return true;
 }
-void ConsiderRewardBase(Pending& reward, std::minstd_rand& random,
-    unsigned& eligible, int baseId, int specialId) {
-    if (!ConsiderRewardBaseId(
-            baseId, random, eligible, reward.baseId))
-        return;
-    reward.uniqueId = reward.quality == 7 ? specialId : -1;
-    reward.setId = reward.quality == 5 ? specialId : -1;
-}
-int MatchingRewardBase(const D2ItemDataTbl* bases,
-    const sgptDataTable* records, const char* code, int itemLevel,
-    int playerLevel, RoguelikeLoot::BaseKind kind, int charmSize) {
-    for (int base = 0; base < bases->nItemsTxtRecordCount; ++base)
-        if (!memcmp(code, bases->pItemsTxt[base].szCode, 3) &&
-            RewardBase(bases, records, base, itemLevel, playerLevel, false, 0,
-                kind, charmSize))
-            return base;
-    return -1;
-}
-bool UniqueRewardRowEligible(const UniqueItemsTxt& row, int itemLevel,
-    int playerLevel, int uniqueLevelBonus, bool dedicatedReward) {
-    return (row.dwUniqueItemFlags & 1) &&
-        RoguelikeLoot::RewardNamedLevelsEligible(row.wLvl, row.wLvlReq,
-            RoguelikeLoot::WssUniqueSearchLevel(itemLevel, uniqueLevelBonus),
-            playerLevel, dedicatedReward);
-}
-bool SelectUniqueRewardBases(Pending& reward, const D2ItemDataTbl* bases,
-    const sgptDataTable* records, int itemLevel, int playerLevel,
-    RoguelikeLoot::BaseKind kind, int charmSize,
-    const int* excludedUniqueIds, unsigned excludedUniqueCount,
-    int uniqueLevelBonus, bool dedicatedReward,
-    std::minstd_rand& random, unsigned& eligible) {
-    if (!records->dwUniqItemsRecs || records->dwUniqItemsRecs > 32768 ||
-        !Readable(records->pUniqueItemsTxt,
-            size_t(records->dwUniqItemsRecs) * sizeof(UniqueItemsTxt)))
-        return false;
-    for (unsigned i = 0; i < records->dwUniqItemsRecs; ++i) {
-        const UniqueItemsTxt& row = records->pUniqueItemsTxt[i];
-        if (!UniqueRewardRowEligible(row, itemLevel, playerLevel,
-                uniqueLevelBonus, dedicatedReward) ||
-            RoguelikeLoot::WssUniqueIdExcluded(
-                static_cast<int>(i), excludedUniqueIds, excludedUniqueCount))
-            continue;
-        const int base = MatchingRewardBase(bases, records, row.szCode,
-            itemLevel, playerLevel, kind, charmSize);
-        if (base >= 0)
-            ConsiderRewardBase(reward, random, eligible, base,
-                static_cast<int>(i));
+struct NamedRewardPool {
+    Pending& reward;
+    std::minstd_rand& random;
+    const D2ItemDataTbl& bases;
+    const sgptDataTable& records;
+    int itemLevel, playerLevel;
+    RoguelikeLoot::BaseKind kind;
+    int charmSize;
+    bool dedicatedReward;
+    std::uint64_t totalWeight = 0;
+
+    // RewardTables authenticated both ranges. Match all four bytes: PD2
+    // includes distinct item codes sharing their first three characters.
+    int MatchingRewardBase(DWORD code) const {
+        int index = -1;
+        const ItemsTxt* base = D2COMMON_GetItemTextFromItemCode(code, &index);
+        if (index < 0 || index >= bases.nItemsTxtRecordCount ||
+            base != bases.pItemsTxt + index || base->dwcode != code ||
+            base->nType >= records.dwItemsTypeRecs ||
+            !RewardBaseRowEligible(*base, itemLevel, playerLevel, false, kind) ||
+            !RewardBaseEligible(bases, *base, index, false, 0, kind, charmSize))
+            return -1;
+        return index;
     }
-    return true;
-}
-bool SetRewardRowEligible(const SetItemsTxt& row,
-    const sgptDataTable* records, int itemLevel, int playerLevel,
-    bool dedicatedReward) {
-    return row.nSetId < records->dwSetsRecs &&
-        RoguelikeLoot::RewardNamedLevelsEligible(row.wLvl, row.wLvlReq,
-            itemLevel, playerLevel, dedicatedReward);
-}
-bool SelectSetRewardBases(Pending& reward, const D2ItemDataTbl* bases,
-    const sgptDataTable* records, int itemLevel, int playerLevel,
-    RoguelikeLoot::BaseKind kind, int charmSize, bool dedicatedReward,
-    std::minstd_rand& random, unsigned& eligible) {
-    if (!records->dwSetItemsRecs || records->dwSetItemsRecs > 32768 ||
-        !records->dwSetsRecs || records->dwSetsRecs > 32768 ||
-        !Readable(records->pSetItemsTxt,
-            size_t(records->dwSetItemsRecs) * sizeof(SetItemsTxt)))
-        return false;
-    for (unsigned i = 0; i < records->dwSetItemsRecs; ++i) {
-        const SetItemsTxt& row = records->pSetItemsTxt[i];
-        if (!SetRewardRowEligible(row, records, itemLevel, playerLevel,
-                dedicatedReward))
-            continue;
-        const int base = MatchingRewardBase(bases, records, row.szCode,
-            itemLevel, playerLevel, kind, charmSize);
-        if (base >= 0)
-            ConsiderRewardBase(reward, random, eligible, base,
-                static_cast<int>(i));
+
+    template <class Row>
+    void Consider(const Row& row, int id) {
+        // S14's event gear and maps have zero rarity, even when enabled.
+        if (!row.dwRarity || !RoguelikeLoot::RewardNamedLevelsEligible(
+                row.wLvl, row.wLvlReq, itemLevel, playerLevel, dedicatedReward))
+            return;
+        const int index = MatchingRewardBase(row.dwCode);
+        if (index < 0) return;
+        const ItemsTxt& base = bases.pItemsTxt[index];
+        std::uint64_t weight = row.dwRarity;
+        if (reward.quality == 7) {
+            // Equal-rarity uniques: normal / exceptional / elite = 4 / 2 / 1.
+            weight *= base.dwcode == base.dwultracode ? 1 :
+                base.dwcode == base.dwubercode ? 2 : 4;
+        }
+        // Weighted reservoir: retain each row in proportion to its tickets
+        // without allocating a pool or truncating DWORD rarities.
+        totalWeight += weight;
+        if (weight != totalWeight &&
+            std::uniform_int_distribution<std::uint64_t>(1, totalWeight)(random) > weight)
+            return;
+        reward.baseId = index;
+        reward.uniqueId = reward.quality == 7 ? id : -1;
+        reward.setId = reward.quality == 5 ? id : -1;
     }
-    return true;
-}
+
+    void SelectUniques(const int* excludedIds, unsigned excludedCount) {
+        for (unsigned i = 0; i < records.dwUniqItemsRecs; ++i) {
+            const UniqueItemsTxt& row = records.pUniqueItemsTxt[i];
+            if (!(row.dwUniqueItemFlags & 1) ||
+                RoguelikeLoot::WssUniqueIdExcluded(
+                    static_cast<int>(i), excludedIds, excludedCount))
+                continue;
+            // Only grand charms enter the ordinary unique pool. Small and
+            // large uniques are trophies or the run's scripted Tome.
+            if (kind == RoguelikeLoot::BaseKind::Charm &&
+                !RoguelikeLoot::RewardSpecialBaseCode(row.szCode, kind, 3))
+                continue;
+            Consider(row, static_cast<int>(i));
+        }
+    }
+
+    bool Select(const int* excludedIds, unsigned excludedCount) {
+        if (reward.quality == 7) {
+            if (!records.dwUniqItemsRecs || records.dwUniqItemsRecs > 32768 ||
+                !Readable(records.pUniqueItemsTxt,
+                    size_t(records.dwUniqItemsRecs) * sizeof(UniqueItemsTxt)))
+                return false;
+            SelectUniques(excludedIds, excludedCount);
+            if (!totalWeight && excludedCount) SelectUniques(nullptr, 0);
+            return totalWeight != 0;
+        }
+        if (!records.dwSetItemsRecs || records.dwSetItemsRecs > 32768 ||
+            !records.dwSetsRecs || records.dwSetsRecs > 32768 ||
+            !Readable(records.pSetItemsTxt,
+                size_t(records.dwSetItemsRecs) * sizeof(SetItemsTxt)))
+            return false;
+        for (unsigned i = 0; i < records.dwSetItemsRecs; ++i) {
+            const SetItemsTxt& row = records.pSetItemsTxt[i];
+            if (row.nSetId < records.dwSetsRecs)
+                Consider(row, static_cast<int>(i));
+        }
+        return totalWeight != 0;
+    }
+};
 void SelectOrdinaryRewardBases(Pending& reward, const D2ItemDataTbl* bases,
     const sgptDataTable* records, int itemLevel, int playerLevel,
     bool starter, int sockets, RoguelikeLoot::BaseKind kind,
@@ -3177,42 +2434,31 @@ bool SelectReward(Pending& reward, int itemLevel, int playerLevel, bool starter,
     DWORD entropy, int sockets = 0,
     RoguelikeLoot::BaseKind kind = RoguelikeLoot::BaseKind::Equipment,
     int charmSize = 0, int* maximumSockets = nullptr,
-    int uniqueLevelBonus = 0, const int* excludedUniqueIds = nullptr,
-    unsigned excludedUniqueCount = 0, bool dedicatedReward = false) {
+    const int* excludedUniqueIds = nullptr, unsigned excludedUniqueCount = 0,
+    bool dedicatedReward = false) {
     D2ItemDataTbl* bases = nullptr;
     sgptDataTable* records = nullptr;
     if (!RewardLevelsValid(itemLevel, playerLevel) || !RewardTables(bases, records))
         return false;
     std::minstd_rand random(entropy ? entropy : 1);
-    unsigned eligible = 0;
-    bool recordsValid = true;
-    if (reward.quality == 7) {
-        recordsValid = SelectUniqueRewardBases(reward, bases, records,
-            itemLevel, playerLevel, kind, charmSize, excludedUniqueIds,
-            excludedUniqueCount, uniqueLevelBonus, dedicatedReward, random, eligible);
-        if (recordsValid && !eligible && excludedUniqueCount) {
-            recordsValid = SelectUniqueRewardBases(reward, bases, records,
-                itemLevel, playerLevel, kind, charmSize, nullptr, 0,
-                uniqueLevelBonus, dedicatedReward, random, eligible);
-        }
-    } else if (reward.quality == 5) {
-        recordsValid = SelectSetRewardBases(reward, bases, records,
-            itemLevel, playerLevel, kind, charmSize, dedicatedReward, random, eligible);
+    if (reward.quality == 7 || reward.quality == 5) {
+        NamedRewardPool pool{reward, random, *bases, *records, itemLevel,
+            playerLevel, kind, charmSize, dedicatedReward};
+        if (!pool.Select(excludedUniqueIds, excludedUniqueCount)) return false;
     } else {
+        unsigned eligible = 0;
         const int requestedQuality = reward.quality;
         for (unsigned attempt = 0;; ++attempt) {
             const int quality = RoguelikeLoot::RewardQualityAttempt(
                 requestedQuality, attempt, sockets != 0, starter);
-            if (quality < 0) break;
+            if (quality < 0) return false;
             reward.quality = quality;
             reward.baseId = -1;
-            eligible = 0;
             SelectOrdinaryRewardBases(reward, bases, records, itemLevel,
                 playerLevel, starter, sockets, kind, charmSize, random, eligible);
             if (eligible) break;
         }
     }
-    if (!recordsValid || !eligible || reward.baseId < 0) return false;
     const unsigned maximum = sockets ?
         MaximumNativeSockets(bases, records, reward.baseId, itemLevel) : 0;
     if (maximumSockets) *maximumSockets = static_cast<int>(maximum);
@@ -3316,28 +2562,31 @@ unsigned EquipmentQualityRoll(DWORD entropy) {
     std::minstd_rand random(entropy ? entropy : 1);
     return static_cast<unsigned>(random()) % RoguelikeLoot::kBasisPoints;
 }
+int RunMagicFind(UnitAny* player) {
+    return static_cast<int>(D2COMMON_GetUnitStat(player, 80, 0));
+}
+bool RollFocusedReward(Pending::RewardFocus focus, UnitAny* player, std::minstd_rand& random) {
+    if (!RoguelikeLoot::SparseFocus(focus)) return true;
+    return random() % RoguelikeLoot::kBasisPoints <
+        RoguelikeLoot::FocusChance(focus, RunMagicFind(player));
+}
 int RunEquipmentQuality(const ZoneSlot& zone, DWORD seed, bool starter) {
     if (starter) return 4;
-    if (zone.affixes.quality == RoguelikeAffixes::Quality::Rare) return 6;
-    const int minimum = zone.affixes.quality == RoguelikeAffixes::Quality::Magic ? 4 : 2;
-    return (std::max)(minimum, RoguelikeLoot::EquipmentDropQuality(
-        zone.depth, EquipmentQualityRoll(seed)));
+    // Rare maps dominate late runs. A guaranteed rare floor would erase
+    // both the depth curve and any value of Magic Find on those maps.
+    const int bonus = zone.affixes.quality == RoguelikeAffixes::Quality::Rare ? 50 : 0;
+    return RoguelikeLoot::EquipmentDropQuality(
+        zone.depth, EquipmentQualityRoll(seed), RunMagicFind(runPlayer) + bonus);
 }
-bool RetainCombatItem(std::minstd_rand* random, bool dedicatedReward,
-    bool focusedAccessory = false, bool designatedBoss = false) {
-    if (!random) return true;
-    const auto roll = static_cast<unsigned>((*random)());
-    return focusedAccessory ? RoguelikeLoot::KeepFocusedAccessoryDrop(
-        designatedBoss, roll % RoguelikeLoot::kAccessoryDropRolls) :
-        RoguelikeLoot::KeepCombatDrop(
-            designatedBoss, roll % RoguelikeLoot::kBasisPoints, dedicatedReward);
+bool RetainCombatItem(std::minstd_rand* random) {
+    return !random || RoguelikeLoot::KeepCombatDrop(false, (*random)() % RoguelikeLoot::kBasisPoints);
 }
 UnitAny* NativeCombatDrop(void* game, Drop* drop, int flags, bool designatedBoss,
     bool focusedGear, bool* omitted = nullptr) {
     static thread_local std::minstd_rand random(
         GetTickCount() ^ GetCurrentThreadId());
     if ((focusedGear && !RoguelikeLoot::KeepFocusedGearRoll(random())) ||
-        !RetainCombatItem(designatedBoss ? nullptr : &random, false)) {
+        !RetainCombatItem(designatedBoss ? nullptr : &random)) {
         if (omitted) *omitted = true;
         return nullptr;
     }
@@ -3371,6 +2620,10 @@ UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags) {
     if (!RoguelikeMonsterDropContext(game, drop, area))
         return originalNaturalDrop(game, drop, flags);
     if (area == 20 && runRootLevel == 20) return nullptr;
+    // The engine rolls a second treasure class independently of OnNaturalKill.
+    // Never let it bypass the focus, rune weights or scripted trophy selector.
+    if (!base || base->bunique || drop->quality == 5 || drop->quality == 7 ||
+        RoguelikeLoot::NativeRuneCode(base->szCode)) return nullptr;
     if (BossZone(zoneSlots[area].kind) &&
         runBossDefeats[area].Contains(drop->unit->dwUnitId))
         return originalNaturalDrop(game, drop, flags);
@@ -3386,6 +2639,11 @@ UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags) {
     sgptDataTable* records = nullptr;
     const bool equipment = drop->baseId >= 0 && RewardTables(bases, records) &&
         drop->baseId < bases->nWeaponsTxtRecordCount + bases->nArmorTxtRecordCount;
+    if (monsterZone && !equipment &&
+        (RoguelikeLoot::RewardSpecialBaseCode(base->szCode, RoguelikeLoot::BaseKind::Jewelry, 0) ||
+         RoguelikeLoot::RewardSpecialBaseCode(base->szCode, RoguelikeLoot::BaseKind::Charm, 0) ||
+         RoguelikeLoot::RewardSpecialBaseCode(base->szCode, RoguelikeLoot::BaseKind::Jewel, 0)))
+        return nullptr;
     if (!equipment || (!monsterZone && !firstZone))
         return NativeCombatDrop(game, drop, flags,
             DesignatedBossDrop(area, drop->unit), equipment);
@@ -3616,16 +2874,11 @@ json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
     int quality, bool starter, DWORD entropy, bool socketed = false,
     UnitAny* dropper = nullptr,
     RoguelikeLoot::BaseKind baseKind = RoguelikeLoot::BaseKind::Equipment,
-    int charmSize = 0, bool corruptedUnique = false,
-    int uniqueLevelBonus = 0, const int* excludedUniqueIds = nullptr,
+    int charmSize = 0, bool corrupt = false,
+    const int* excludedUniqueIds = nullptr,
     unsigned excludedUniqueCount = 0, bool includeDiagnostics = false,
-    bool dedicatedReward = false, std::minstd_rand* combatRandom = nullptr,
-    bool focusedAccessory = false, bool designatedBoss = false) {
+    bool dedicatedReward = false, std::minstd_rand* combatRandom = nullptr) {
     constexpr int kMinimumRewardSockets = 2;
-    if (corruptedUnique && quality != 7)
-        return Failure("boss corruption requires a unique item");
-    if (dedicatedReward && !RetainCombatItem(combatRandom, true, false, designatedBoss))
-        return {{"ok", true}, {"omitted", true}};
     Pending reward;
     int maximumSockets = 0;
     reward.id = "run-reward";
@@ -3637,11 +2890,10 @@ json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
     reward.expectedEpoch = runEpoch;
     if (!SelectReward(reward, itemLevel, playerLevel, starter, entropy,
             socketed ? kMinimumRewardSockets : 0,
-            baseKind, charmSize, &maximumSockets, uniqueLevelBonus,
+            baseKind, charmSize, &maximumSockets,
             excludedUniqueIds, excludedUniqueCount, dedicatedReward))
         return Failure("no compiled level-eligible reward base and quality");
-    if (!dedicatedReward &&
-        !RetainCombatItem(combatRandom, false, focusedAccessory, designatedBoss))
+    if (!RetainCombatItem(combatRandom))
         return {{"ok", true}, {"omitted", true}};
     WssCorruptionSelection corruption{};
     std::string corruptionError;
@@ -3682,7 +2934,7 @@ json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
         failure["cleanup_uncertain"] = !RemoveRolledItem(game, player, item);
         return failure;
     }
-    if (corruptedUnique &&
+    if (corrupt &&
         !ApplyWssCorruption(game, item, entropy, corruption, corruptionError)) {
         json failure = Failure(corruptionError);
         failure["cleanup_uncertain"] = !RemoveRolledItem(game, player, item);
@@ -3694,27 +2946,19 @@ json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
         result["unique_id"] = item->pItemData->dwFileIndex;
         if (includeDiagnostics) {
             result["item_level"] = item->pItemData->dwItemLevel;
-            result["corrupted"] = corruptedUnique;
-            if (corruptedUnique) result["corruption"] = WssCorruptionJson(corruption);
+            result["corrupted"] = corrupt;
+            if (corrupt) result["corruption"] = WssCorruptionJson(corruption);
         }
     }
     return result;
-}
-json DropBossCorruptedUnique(void* game, UnitAny* player,
-    int itemLevel, int playerLevel, DWORD seed, UnitAny* dropper,
-    const int* excludedUniqueIds, unsigned excludedUniqueCount,
-    bool includeDiagnostics = false) {
-    return DropRunReward(game, player, itemLevel, playerLevel, 7, false,
-        seed, 0, dropper, RoguelikeLoot::BaseKind::Equipment, 0, true, 4,
-        excludedUniqueIds, excludedUniqueCount, includeDiagnostics);
 }
 void ReportCorruptionTest(void* game, UnitAny* player) {
     if (!game || !player || player->dwType != UNIT_PLAYER) return;
     const int playerLevel = MarketCharacterLevel();
     json result = playerLevel >= 1 && playerLevel <= 99 ?
-        DropBossCorruptedUnique(game, player, playerLevel, playerLevel,
-            GetTickCount() ^ player->dwUnitId ^
-                (playerLevel * 2654435761u), nullptr, nullptr, 0, true) :
+        DropRunReward(game, player, playerLevel, playerLevel, 7, false,
+            GetTickCount() ^ player->dwUnitId ^ (playerLevel * 2654435761u),
+            false, nullptr, RoguelikeLoot::BaseKind::Equipment, 0, true, nullptr, 0, true) :
         Failure("corruption test has no valid character level");
     std::string text;
     if (!result.value("ok", false)) {
@@ -3782,7 +3026,7 @@ int SelectMaterialBase(D2ItemDataTbl* bases, int itemLevel, int playerLevel,
     if (bases->pMisc != bases->pItemsTxt + miscOffset ||
         bases->nItemsTxtRecordCount < miscOffset + bases->nMiscTxtRecordCount)
         return -1;
-    std::array<int, 33> runeBases;
+    RoguelikeLoot::RuneBases runeBases;
     runeBases.fill(-1);
     std::array<std::array<int, 6>, 5> gemBases{};
     for (auto& tier : gemBases) tier.fill(-1);
@@ -3804,6 +3048,15 @@ int SelectMaterialBase(D2ItemDataTbl* bases, int itemLevel, int playerLevel,
                 gemBases[tier][color] = index;
         }
     }
+    std::minstd_rand random(entropy ? entropy : 1);
+    if (kind == RunMaterial::Rune) {
+        const auto ceilingRoll = std::uniform_int_distribution<unsigned>(
+            0, RoguelikeLoot::kBasisPoints - 1)(random);
+        const unsigned tier = socketablesDepth > 0 ?
+            RoguelikeLoot::SocketablesRuneTierForRoll(itemLevel, ceilingRoll, random(), &runeBases) :
+            RoguelikeLoot::RuneTierForRoll(itemLevel, ceilingRoll, random(), &runeBases);
+        return tier < runeBases.size() ? miscOffset + runeBases[tier] : -1;
+    }
     std::array<int, 5> availableGemTiers;
     availableGemTiers.fill(-1);
     for (unsigned tier = 0; tier < gemBases.size(); ++tier)
@@ -3812,17 +3065,6 @@ int SelectMaterialBase(D2ItemDataTbl* bases, int itemLevel, int playerLevel,
                 availableGemTiers[tier] = static_cast<int>(tier);
                 break;
             }
-    std::minstd_rand random(entropy ? entropy : 1);
-    if (kind == RunMaterial::Rune) {
-        const std::uint32_t ceilingRoll =
-            static_cast<unsigned>(random()) % RoguelikeLoot::kBasisPoints;
-        const auto selection = static_cast<std::uint32_t>(random());
-        const unsigned target = socketablesDepth > 0 ?
-            RoguelikeLoot::SocketablesRuneTierForRoll(itemLevel, ceilingRoll, selection) :
-            RoguelikeLoot::RuneTierForRoll(itemLevel, ceilingRoll, selection);
-        const int tier = ClosestAvailableTier(runeBases, target);
-        return tier < 0 ? -1 : miscOffset + runeBases[tier];
-    }
     const auto roll = static_cast<unsigned>(random()) % RoguelikeLoot::kBasisPoints;
     const unsigned target = socketablesDepth > 0 ?
         RoguelikeLoot::SocketablesGemTier(socketablesDepth, roll) :
@@ -3848,7 +3090,7 @@ json DropRunMaterial(void* game, UnitAny* player, int itemLevel, int playerLevel
     const int base = SelectMaterialBase(
         bases, itemLevel, playerLevel, kind, entropy, socketablesDepth);
     if (base < 0) return Failure("no compiled level-eligible gem or rune");
-    if (!RetainCombatItem(combatRandom, false))
+    if (!RetainCombatItem(combatRandom))
         return {{"ok", true}, {"omitted", true}};
     Pending reward;
     reward.id = "run-material";
@@ -3869,30 +3111,21 @@ json DropRunMaterial(void* game, UnitAny* player, int itemLevel, int playerLevel
     }
     return {{"ok", true}, {"item_id", generated.item->dwUnitId}};
 }
-int MonsterDropQuality(int itemLevel, int playerLevel, DWORD entropy) {
-    const unsigned roll = EquipmentQualityRoll(entropy);
-    const int quality = MerchantQuality::ToItemQuality(
-        MerchantQuality::Select(itemLevel, roll), 2);
-    return quality == 2 && RoguelikeLoot::EarlyMagicRoll(
-        playerLevel, roll, MerchantQuality::AtLevel(itemLevel).white) ? 4 : quality;
-}
 json DropRunCategory(void* game, UnitAny* player, UnitAny* monster,
     int itemLevel, int playerLevel, RoguelikeLoot::BaseKind kind,
-    DWORD entropy, int charmSize = 0, std::minstd_rand* combatRandom = nullptr,
-    bool focusedAccessory = false, bool designatedBoss = false) {
-    const DWORD qualitySeed = entropy ^ 0xa511e9b3u;
+    DWORD entropy, std::minstd_rand* combatRandom = nullptr) {
     const DWORD baseSeed = entropy ^ 0x63d83595u;
-    int quality = MonsterDropQuality(itemLevel, playerLevel, qualitySeed);
+    const int quality = RoguelikeLoot::AccessoryQuality(kind, itemLevel,
+        EquipmentQualityRoll(entropy ^ 0xa511e9b3u), RunMagicFind(player));
     const bool charm = kind == RoguelikeLoot::BaseKind::Charm;
-    if (charm && (quality == 5 || quality == 6)) quality = 4;
-    if (charm && !charmSize)
+    int charmSize = 0;
+    if (charm)
         charmSize = static_cast<int>(
             RoguelikeLoot::CharmSizeForRewardIndex(entropy));
     const auto spawn = [&](int itemQuality, int selectedCharmSize) {
         return DropRunReward(game, player, itemLevel, playerLevel,
             itemQuality, false, baseSeed, 0, monster, kind, selectedCharmSize,
-            false, 0, nullptr, 0, false, false, combatRandom,
-            focusedAccessory, designatedBoss);
+            false, nullptr, 0, false, false, combatRandom);
     };
     const auto noEligibleRewardBase = [](const json& drop) {
         return !drop.value("ok", false) &&
@@ -3908,7 +3141,7 @@ json DropRunJewel(void* game, UnitAny* player, UnitAny* monster,
     int itemLevel, int playerLevel, DWORD entropy,
     std::minstd_rand* combatRandom = nullptr) {
     return DropRunCategory(game, player, monster, itemLevel, playerLevel,
-        RoguelikeLoot::BaseKind::Jewel, entropy, 0, combatRandom);
+        RoguelikeLoot::BaseKind::Jewel, entropy, combatRandom);
 }
 json DropRunSocketable(void* game, UnitAny* player, UnitAny* monster,
     int itemLevel, int playerLevel, int runDepth, unsigned materialSlot, DWORD entropy,
@@ -3927,61 +3160,31 @@ json DropRunSocketable(void* game, UnitAny* player, UnitAny* monster,
 }
 json DropMonsterItem(void* game, UnitAny* player, UnitAny* monster,
     int itemLevel, int playerLevel, const ZoneSlot& zone, RoguelikeLoot::DropKind kind,
-    DWORD entropy, unsigned materialSlot, std::minstd_rand* combatRandom,
-    bool designatedBoss, std::minstd_rand& random, bool focusedPrimary) {
+    DWORD entropy, unsigned materialSlot, std::minstd_rand* combatRandom) {
+    using namespace RoguelikeLoot;
     switch (kind) {
-    case RoguelikeLoot::DropKind::Equipment: {
-        const bool firstZone = runRootLevel == runStage.load(std::memory_order_acquire);
-        const int namedRoll = firstZone ? 4 : MerchantQuality::ToItemQuality(
-            MerchantQuality::Select(playerLevel, EquipmentQualityRoll(entropy ^ 0xa511e9b3u)), 2);
-        const int quality = namedRoll == 5 || namedRoll == 7 ? namedRoll :
-            RunEquipmentQuality(zone, entropy ^ 0x85ebca6bu, firstZone);
-        json reward = DropRunReward(game, player, itemLevel, playerLevel,
-            quality, firstZone, entropy, 0, monster,
-            RoguelikeLoot::BaseKind::Equipment, 0, false, 0, nullptr, 0,
+    case DropKind::Equipment:
+    case DropKind::SocketedEquipment: {
+        const bool sockets = kind == DropKind::SocketedEquipment;
+        const bool starter = !sockets && runRootLevel == runStage.load(std::memory_order_acquire);
+        const int quality = sockets ? 2 : RunEquipmentQuality(zone, entropy ^ 0x85ebca6bu, starter);
+        return DropRunReward(game, player, itemLevel, playerLevel, quality, starter,
+            entropy, sockets, monster, BaseKind::Equipment, 0, false, nullptr, 0,
             false, false, combatRandom);
-        if (!reward.value("ok", false) && quality >= 5 &&
-            reward.value("error", "") ==
-                "no compiled level-eligible reward base and quality")
-            reward = DropRunReward(game, player, itemLevel, playerLevel,
-                quality == 6 ? 4 : 6, false, entropy, 0, monster,
-                RoguelikeLoot::BaseKind::Equipment, 0, false, 0, nullptr, 0,
-                false, false, combatRandom);
-        return reward;
     }
-    case RoguelikeLoot::DropKind::SocketedEquipment:
-        return DropRunReward(game, player, itemLevel, playerLevel,
-            2, false, entropy, true, monster,
-            RoguelikeLoot::BaseKind::Equipment, 0, false, 0, nullptr, 0,
-            false, false, combatRandom);
-    case RoguelikeLoot::DropKind::Gem:
-        return DropRunMaterial(game, player, itemLevel, playerLevel,
-            RunMaterial::Gem, entropy, monster, combatRandom);
-    case RoguelikeLoot::DropKind::Rune:
-        return DropRunMaterial(game, player, itemLevel, playerLevel,
-            RunMaterial::Rune, entropy, monster, combatRandom);
-    case RoguelikeLoot::DropKind::Socketable:
+    case DropKind::Socketable:
         return DropRunSocketable(game, player, monster, itemLevel, playerLevel,
             zone.depth, materialSlot, entropy, combatRandom);
-    case RoguelikeLoot::DropKind::Jewelry:
+    case DropKind::Jewelry:
+    case DropKind::Charms:
         return DropRunCategory(game, player, monster, itemLevel, playerLevel,
-            RoguelikeLoot::BaseKind::Jewelry, entropy, 0,
-            focusedPrimary && designatedBoss ? &random : combatRandom,
-            focusedPrimary, focusedPrimary && designatedBoss);
-    case RoguelikeLoot::DropKind::Charms:
-        return DropRunCategory(game, player, monster, itemLevel, playerLevel,
-            RoguelikeLoot::BaseKind::Charm, entropy,
-            static_cast<int>(RoguelikeLoot::CharmSizeForRewardIndex(materialSlot)),
-            focusedPrimary && designatedBoss ? &random : combatRandom,
-            focusedPrimary, focusedPrimary && designatedBoss);
-    case RoguelikeLoot::DropKind::Unique:
-    case RoguelikeLoot::DropKind::Set:
-        return DropRunReward(game, player,
-            RoguelikeLoot::SpecialRewardItemLevel(itemLevel), playerLevel,
-            kind == RoguelikeLoot::DropKind::Unique ? 7 : 5,
-            false, entropy, 0, monster, RoguelikeLoot::BaseKind::Equipment,
-            0, false, 0, nullptr, 0, false, true, &random, false, designatedBoss);
-    case RoguelikeLoot::DropKind::None:
+            kind == DropKind::Jewelry ? BaseKind::Jewelry : BaseKind::Charm, entropy);
+    case DropKind::Unique:
+    case DropKind::Set:
+        return DropRunReward(game, player, itemLevel, playerLevel,
+            kind == DropKind::Unique ? 7 : 5, false, entropy, false, monster,
+            BaseKind::Equipment, 0, false, nullptr, 0, false, true);
+    case DropKind::None:
         break;
     }
     return Failure("invalid monster-drop plan");
@@ -3989,7 +3192,7 @@ json DropMonsterItem(void* game, UnitAny* player, UnitAny* monster,
 bool DropMonsterGroup(void* game, UnitAny* player, UnitAny* monster,
     int itemLevel, int playerLevel, const ZoneSlot& zone, RoguelikeLoot::DropGroup group,
     unsigned firstIndex, std::minstd_rand* combatRandom,
-    std::minstd_rand& random, bool designatedBoss, bool focusedPrimary) {
+    std::minstd_rand& random) {
     const bool focusedGear = RoguelikeLoot::IsFocusedGearDrop(group.kind);
     for (unsigned index = 0; index < group.count; ++index) {
         if (focusedGear && !RoguelikeLoot::KeepFocusedGearRoll(random())) continue;
@@ -3998,8 +3201,7 @@ bool DropMonsterGroup(void* game, UnitAny* player, UnitAny* monster,
             monster->dwUnitId ^ (materialSlot * 2246822519u);
         const json reward = DropMonsterItem(
             game, player, monster, itemLevel, playerLevel, zone, group.kind,
-            entropy, materialSlot, combatRandom, designatedBoss, random,
-            focusedPrimary);
+            entropy, materialSlot, combatRandom);
         if (!reward.value("ok", false)) {
             ReportRunDropFailure(game, player, reward);
             return false;
@@ -4018,7 +3220,8 @@ bool DropMonsterLoot(void* game, UnitAny* player, UnitAny* monster,
     }
     const DWORD seed = GetTickCount() ^ (monster->dwUnitId * 2654435761u);
     std::minstd_rand random(seed ? seed : 1);
-    if (runDepth >= 1 && runDepth <= 10) {
+    if (!RollFocusedReward(focus, player, random)) return true;
+    if (runDepth >= 1 && runDepth <= 10 && !RoguelikeLoot::SparseFocus(focus)) {
         std::minstd_rand potionRandom((seed ^ 0x85ebca6bu) | 1u);
         const auto roll = std::uniform_int_distribution<unsigned>(
             0, RoguelikeLoot::kBasisPoints - 1)(potionRandom);
@@ -4039,26 +3242,10 @@ bool DropMonsterLoot(void* game, UnitAny* player, UnitAny* monster,
         RoguelikeLoot::PlanMonsterDrops(focus, primaryCount);
     std::minstd_rand* combatRandom = designatedBoss ? nullptr : &random;
     if (!DropMonsterGroup(game, player, monster, itemLevel, playerLevel, zone,
-            plan.primary, 0, combatRandom, random, designatedBoss, true) ||
+            plan.primary, 0, combatRandom, random) ||
         !DropMonsterGroup(game, player, monster, itemLevel, playerLevel, zone,
-            plan.secondary, plan.primary.count, combatRandom, random,
-            designatedBoss, false))
+            plan.secondary, plan.primary.count, combatRandom, random))
         return false;
-    if (focus == Pending::RewardFocus::Equipment &&
-        RoguelikeLoot::DropsRune(playerLevel,
-            static_cast<unsigned>(random()) % RoguelikeLoot::kBasisPoints)) {
-        const DWORD entropy = static_cast<DWORD>(random()) ^
-            monster->dwUnitId ^ 0x9e3779b9u;
-        const json rune = DropRunMaterial(game, player, itemLevel, playerLevel,
-            RunMaterial::Rune, entropy, monster, combatRandom);
-        if (!rune.value("ok", false)) {
-            if (rune.value("error", "") ==
-                "no compiled level-eligible gem or rune")
-                return true;
-            ReportRunDropFailure(game, player, rune);
-            return false;
-        }
-    }
     return true;
 }
 // S14 D2Game RVA A24C0 (the image is byte-identical to S13 Patch #2): EAX=actor,
@@ -10471,6 +9658,19 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
         result["urn_opened"] = zone.urnOpened;
     return result;
 }
+bool ReadArmoryRacks(const json& racks, std::array<int, kArmoryRackCount>& remaining) {
+    // Old rooms had four columns per row. Fold adjacent columns together;
+    // a spent or partially paid rack must never become a fresh claim on reload.
+    const bool legacy = racks.size() == 2 * remaining.size();
+    if (!racks.is_array() || (!legacy && racks.size() != remaining.size())) return false;
+    remaining.fill(0);
+    for (size_t i = 0; i < racks.size(); ++i) {
+        int64_t balance = 0;
+        if (!Integer(racks[i], -1, legacy ? 5 : 0, balance)) return false;
+        if (balance) remaining[legacy ? i / 2 : i] = -1;
+    }
+    return true;
+}
 bool ReadZoneSnapshot(const json& value, int expectedLevel,
     Pending::Zone& zone, bool& cleared,
     RoguelikeLoot::ChestProgress& chestSettled,
@@ -10523,14 +9723,8 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel,
     }
     if (kind == static_cast<int>(Pending::ZoneKind::Armory)) {
         const auto racks = value.find("armory_remaining");
-        if (racks == value.end() || !racks->is_array() ||
-            racks->size() != zone.armoryRemaining.size() ||
-            classId != 5 || density || magicFind) return false;
-        for (unsigned i = 0; i < zone.armoryRemaining.size(); ++i) {
-            int64_t remaining = 0;
-            if (!Integer((*racks)[i], -1, 5, remaining)) return false;
-            zone.armoryRemaining[i] = static_cast<int>(remaining);
-        }
+        if (classId != 5 || density || magicFind || racks == value.end() ||
+            !ReadArmoryRacks(*racks, zone.armoryRemaining)) return false;
     }
     if (kind == static_cast<int>(Pending::ZoneKind::EvilUrns)) {
         const auto opened = value.find("urn_opened");
@@ -11478,7 +10672,10 @@ void DropSanctuaryChestRewards(void* game, UnitAny* player, int level, DWORD id)
         ReportRunDropFailure(game, player, Failure("compiled rejuvenation potion bases unavailable"));
         return;
     }
-    for (unsigned i = 0; i < RoguelikeLoot::kSanctuaryRejuvenations; ++i) {
+    random.discard(1); // Mix nearby tick counts before sampling the count.
+    const unsigned count = std::uniform_int_distribution<unsigned>(
+        4, RoguelikeLoot::kSanctuaryMaximumRejuvenations)(random);
+    for (unsigned i = 0; i < count; ++i) {
         const int base = RoguelikeLoot::SanctuaryFullRejuvenation(
             playerLevel, static_cast<DWORD>(random())) ? fullBase : regularBase;
         const json reward = DropSanctuaryItem(game, player, base,
@@ -11547,12 +10744,12 @@ json DropTreasureItem(void* game, UnitAny* player, int itemLevel,
         return DropRunMaterial(game, player, itemLevel, playerLevel,
             RunMaterial::Rune, seed);
     const int quality = kind == RoguelikeLoot::ChestReward::Unique ? 7 :
-        kind == RoguelikeLoot::ChestReward::Set ? 5 : 6;
+        kind == RoguelikeLoot::ChestReward::Set ? 5 :
+        kind == RoguelikeLoot::ChestReward::Magic ? 4 : 6;
     const auto spawn = [&](int requestedQuality) {
         return DropRunReward(game, player, itemLevel, playerLevel,
             requestedQuality, false, seed, 0, nullptr,
             RoguelikeLoot::BaseKind::Equipment, 0, false,
-            RoguelikeLoot::kChestUniqueSearchBonus,
             excludedIds, excludedCount);
     };
     json reward = spawn(quality);
@@ -11628,39 +10825,40 @@ void SettleChestRewards(void* game, UnitAny* player, int level) {
             if (chest->dwMode == OBJ_MODE_IDLE) chest->pObjectData->ChestLocked = 0;
             continue;
         }
-        runChestSettled[level][index] = true; // Never replay an uncertain drop.
+        // The first persisted claim consumes the room's shard stack, even on resume.
+        auto& claims = runChestSettled[level];
+        const bool firstClaim = std::find(claims.begin(), claims.end(), true) == claims.end();
+        claims[index] = true; // Never replay an uncertain drop.
         const DWORD entropy = GetTickCount() ^ id ^ (level * 2654435761u);
-        constexpr unsigned rewardCount = RoguelikeLoot::kChestRewardCount;
-        const int itemLevel = RoguelikeLoot::ChestUniqueItemLevel(
-            RoguelikeLoot::RewardItemLevel(
-                zoneSlots[level].configuredRow.wMonLvl[0],
-                zoneSlots[level].depth, zoneSlots[level].testOnly));
+        const int itemLevel = RoguelikeLoot::RewardItemLevel(
+            zoneSlots[level].configuredRow.wMonLvl[0],
+            zoneSlots[level].depth, zoneSlots[level].testOnly);
         const int playerLevel = MarketCharacterLevel();
         if (playerLevel < 1 || playerLevel > 99) {
             ++runDropFailureCount;
             runDropError = "treasure chest has no valid character level";
             continue;
         }
-        if (runChestUniqueCounts[level] > runChestUniqueIds[level].size()) {
-            ++runDropFailureCount;
-            runDropError = "chest unique exclusion history is invalid";
-            continue;
-        }
+        std::minstd_rand random(entropy);
+        random.discard(1);
+        const unsigned rewardCount = std::uniform_int_distribution<unsigned>(
+            1, RoguelikeLoot::kChestMaximumRewards)(random);
         unsigned& uniqueCount = runChestUniqueCounts[level];
         auto& uniqueIds = runChestUniqueIds[level];
-        if (uniqueCount + rewardCount > uniqueIds.size()) {
+        if (uniqueCount > uniqueIds.size() - rewardCount) {
             ++runDropFailureCount;
             runDropError = "chest unique exclusion history is full";
             continue;
         }
-        const DWORD shardSeed = entropy ^ 0xe6546b64u;
-        std::minstd_rand shardRandom(shardSeed);
-        shardRandom.discard(1); // Mix nearby tick counts and chest IDs before sampling.
-        const int shardCount = std::uniform_int_distribution<int>(1, 4)(shardRandom);
-        RecordChestBonus(game, player, level, index,
-            DropTreasureShards(game, player, itemLevel, shardSeed, shardCount));
-        if (!runError.empty()) return;
-        std::minstd_rand random(entropy ? entropy : 1);
+        if (firstClaim) {
+            const DWORD shardSeed = entropy ^ 0xe6546b64u;
+            std::minstd_rand shardRandom(shardSeed);
+            shardRandom.discard(1);
+            const int shardCount = std::uniform_int_distribution<int>(1, 5)(shardRandom);
+            RecordChestBonus(game, player, level, index,
+                DropTreasureShards(game, player, itemLevel, shardSeed, shardCount));
+            if (!runError.empty()) return;
+        }
         for (unsigned rewardIndex = 0; rewardIndex < rewardCount; ++rewardIndex) {
             const DWORD rewardSeed = entropy ^
                 (0x9e3779b9u * (rewardIndex + 1));
@@ -12908,10 +12106,8 @@ bool RewardFocusAvailable(const Pending::Zone& zone,
     }
     const bool dedicatedReward = focus == Pending::RewardFocus::Unique ||
         focus == Pending::RewardFocus::Set;
-    return SelectReward(candidate,
-        dedicatedReward ? RoguelikeLoot::SpecialRewardItemLevel(itemLevel) : itemLevel,
-        playerLevel, false, static_cast<DWORD>(random()), sockets, kind,
-        0, nullptr, 0, nullptr, 0, dedicatedReward);
+    return SelectReward(candidate, itemLevel, playerLevel, false,
+        static_cast<DWORD>(random()), sockets, kind, 0, nullptr, nullptr, 0, dedicatedReward);
 }
 bool IsSiblingMarketOffer(const std::string& id,
     const std::shared_ptr<Pending>& candidate, const Pending& choice) {
@@ -13206,28 +12402,19 @@ KillLootClaim ClaimKillLoot(DWORD unitId) {
     }
     return KillLootClaim::Full;
 }
-bool DropBossCorruptedUniques(void* game, UnitAny* player, UnitAny* boss,
-    int itemLevel, int depth) {
+void DropBossReward(void* game, UnitAny* player, UnitAny* boss, int itemLevel) {
     const int playerLevel = MarketCharacterLevel();
-    if (playerLevel < 1 || playerLevel > 99) {
-        ReportRunDropFailure(game, player, Failure("boss reward has no valid character level"));
-        return false;
-    }
-    std::array<int, RoguelikeLoot::BossCorruptedUniqueCount()> uniqueIds{};
-    unsigned uniqueCount = 0;
-    for (unsigned index = 0; index < uniqueIds.size(); ++index) {
-        const DWORD rewardSeed = GetTickCount() ^ boss->dwUnitId ^
-            (depth * 2654435761u) ^ (0x9e3779b9u * (index + 1));
-        const json reward = DropBossCorruptedUnique(game, player,
-            itemLevel, playerLevel, rewardSeed, boss, uniqueIds.data(), uniqueCount);
-        if (!reward.value("ok", false)) {
-            ReportRunDropFailure(game, player, reward);
-            if (!runError.empty()) return false;
-            continue;
-        }
-        uniqueIds[uniqueCount++] = reward["unique_id"].get<int>();
-    }
-    return true;
+    const DWORD seed = GetTickCount() ^ (boss->dwUnitId * 2654435761u);
+    const auto spawn = [&](int quality) {
+        return DropRunReward(game, player, itemLevel, playerLevel, quality, false,
+            seed, false, boss, RoguelikeLoot::BaseKind::Equipment, 0, true);
+    };
+    const bool unique = EquipmentQualityRoll(seed ^ 0x85ebca6bu) <
+        RoguelikeLoot::WithMagicFind(2500, RunMagicFind(player));
+    json result = spawn(unique ? 7 : 6);
+    if (unique && result.value("error", "") == "no compiled level-eligible reward base and quality")
+        result = spawn(6);
+    if (!result.value("ok", false)) ReportRunDropFailure(game, player, result);
 }
 // The 0x15 callback is the client-to-server chat receiver, not a sender.
 // Transfer the latest server census to the client frame's chat printer.
@@ -13398,39 +12585,9 @@ void OnNaturalKill(void* game, UnitAny* defender) {
     DropMonsterLoot(game, runPlayer, defender, itemLevel, zoneSlots[level], designatedBoss);
     if (!runError.empty()) return;
     if (BossZone(zoneSlots[level].kind) && designatedBoss)
-        DropBossCorruptedUniques(game, runPlayer, defender, itemLevel, level);
+        DropBossReward(game, runPlayer, defender, itemLevel);
     if (!runError.empty()) return;
     TryCompleteClear(game, level);
-}
-json DropFocusedClearPrimary(void* game, UnitAny* player, int itemLevel,
-    int playerLevel, const ZoneSlot& zone, Pending::RewardFocus focus,
-    DWORD seed, std::minstd_rand* combatRandom,
-    std::minstd_rand& random, bool designatedBoss) {
-    if (focus == Pending::RewardFocus::Jewelry)
-        return DropRunCategory(game, player, nullptr, itemLevel, playerLevel,
-            RoguelikeLoot::BaseKind::Jewelry, seed, 0,
-            designatedBoss ? &random : combatRandom, true, designatedBoss);
-    if (focus == Pending::RewardFocus::Charms)
-        return DropRunCategory(game, player, nullptr, itemLevel, playerLevel,
-            RoguelikeLoot::BaseKind::Charm, seed, 0,
-            designatedBoss ? &random : combatRandom, true, designatedBoss);
-    const bool sockets = focus == Pending::RewardFocus::Socketables;
-    if ((sockets || focus == Pending::RewardFocus::Equipment) &&
-        !RoguelikeLoot::KeepFocusedGearRoll(random()))
-        return {{"ok", true}, {"omitted", true}};
-    const int quality = focus == Pending::RewardFocus::Unique ? 7 :
-        focus == Pending::RewardFocus::Set ? 5 :
-        sockets ? 2 :
-        RunEquipmentQuality(zone, seed, zone.depth == 1);
-    const bool dedicatedReward = focus == Pending::RewardFocus::Unique ||
-        focus == Pending::RewardFocus::Set;
-    return DropRunReward(game, player,
-        dedicatedReward ? RoguelikeLoot::SpecialRewardItemLevel(itemLevel) : itemLevel,
-        playerLevel, quality,
-        zone.depth == 1 && focus == Pending::RewardFocus::Equipment,
-        seed, sockets, nullptr, RoguelikeLoot::BaseKind::Equipment,
-        0, false, 0, nullptr, 0, false, dedicatedReward,
-        dedicatedReward ? &random : combatRandom, false, designatedBoss);
 }
 bool AwardFocusedClearLoot(void* game, UnitAny* player, int level) {
     const ZoneSlot& zone = zoneSlots[level];
@@ -13442,8 +12599,12 @@ bool AwardFocusedClearLoot(void* game, UnitAny* player, int level) {
     std::minstd_rand random(seed ? seed : 1);
     std::minstd_rand* combatRandom = BossZone(zone.kind) ? nullptr : &random;
     const auto focus = zone.reward;
-    const json first = DropFocusedClearPrimary(game, player, itemLevel,
-        playerLevel, zone, focus, seed, combatRandom, random, BossZone(zone.kind));
+    if (!RollFocusedReward(focus, player, random)) return true;
+    const auto primary = RoguelikeLoot::PlanMonsterDrops(focus, 1).primary.kind;
+    if (RoguelikeLoot::IsFocusedGearDrop(primary) &&
+        !RoguelikeLoot::KeepFocusedGearRoll(random())) return true;
+    const json first = DropMonsterItem(game, player, nullptr, itemLevel,
+        playerLevel, zone, primary, random(), 0, combatRandom);
     if (first.contains("item_id"))
         runClearRewardIds[level][0] = first["item_id"].get<DWORD>();
     else if (!first.value("omitted", false)) {
@@ -14283,17 +13444,7 @@ json RunSnapshotStatus() {
     std::lock_guard<std::mutex> lock(mutex);
     return lastRunSnapshotStatus;
 }
-void ShutdownMarketPriceHook() {
-    RestoreMarketPriceIatsOrLog();
-}
 void EnsureInstalled() {
-    if (unitNameInstalled &&
-        (!clientMarketPriceIat.installed || !serverMarketPriceIat.installed)) {
-        std::string priceError;
-        if (!EnsureMarketPriceIats(priceError))
-            OutputDebugStringA(("Roguelike market-price hook not installed: " +
-                priceError + "\n").c_str());
-    }
     if (originalChat && hookPairReady.load(std::memory_order_acquire)) return;
     std::string error;
     if (!originalChat && !Install(error))
@@ -15055,7 +14206,7 @@ json InteractOwnedContainer(const json& args, Pending::ZoneKind kind) {
         auto found = std::find(ids.begin(), ids.end(), static_cast<DWORD>(objectId));
         if (zone.kind != Pending::ZoneKind::Armory || found == ids.end())
             return Failure("rack does not belong to the current Armory");
-        expectedClass = found - ids.begin() < 4 ? 106 : 104;
+        expectedClass = ArmoryRackClass(static_cast<unsigned>(found - ids.begin()));
     } else if (kind == Pending::ZoneKind::Imbue) {
         if (zone.kind != kind || zone.imbueAltarIds[0] != objectId || zone.imbueSpent)
             return Failure("altar is spent or does not belong to the current Imbue zone");

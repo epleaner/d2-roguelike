@@ -130,6 +130,14 @@ constexpr std::array<Tile, 3> Triangle(Tile center) noexcept {
         {center.x + kTomeOffsets[1].x, center.y + kTomeOffsets[1].y},
         {center.x + kTomeOffsets[2].x, center.y + kTomeOffsets[2].y}}};
 }
+// Two aligned columns, with the weapon racks above the armor stands.
+constexpr unsigned kArmoryRackCount = 4;
+constexpr bool WeaponRack(unsigned index) noexcept { return index < kArmoryRackCount / 2; }
+constexpr Tile ArmoryRackOffset(unsigned index, int step) noexcept {
+    const int column = int(index % 2) * step - step / 2;
+    const int row = WeaponRack(index) ? -step : step;
+    return {row + column, row - column};
+}
 // Clockwise from twelve o'clock. A subtile projects to (2*(x-y), x+y),
 // so a regular pentagon on screen needs asymmetric world offsets.
 using ContainerRing = std::array<Tile, 5>;

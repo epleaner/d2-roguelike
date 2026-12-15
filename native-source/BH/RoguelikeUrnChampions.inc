@@ -3,7 +3,7 @@
 struct UrnChampion {
     UnitAny* unit = nullptr;
     DWORD id = 0;
-    bool claimed = false;
+    bool slain = false;
 };
 struct UrnChampionPack {
     int level = 0;
@@ -11,13 +11,19 @@ struct UrnChampionPack {
 };
 std::array<UrnChampionPack, 5> urnChampionPacks{};
 
-UrnChampion* FindUrnChampion(int level, const UnitAny* unit) {
+bool ClaimClearedUrnPack(int level, const UnitAny* defender) {
     for (auto& pack : urnChampionPacks) {
         if (pack.level != level) continue;
-        for (auto& member : pack.members)
-            if (member.unit == unit && member.id == unit->dwUnitId) return &member;
+        auto& members = pack.members;
+        const auto member = std::find_if(members.begin(), members.end(), [&](const UrnChampion& m) {
+            return m.unit == defender && m.id == defender->dwUnitId;
+        });
+        if (member == members.end()) continue;
+        if (member->slain) return false;
+        member->slain = true; // Commit before the drop constructor can re-enter.
+        return std::all_of(members.begin(), members.end(), [](const UrnChampion& m) { return m.slain; });
     }
-    return nullptr;
+    return false;
 }
 
 bool SpawnEvilUrnPack(void* game, UnitAny* player, UnitAny* urn, int level, unsigned index) {
@@ -50,15 +56,13 @@ bool SpawnEvilUrnPack(void* game, UnitAny* player, UnitAny* urn, int level, unsi
     if (result.value("ok", false)) return true;
     runEncounterWarning = result.value("error", "Evil Urn pack construction failed");
     // A native constructor may already have run even if it returned no pointer.
-    // Never replay an uncertain operation or block the portals. Confirmed members
-    // of a partial pack retain their individual payouts.
+    // Never replay an uncertain operation or block the portals. An absent
+    // member cannot be slain, so an incomplete pack cannot pay out.
     return result.value("status", "") == "partial";
 }
 
 void AwardUrnChampionInfusion(void* game, UnitAny* player, UnitAny* defender, int level) {
-    UrnChampion* member = FindUrnChampion(level, defender);
-    if (!member || member->claimed) return;
-    member->claimed = true; // Claim before re-entering the game item constructor.
+    if (!ClaimClearedUrnPack(level, defender)) return;
     using Category = MerchantQuality::Category;
     static constexpr std::array<Category, 7> infusions{{Category::CraftBlood, Category::CraftCaster,
         Category::CraftHitpower, Category::CraftSafety, Category::CraftVampiric,

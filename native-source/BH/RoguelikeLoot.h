@@ -7,6 +7,11 @@
 namespace RoguelikeLoot {
 constexpr std::uint32_t kBasisPoints = 10000;
 
+constexpr bool NativeRuneCode(const char* code) noexcept {
+    return code[0] == 'r' && code[1] >= '0' && code[1] <= '3' &&
+        code[2] >= '0' && code[2] <= '9' && (code[3] == ' ' || code[3] == '\0');
+}
+
 constexpr bool DropsEarlyManaPotion(int runDepth, std::uint32_t roll) noexcept {
     return runDepth >= 1 && runDepth <= 10 &&
         roll < static_cast<unsigned>(11 - runDepth) * 250u;
@@ -14,28 +19,21 @@ constexpr bool DropsEarlyManaPotion(int runDepth, std::uint32_t roll) noexcept {
 constexpr std::uint32_t kDropFlagNeverEthereal = 0x02;
 constexpr std::uint32_t kDropFlagNoSockets = 0x08;
 constexpr std::uint32_t kDropFlagAlwaysSockets = 0x10;
-constexpr bool KeepCombatDrop(bool designatedBoss, std::uint32_t roll,
-    bool dedicatedReward = false) noexcept {
-    if (dedicatedReward) return roll < (designatedBoss ? 2500u : 1250u);
+constexpr bool KeepCombatDrop(bool designatedBoss, std::uint32_t roll) noexcept {
     return designatedBoss || roll < 7500u;
 }
-// A 2x basis-point range represents one quarter of 37.5% exactly.
-constexpr unsigned kAccessoryDropRolls = 2u * kBasisPoints;
-constexpr bool KeepFocusedAccessoryDrop(bool designatedBoss, std::uint32_t roll) noexcept {
-    return roll < (designatedBoss ? 2500u : 1875u);
+// MF improves only the rewards that a zone already permits. +200 MF gives
+// half the available bonus; even extreme MF cannot double the base chance.
+constexpr unsigned WithMagicFind(unsigned chance, int magicFind) noexcept {
+    if (magicFind <= 0) return chance;
+    return chance + static_cast<unsigned>(
+        std::uint64_t(chance) * magicFind / (std::uint64_t(magicFind) + 200));
 }
-constexpr bool EarlyMagicRoll(int characterLevel, std::uint32_t roll,
-    unsigned whiteRange = kBasisPoints) noexcept {
-    return characterLevel >= 1 && characterLevel < 20 &&
-        roll < whiteRange * 3u * static_cast<unsigned>(20 - characterLevel) / 190u;
-}
-// Ordinary equipment only: explicit affix floors and named drops are handled
-// by the caller. At depth 25 the mix is 5% normal, 25% magic and 70% rare.
-constexpr int EquipmentDropQuality(int depth, std::uint32_t roll) noexcept {
-    const unsigned steps = depth < 1 ? 0u :
-        depth > 25 ? 24u : static_cast<unsigned>(depth - 1);
-    const unsigned rare = 1000u + 250u * steps;
-    const unsigned normal = steps >= 8 ? 500u : 3500u - 375u * steps;
+constexpr int EquipmentDropQuality(int depth, std::uint32_t roll, int magicFind = 0) noexcept {
+    const unsigned steps = depth < 1 ? 0u : depth > 46 ? 45u : unsigned(depth - 1);
+    const unsigned baseRare = 1000u + 100u * steps;
+    const unsigned rare = (baseRare + WithMagicFind(baseRare, magicFind)) / 2;
+    const unsigned normal = 3500u - 2500u * steps / 45u;
     return roll < rare ? 6 : roll < kBasisPoints - normal ? 4 : 2;
 }
 constexpr std::uint32_t DropGenerationFlags(bool forceSockets) noexcept {
@@ -60,22 +58,61 @@ constexpr unsigned SocketablesGemTier(int depth, std::uint32_t roll) noexcept {
     const int progress = depth <= 1 ? 0 : depth >= 35 ? 34 : depth - 1;
     return ScaledTier(1 + 98 * progress / 34, 5, roll);
 }
-// The depth-scaled tier is a ceiling, not the only possible rune at that depth.
+// Full-pool basis points. Six tickets per basis point split even Pul–Mal
+// and Ber–Jah exactly. A partially unlocked band contributes only its share.
+constexpr std::array<unsigned, 33> RuneTickets(bool specialist) noexcept {
+    struct Band { unsigned lastRank, ordinary, boosted; };
+    constexpr Band bands[] = {
+        {10, 3000, 2200}, // El–Thul
+        {15, 2500, 2300}, // Amn–Hel
+        {20, 2400, 2600}, // Io–Lem
+        {23, 1400, 1800}, // Pul–Mal
+        {25,  500,  700}, // Ist–Gul
+        {27,  140,  280}, // Vex–Ohm
+        {29,   45,   90}, // Lo–Sur
+        {31,   13,   26}, // Ber–Jah
+        {33,    2,    4}, // Cham–Zod
+    };
+    std::array<unsigned, 33> tickets{};
+    unsigned tier = 0;
+    for (const auto& band : bands) {
+        const unsigned share = 6 * (specialist ? band.boosted : band.ordinary) /
+            (band.lastRank - tier);
+        while (tier < band.lastRank) tickets[tier++] = share;
+    }
+    return tickets;
+}
+constexpr auto kRuneTickets = RuneTickets(false);
+constexpr auto kSpecialistRuneTickets = RuneTickets(true);
+using RuneBases = std::array<int, 33>;
+constexpr unsigned WeightedRuneTier(unsigned ceiling, std::uint32_t selectionRoll,
+    const std::array<unsigned, 33>& tickets, const RuneBases* bases) noexcept {
+    // Never substitute above the ceiling when a compiled row is missing.
+    const auto weight = [&](unsigned tier) {
+        return bases && (*bases)[tier] < 0 ? 0u : tickets[tier];
+    };
+    unsigned total = 0;
+    for (unsigned tier = 0; tier <= ceiling; ++tier) total += weight(tier);
+    if (!total) return tickets.size();
+    unsigned sample = selectionRoll % total;
+    for (unsigned tier = 0; tier < ceiling; ++tier) {
+        const unsigned share = weight(tier);
+        if (sample < share) return tier;
+        sample -= share;
+    }
+    return ceiling;
+}
 constexpr unsigned RuneTierForRoll(int level, std::uint32_t ceilingRoll,
-    std::uint32_t selectionRoll) noexcept {
-    const unsigned ceiling = ScaledTier(level, 33, ceilingRoll);
-    return selectionRoll % (ceiling + 1);
+    std::uint32_t selectionRoll, const RuneBases* bases = nullptr) noexcept {
+    return WeightedRuneTier(ScaledTier(level, 33, ceilingRoll), selectionRoll,
+        kRuneTickets, bases);
 }
 constexpr unsigned SocketablesRuneTierForRoll(int itemLevel,
-    std::uint32_t ceilingRoll, std::uint32_t selectionRoll) noexcept {
-    const unsigned expanded = ScaledTier(itemLevel, 33, ceilingRoll) + 2;
-    const unsigned count = expanded < 33 ? expanded : 33;
-    const unsigned first = selectionRoll % count;
-    const unsigned remaining = selectionRoll / count;
-    // Three picks in four stay uniform; one keeps the higher of two draws.
-    if (remaining % 4u != 0) return first;
-    const unsigned second = (remaining / 4u) % count;
-    return first < second ? second : first;
+    std::uint32_t ceilingRoll, std::uint32_t selectionRoll,
+    const RuneBases* bases = nullptr) noexcept {
+    const unsigned ceiling = ScaledTier(itemLevel, 33, ceilingRoll);
+    return WeightedRuneTier(ceiling < 32 ? ceiling + 1 : 32, selectionRoll,
+        kSpecialistRuneTickets, bases);
 }
 constexpr unsigned CharmSizeForRewardIndex(unsigned index) noexcept {
     return index % 3u + 1u;
@@ -98,32 +135,27 @@ constexpr int RewardItemLevel(int monsterLevel, int zoneDepth,
     return testZone && zoneDepth >= 1 && zoneDepth <= 99 ?
         zoneDepth : monsterLevel;
 }
-// Only dedicated unique/set reward zones advance their selection and constructor level.
-constexpr int kSpecialRewardLevelBonus = 6;
-constexpr int SpecialRewardItemLevel(int itemLevel) noexcept {
-    return itemLevel < 1 ? 0 :
-        itemLevel >= 99 - kSpecialRewardLevelBonus ? 99 :
-        itemLevel + kSpecialRewardLevelBonus;
-}
-// Treasure slots: unique 20%, set 20%, rare 30%, rune 30%.
-enum class ChestReward : std::uint8_t { Unique, Set, Rare, Rune };
+// Treasure slots: unique 3%, set 5%, rare 32%, magic 30%, rune 30%.
+enum class ChestReward : std::uint8_t { Unique, Set, Rare, Magic, Rune };
 constexpr ChestReward ChestRewardForRoll(std::uint32_t roll) noexcept {
     const unsigned sample = roll % kBasisPoints;
-    return sample < 2000 ? ChestReward::Unique :
-        sample < 4000 ? ChestReward::Set :
-        sample < 7000 ? ChestReward::Rare : ChestReward::Rune;
+    if (sample < 300) return ChestReward::Unique;
+    if (sample < 800) return ChestReward::Set;
+    if (sample < 4000) return ChestReward::Rare;
+    return sample < 7000 ? ChestReward::Magic : ChestReward::Rune;
 }
-constexpr unsigned kChestRewardCount = 5;
+constexpr unsigned kChestMaximumRewards = 3;
 constexpr unsigned kTreasureChests = 5;
 using ChestProgress = std::array<bool, kTreasureChests>;
-constexpr unsigned kMaximumChestUniqueIds = kTreasureChests * kChestRewardCount;
+// Older saves can contain five unique IDs per chest.
+constexpr unsigned kMaximumChestUniqueIds = kTreasureChests * 5;
 constexpr int kChestMaximumGoldPiles = 3;
 constexpr int ChestGoldMinimum(int runDepth) noexcept {
     // Keep early rewards near 5,000, with most of the growth in deeper zones.
     const int progress = runDepth <= 1 ? 0 : runDepth >= 99 ? 98 : runDepth - 1;
     return 5000 + static_cast<int>(995000LL * progress * progress / (98 * 98));
 }
-// The five regular chest drops are independent of this extra reward.
+// Regular chest drops are independent of this extra reward.
 enum class ChestReroll : std::uint8_t { None, Talisman, Edict };
 constexpr ChestReroll ChestRerollForRoll(std::uint32_t roll) noexcept {
     const auto sample = roll % kBasisPoints;
@@ -133,21 +165,14 @@ constexpr ChestReroll ChestRerollForRoll(std::uint32_t roll) noexcept {
 constexpr bool BossDropsTalisman(std::uint32_t roll) noexcept {
     return roll < 2500;
 }
-// Felloak is the lowest available unique; keep chest drops unique at low depth.
-constexpr int kChestMinimumUniqueItemLevel = 4;
-constexpr int ChestUniqueItemLevel(int itemLevel) noexcept {
-    return itemLevel >= 1 && itemLevel < kChestMinimumUniqueItemLevel ?
-        kChestMinimumUniqueItemLevel : itemLevel;
-}
-constexpr int kChestUniqueSearchBonus = 12;
-constexpr unsigned kSanctuaryRejuvenations = 20;
-constexpr unsigned kMaximumChestRewardIds = kSanctuaryRejuvenations;
+constexpr unsigned kSanctuaryMaximumRejuvenations = 10;
+constexpr unsigned kMaximumChestRewardIds = kSanctuaryMaximumRejuvenations;
+static_assert(kMaximumChestRewardIds >= kChestMaximumRewards + kChestMaximumGoldPiles + 2);
 constexpr bool SanctuaryFullRejuvenation(int playerLevel,
     std::uint32_t roll) noexcept {
-    return playerLevel >= 40 ||
-        (playerLevel > 1 && roll % 39u < static_cast<unsigned>(playerLevel - 1));
+    return playerLevel >= 65 ||
+        (playerLevel > 1 && roll % 64u < static_cast<unsigned>(playerLevel - 1));
 }
-constexpr unsigned BossCorruptedUniqueCount() noexcept { return 3; }
 constexpr bool InsideRoomMargin(int x, int y, int minX, int minY,
     int maxX, int maxY, int margin) noexcept {
     return margin >= 0 && minX <= maxX && minY <= maxY &&
@@ -163,10 +188,10 @@ constexpr bool RewardBaseLevelsEligible(int baseLevel, int requiredLevel,
     return (ignoreBaseLevel || baseLevel <= itemLevel) &&
         (!starter || requiredLevel <= playerLevel);
 }
-// Named rewards can be found before they can be equipped; table requirements remain.
+// Level zero is reserved for quest rows. Dedicated drops may precede equip level.
 constexpr bool RewardNamedLevelsEligible(int rowLevel, int requiredLevel,
     int itemLevel, int playerLevel, bool dedicatedReward) noexcept {
-    return rowLevel <= itemLevel &&
+    return rowLevel > 0 && rowLevel <= itemLevel &&
         requiredLevel <= (dedicatedReward ? itemLevel : playerLevel);
 }
 // Rune tier is run-depth scaled even when its vanilla base level is higher.
@@ -272,11 +297,6 @@ constexpr int WssThresholdCoverage(int previousThreshold,
     int threshold) noexcept {
     return threshold > previousThreshold ? threshold : previousThreshold;
 }
-constexpr int WssUniqueSearchLevel(int itemLevel, int bonus) noexcept {
-    if (itemLevel < 1) return 0;
-    if (itemLevel >= 99 || bonus >= 99 - itemLevel) return 99;
-    return itemLevel + (bonus > 0 ? bonus : 0);
-}
 constexpr bool WssUniqueIdExcluded(int uniqueId, const int* excluded,
     unsigned count) noexcept {
     if (!excluded) return false;
@@ -288,16 +308,6 @@ constexpr unsigned StartingDurability(unsigned maximum,
     std::uint32_t roll) noexcept {
     const unsigned minimum = maximum / 2u + maximum % 2u;
     return minimum + roll % (maximum - minimum + 1u);
-}
-
-constexpr std::uint32_t RuneDropChance(int characterLevel) {
-    const std::uint32_t level = characterLevel < 1 ? 1u :
-        characterLevel > 99 ? 99u : static_cast<std::uint32_t>(characterLevel);
-    return 2500u + 7500u * (level - 1u) / 98u;
-}
-
-constexpr bool DropsRune(int characterLevel, std::uint32_t roll) {
-    return roll < RuneDropChance(characterLevel);
 }
 
 enum class RerollEffect : std::uint8_t {
@@ -338,7 +348,21 @@ enum class RewardFocus : std::uint8_t {
     Jewelry = 4, Charms = 5
 };
 constexpr unsigned RewardFocusWeight(RewardFocus focus) noexcept {
-    return focus == RewardFocus::Unique || focus == RewardFocus::Set ? 1u : 2u;
+    return focus == RewardFocus::Unique || focus == RewardFocus::Set ? 1u : 12u;
+}
+constexpr bool SparseFocus(RewardFocus focus) noexcept {
+    return focus == RewardFocus::Unique || focus == RewardFocus::Set ||
+           focus == RewardFocus::Jewelry || focus == RewardFocus::Charms;
+}
+// One attempt per enemy (and one on clear), never one per planned gear slot.
+constexpr unsigned FocusChance(RewardFocus focus, int magicFind) noexcept {
+    switch (focus) {
+    case RewardFocus::Unique: return WithMagicFind(250, magicFind);
+    case RewardFocus::Set: return WithMagicFind(400, magicFind);
+    case RewardFocus::Jewelry: return 600;
+    case RewardFocus::Charms: return 800;
+    default: return kBasisPoints;
+    }
 }
 constexpr RewardFocus RewardFocusForRoll(const RewardFocus* available,
     unsigned count, std::uint32_t roll) noexcept {
@@ -380,6 +404,17 @@ constexpr int RewardQualityAttempt(int requested, unsigned attempt,
 }
 enum class BaseKind : std::uint8_t { Equipment, Jewelry, Charm, Jewel };
 
+constexpr int AccessoryQuality(BaseKind kind, int level, unsigned roll, int magicFind) noexcept {
+    const unsigned progress = level <= 1 ? 0 : level >= 60 ? 59 : unsigned(level - 1);
+    const unsigned unique = WithMagicFind(100 * progress / 59, magicFind);
+    if (roll < unique) return 7;
+    if (kind == BaseKind::Charm) return 4;
+    const unsigned named = unique + (kind == BaseKind::Jewelry ?
+        WithMagicFind(150 * progress / 59, magicFind) : 0);
+    if (roll < named) return 5;
+    return roll < named + WithMagicFind(500 + 3000 * progress / 59, magicFind) ? 6 : 4;
+}
+
 constexpr bool RewardSpecialBaseCode(const char* code,
     BaseKind kind, int charmSize) noexcept {
     if (!code || (code[3] != '\0' && code[3] != ' ')) return false;
@@ -399,7 +434,7 @@ constexpr bool RewardSpecialBaseCode(const char* code,
     return false;
 }
 enum class DropKind : std::uint8_t {
-    None, Equipment, SocketedEquipment, Gem, Rune, Unique, Set,
+    None, Equipment, SocketedEquipment, Unique, Set,
     Socketable, Jewelry, Charms
 };
 
@@ -451,13 +486,13 @@ constexpr MonsterDropPlan PlanMonsterDrops(RewardFocus focus,
         return {{DropKind::SocketedEquipment, primaryCount},
             {DropKind::Socketable, three}};
     case RewardFocus::Unique:
-        return {{DropKind::Unique, primaryCount}, {DropKind::None, 0}};
+        return {{DropKind::Unique, 1}, {DropKind::None, 0}};
     case RewardFocus::Set:
-        return {{DropKind::Set, primaryCount}, {DropKind::None, 0}};
+        return {{DropKind::Set, 1}, {DropKind::None, 0}};
     case RewardFocus::Jewelry:
-        return {{DropKind::Jewelry, primaryCount}, {DropKind::None, 0}};
+        return {{DropKind::Jewelry, 1}, {DropKind::None, 0}};
     case RewardFocus::Charms:
-        return {{DropKind::Charms, primaryCount}, {DropKind::None, 0}};
+        return {{DropKind::Charms, 1}, {DropKind::None, 0}};
     }
     return {{DropKind::None, 0}, {DropKind::None, 0}};
 }

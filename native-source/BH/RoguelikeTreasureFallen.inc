@@ -204,15 +204,16 @@ bool SuppressTreasureFallenDrop(void* game, Drop* drop) {
     return OwnedTreasureFallen(zoneSlots[level], drop->unit) >= 0;
 }
 
-// Exact misc codes only. Runes use the existing depth-linked socketables tier;
+// Exact misc codes only. Runes share Socketables' boosted weights and ceiling;
 // jewels roll genuine native magic/rare affixes. The other rewards are the
 // actual S14 Puzzlepiece, Demonic Cube (imrn, NOT box), and craft infusions.
 DWORD TreasureFallenRewardCode(int itemLevel, std::minstd_rand& random) {
     using MerchantQuality::ItemTypeCode;
     const unsigned roll = std::uniform_int_distribution<unsigned>(0, 99)(random);
     if (roll < 42) {
-        const auto ceiling = random() % RoguelikeLoot::kBasisPoints;
-        const unsigned rune = 1 + RoguelikeLoot::SocketablesRuneTierForRoll(itemLevel, ceiling, random());
+        const auto ceilingRoll = std::uniform_int_distribution<unsigned>(
+            0, RoguelikeLoot::kBasisPoints - 1)(random);
+        const unsigned rune = 1 + RoguelikeLoot::SocketablesRuneTierForRoll(itemLevel, ceilingRoll, random());
         return ItemTypeCode('r', char('0' + rune / 10), char('0' + rune % 10), ' ');
     }
     if (roll < 66) return ItemTypeCode('j','e','w',' ');

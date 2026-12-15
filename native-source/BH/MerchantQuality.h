@@ -5,7 +5,6 @@
 #include <cstdint>
 
 namespace MerchantQuality {
-constexpr std::uint32_t kBasisPoints = 10000;
 constexpr std::uint32_t ItemTypeCode(char a, char b, char c, char d) {
     return static_cast<unsigned char>(a) |
         (std::uint32_t(static_cast<unsigned char>(b)) << 8) |
@@ -35,26 +34,8 @@ constexpr int ClassForType(std::uint32_t code) {
     default: return -1;
     }
 }
-// Armor, weapons, magic and miscellaneous pages are source-pinned 0..3.
-constexpr bool MayStockType(std::uint32_t code, int playerClass, bool akara) {
-    const int itemClass = ClassForType(code);
-    return itemClass < 0 || (akara && itemClass == playerClass);
-}
-constexpr unsigned StorePage(unsigned nativePage, int quality,
-    bool ownedMarket, bool akara = false, bool matchingClass = false) {
-    if (!ownedMarket || nativePage > 1) return nativePage;
-    if (akara) return matchingClass ? 2u : nativePage;
-    return quality >= 4 && quality <= 7 ? 2u : nativePage;
-}
-constexpr bool CandidateForPage(unsigned nativePage, unsigned targetPage,
-    std::uint32_t typeCode, int playerClass, bool akara) {
-    if (nativePage > 3 || targetPage > 3) return false;
-    const int itemClass = ClassForType(typeCode);
-    if (akara)
-        return targetPage == 2 ? itemClass == playerClass :
-            nativePage == targetPage && itemClass < 0;
-    return itemClass < 0 &&
-        (targetPage == 2 || targetPage == nativePage);
+constexpr bool IsNamedQuality(int quality) {
+    return quality == 5 || quality == 7;
 }
 constexpr bool IsSkeletonKeyCode(std::uint32_t code) {
     return code == ItemTypeCode('k','e','y',' ') || code == ItemTypeCode('k','e','y','\0');
@@ -210,7 +191,7 @@ enum class Category : std::uint8_t {
     ClassSpecialWeapon, Jewelry, Jewel, Charm, Circlet,
     SocketableWeaponBase, SocketableArmorBase, Gem, Rune,
     CraftBlood, CraftCaster, CraftHitpower, CraftSafety, CraftVampiric,
-    CraftBountiful, CraftPrismatic, Unique, Hireling, Unknown
+    CraftBountiful, CraftPrismatic, Hireling, Unknown
 };
 
 enum ItemTypeTrait : std::uint32_t {
@@ -336,13 +317,12 @@ constexpr Category ClassGearCategory(std::uint32_t typeCode) {
 
 constexpr Category ClassifyItem(Merchant merchant, const ItemTypeFacts& type,
     int quality, std::uint32_t itemCode) {
+    if (IsNamedQuality(quality)) return Category::Unknown;
     const Category infusion = CraftInfusionCategory(itemCode);
     if (infusion != Category::Unknown) return infusion;
     if (ForbiddenCode(itemCode) ||
         (type.traits & TypeThrowablePotion) != 0)
         return Category::Unknown;
-    if (merchant == Merchant::Gheed)
-        return quality == 7 ? Category::Unique : Category::Unknown;
     if (merchant == Merchant::Kashya) return Category::Unknown;
     if (merchant == Merchant::Runeword && type.socketable) {
         if ((type.traits & TypeWeapon) != 0)
@@ -389,7 +369,6 @@ constexpr bool IsEquipment(Category category) {
 }
 
 // Vendor gear is magic unless the compiled base permits rare quality.
-// Keep this separate from AtLevel(): monster loot has its own five-tier odds.
 constexpr unsigned ShopRarePercent(int playerLevel) {
     const int level = playerLevel < 1 ? 1 : playerLevel > 99 ? 99 : playerLevel;
     return 5u + 75u * static_cast<unsigned>(level - 1) / 98u;
@@ -402,9 +381,8 @@ constexpr bool IsSocketableBase(Category category) {
 
 constexpr bool AllowsQuality(Category category, int quality) {
     if (IsSocketableBase(category)) return quality == 2 || quality == 3;
-    if (category == Category::Unique) return quality == 7;
-    if (category == Category::Unknown) return false;
-    return !IsEquipment(category) || (quality >= 4 && quality <= 7);
+    if (category == Category::Unknown || IsNamedQuality(quality)) return false;
+    return !IsEquipment(category) || quality == 4 || quality == 6;
 }
 
 constexpr int CraftStoreTab(Category category) {
@@ -426,36 +404,6 @@ constexpr int CraftStoreTab(Category category) {
     }
 }
 
-constexpr bool CandidateForMerchant(Merchant merchant, Category category,
-    int itemClass, int playerClass) {
-    switch (merchant) {
-    case Merchant::Akara:
-        return category == Category::Supply || category == Category::Wand ||
-            category == Category::StaffScepter ||
-            category == Category::NonthrowingDaggerClub;
-    case Merchant::Charsi:
-        return category == Category::GeneralWeapon ||
-            category == Category::Armor || category == Category::ThrowingKnife ||
-            category == Category::Quiver;
-    case Merchant::ClassSpecialist:
-        return (IsClassGear(category) && itemClass >= 0 &&
-            itemClass == playerClass) ||
-            category == Category::Jewelry ||
-            category == Category::Charm || category == Category::Circlet;
-    case Merchant::Runeword:
-        return IsSocketableBase(category) || category == Category::Gem ||
-            category == Category::Rune || category == Category::Jewel;
-    case Merchant::Craft:
-        return CraftStoreTab(category) >= 0 &&
-            (!IsClassGear(category) || (itemClass >= 0 && itemClass == playerClass));
-    case Merchant::Gheed:
-        return category == Category::Unique;
-    case Merchant::Kashya:
-        return category == Category::Hireling;
-    }
-    return false;
-}
-
 constexpr int StoreTab(Merchant merchant, Category category) {
     switch (merchant) {
     case Merchant::Akara:
@@ -464,9 +412,11 @@ constexpr int StoreTab(Merchant merchant, Category category) {
         if (category == Category::NonthrowingDaggerClub) return 2;
         if (category == Category::Supply) return 3;
         break;
+    case Merchant::Gheed:
     case Merchant::Charsi:
         if (category == Category::Armor) return 0;
         if (category == Category::GeneralWeapon) return 1;
+        if (merchant == Merchant::Gheed) break;
         if (category == Category::ThrowingKnife) return 2;
         if (category == Category::Quiver) return 3;
         break;
@@ -484,9 +434,6 @@ constexpr int StoreTab(Merchant merchant, Category category) {
         break;
     case Merchant::Craft:
         return CraftStoreTab(category);
-    case Merchant::Gheed:
-        if (category == Category::Unique) return 0;
-        break;
     case Merchant::Kashya:
         if (category == Category::Hireling) return 0;
         break;
@@ -496,12 +443,11 @@ constexpr int StoreTab(Merchant merchant, Category category) {
 
 constexpr bool MayStockItem(Merchant merchant, Category category,
     int itemClass, int playerClass, int quality, std::uint32_t itemCode) {
-    if (!CandidateForMerchant(merchant, category, itemClass, playerClass) ||
-        StoreTab(merchant, category) < 0 || ForbiddenCode(itemCode) ||
+    if (StoreTab(merchant, category) < 0 || ForbiddenCode(itemCode) ||
         !AllowsQuality(category, quality))
         return false;
-    if (merchant == Merchant::Craft && IsEquipment(category) &&
-        quality != 4 && quality != 6)
+    if (merchant == Merchant::ClassSpecialist && IsClassGear(category) &&
+        (itemClass < 0 || itemClass != playerClass))
         return false;
     const Category itemInfusionCategory = CraftInfusionCategory(itemCode);
     if (itemInfusionCategory != Category::Unknown &&
@@ -509,56 +455,5 @@ constexpr bool MayStockItem(Merchant merchant, Category category,
         return false;
     return !IsCraftInfusion(category) ||
         CraftInfusionCode(category) == itemCode;
-}
-
-
-enum class Tier : std::uint8_t { White, Magic, Rare, Unique, Set };
-
-
-struct Distribution {
-    std::uint16_t white;
-    std::uint16_t magic;
-    std::uint16_t rare;
-    std::uint16_t unique;
-    std::uint16_t set;
-};
-
-constexpr Distribution AtLevel(int characterLevel) {
-    const unsigned level = characterLevel < 1 ? 1u :
-        characterLevel > 99 ? 99u : static_cast<unsigned>(characterLevel);
-    const unsigned progress = level - 1;
-    const unsigned white = 8200 - 8200 * progress / 98;
-    const unsigned rare = 100 + 4900 * progress / 98;
-    const unsigned specialProgress = level <= 25 ? 0 : level - 25;
-    const unsigned special = 3000 * specialProgress * specialProgress *
-        (222 - 2 * specialProgress) / (74 * 74 * 74);
-    const unsigned unique = special / 2;
-    const unsigned set = special - unique;
-    const unsigned magic = kBasisPoints - white - rare - special;
-    return {static_cast<std::uint16_t>(white),
-        static_cast<std::uint16_t>(magic), static_cast<std::uint16_t>(rare),
-        static_cast<std::uint16_t>(unique), static_cast<std::uint16_t>(set)};
-}
-
-constexpr Tier Select(int characterLevel, std::uint32_t roll) {
-    const Distribution odds = AtLevel(characterLevel);
-    const unsigned sample = roll < kBasisPoints ? roll : kBasisPoints - 1;
-    if (sample < odds.white) return Tier::White;
-    if (sample < odds.white + odds.magic) return Tier::Magic;
-    if (sample < odds.white + odds.magic + odds.rare) return Tier::Rare;
-    if (sample < odds.white + odds.magic + odds.rare + odds.unique)
-        return Tier::Unique;
-    return Tier::Set;
-}
-
-constexpr int ToItemQuality(Tier tier, int nativeQuality) {
-    switch (tier) {
-    case Tier::White: return nativeQuality == 3 ? 3 : 2;
-    case Tier::Magic: return 4;
-    case Tier::Rare: return 6;
-    case Tier::Unique: return 7;
-    case Tier::Set: return 5;
-    }
-    return nativeQuality;
 }
 } // namespace MerchantQuality

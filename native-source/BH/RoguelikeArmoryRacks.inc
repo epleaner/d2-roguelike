@@ -1,7 +1,7 @@
 // Included in ServerSpawns.cpp after its Summit layout and object ownership helpers.
 // S14 Objects.txt: Weapon Rack 1R (106, OperateFn 20), Armor Stand 1R (104, 19).
-constexpr unsigned kArmoryRackCount = 8;
-constexpr DWORD ArmoryRackClass(unsigned index) { return index < 4 ? 106u : 104u; }
+using RoguelikeSummitGeometry::WeaponRack;
+constexpr DWORD ArmoryRackClass(unsigned index) { return WeaponRack(index) ? 106u : 104u; }
 bool IsArmoryRackClass(DWORD id) { return id == 104 || id == 106; }
 
 // Keep all actors in one rigid shape and preserve the Summit exit triangle.
@@ -77,9 +77,8 @@ bool PlanSummitContainers(Room1* current, UnitAny* player, int level, RunLayout&
 bool PlanArmoryLayout(Room1* current, UnitAny* player, int level, RunLayout& layout) {
     return PlanSummitContainers(current, player, level, layout, kArmoryRackCount,
         [](unsigned i, int step) {
-            const int column = int(i % 4) * step - 3 * step / 2;
-            const int row = i < 4 ? -step : step;
-            return RunTile{row + column, row - column};
+            const auto delta = RoguelikeSummitGeometry::ArmoryRackOffset(i, step);
+            return RunTile{delta.x, delta.y};
         });
 }
 
@@ -135,25 +134,19 @@ int __fastcall OperateArmoryRack(ContainerOperation* op, int operation) {
     if (found == zone.armoryRackIds.end()) return 0;
     const unsigned index = static_cast<unsigned>(found - zone.armoryRackIds.begin());
     if (ArmoryRackClass(index) != owner->classId || operation != ExpectedOperation ||
-        ExpectedOperation != (index < 4 ? 20 : 19)) return 0;
+        ExpectedOperation != (WeaponRack(index) ? 20 : 19)) return 0;
     int& remaining = zone.armoryRemaining[index];
-    if (remaining == -1 || op->object->dwMode != 0) return 0;
+    if (remaining || op->object->dwMode != 0) return 0;
+    remaining = -1; // Claim before the item constructor can re-enter the operator.
     std::minstd_rand random(GetTickCount() ^ owner->playerId ^ owner->unitId ^
         static_cast<DWORD>(runActiveSerial));
-    if (!remaining) remaining = std::uniform_int_distribution<int>(2, 5)(random);
-    while (remaining > 0) {
-        json item;
-        if (!DropArmoryRackItem(op->game, op->player, op->object, index < 4, random,
-                zone.testOnly ? &item : nullptr)) {
-            // A known-clean failure leaves only the outstanding balance for
-            // another click. Never replay an uncertain native placement.
-            if (!runError.empty()) remaining = -1;
-            return 0;
-        }
-        --remaining;
-        if (zone.testOnly) zone.armoryRackDrops[index].push_back(std::move(item));
+    json item;
+    if (!DropArmoryRackItem(op->game, op->player, op->object, WeaponRack(index), random,
+            zone.testOnly ? &item : nullptr)) {
+        if (runError.empty()) remaining = 0; // Retry only after a known-clean failure.
+        return 0;
     }
-    remaining = -1;
+    if (zone.testOnly) zone.armoryRackDrops[index].push_back(std::move(item));
     SetContainerSpent(op->object);
     return 1;
 }
@@ -266,6 +259,6 @@ json CreateSummitContainers(void* game, UnitAny* player, int level, const RunLay
 json CreateArmoryEvent(void* game, UnitAny* player, int level, ZoneSlot& zone,
     const RunLayout& layout) {
     return CreateSummitContainers(game, player, level, layout, zone.armoryRackIds,
-        [&](unsigned i) { return SummitContainerSpec{ArmoryRackClass(i), i < 4 ? 20 : 19,
+        [&](unsigned i) { return SummitContainerSpec{ArmoryRackClass(i), WeaponRack(i) ? 20 : 19,
             zone.armoryRemaining[i] == -1}; }, "armory_racks_spawned", "racks");
 }

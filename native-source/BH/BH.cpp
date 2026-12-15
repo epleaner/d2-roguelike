@@ -27,7 +27,7 @@ WNDPROC BH::OldWNDPROC = nullptr;
 Patch* BH::oogDraw = nullptr;
 BHApp App;
 
-namespace ServerSpawns { void ShutdownMarketPriceHook(); unsigned TooltipRunDepth(); }
+namespace ServerSpawns { unsigned TooltipRunDepth(); }
 #include "RoguelikeImbuePanel.inc"
 namespace {
     Patch* gameLoop = nullptr;
@@ -317,7 +317,6 @@ bool BH::Shutdown() {
     // Only an explicit call outside loader lock may perform this shutdown.
     CombatTelemetry::Shutdown();
     ObservationTelemetry::Invalidate();
-    ServerSpawns::ShutdownMarketPriceHook();
     GameCallQueue::Shutdown();
     if (oogDraw) oogDraw->Remove();
     RoguelikeImbuePanel::Shutdown();

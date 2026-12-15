@@ -13,7 +13,6 @@ namespace ServerSpawns {
     nlohmann::json GetRoguelikeLevels(const nlohmann::json& args);
     void RestoreRoguelikeZones();
     nlohmann::json RunSnapshotStatus();
-    void ShutdownMarketPriceHook();
     nlohmann::json ArmRoguelikeRun(const nlohmann::json& args);
     nlohmann::json StartRoguelikeRun(const nlohmann::json& args);
     void OnNaturalKill(void* game, UnitAny* defender);
