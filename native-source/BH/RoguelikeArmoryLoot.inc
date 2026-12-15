@@ -1,26 +1,22 @@
 // Included inside ServerSpawns.cpp's anonymous namespace, on the server game thread.
 using ArmoryRareName = WORD (__stdcall*)(UnitAny*, int);
-using ArmoryApplyAffix = void (__stdcall*)(int, UnitAny*, UnitAny*, const AutoMagicTxt*, int, int);
 
 struct ArmoryRoller {
     ArmoryRareName name;
-    ArmoryApplyAffix apply;
+    ApplyAffixRow apply;
     const D2MagicAffixDataTbl* affixes;
     const sgptDataTable* records;
 };
 
 bool ArmoryRollerReady(ArmoryRoller& roller, const sgptDataTable* records) {
     const BYTE* server = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2Game.dll"));
-    HMODULE common = GetModuleHandleA("D2Common.dll");
-    if (!server || !common || !rollAffix || !WssPropertiesTableValid(records)) return false;
+    const auto apply = NativeAffixDispatcher();
+    if (!server || !apply || !rollAffix || !WssPropertiesTableValid(records)) return false;
     // S14 rare constructor +1525F calls +14210(item, prefix); +1546E calls
     // D2Common.#10996(AFFIX, nullptr, item, row, 0, 0), not the cube property wrapper.
     constexpr BYTE nameSignature[] = {0xb8,0x04,0x10,0,0,0xe8,0x06,0x26,0xff,0xff};
     const BYTE* name = server + 0x14210;
-    const auto apply = GetProcAddress(common, MAKEINTRESOURCEA(10996));
-    if (!Readable(name, sizeof(nameSignature)) || memcmp(name, nameSignature, sizeof(nameSignature)) ||
-        !apply || !Readable(server + 0xf8674, sizeof(FARPROC)) ||
-        *reinterpret_cast<const FARPROC*>(server + 0xf8674) != apply) return false;
+    if (!Readable(name, sizeof(nameSignature)) || memcmp(name, nameSignature, sizeof(nameSignature))) return false;
     const auto* table = D2COMMON_10492_DATATBLS_GetMagicAffixDataTables();
     if (!Readable(table, sizeof(*table)) || table->nMagicAffixTxtRecordCount <= 0 ||
         table->nMagicAffixTxtRecordCount > 32767 || !Readable(table->pMagicAffixTxt,
@@ -29,7 +25,7 @@ bool ArmoryRollerReady(ArmoryRoller& roller, const sgptDataTable* records) {
         table->pAutoMagic <= table->pMagicPrefix ||
         table->pAutoMagic > table->pMagicAffixTxt + table->nMagicAffixTxtRecordCount) return false;
     roller = {reinterpret_cast<ArmoryRareName>(const_cast<BYTE*>(name)),
-        reinterpret_cast<ArmoryApplyAffix>(apply), table, records};
+        apply, table, records};
     return true;
 }
 

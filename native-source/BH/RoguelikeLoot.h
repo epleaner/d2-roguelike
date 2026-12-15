@@ -162,6 +162,10 @@ constexpr ChestReroll ChestRerollForRoll(std::uint32_t roll) noexcept {
     return sample < 400 ? ChestReroll::Talisman :
         sample < 1400 ? ChestReroll::Edict : ChestReroll::None;
 }
+constexpr unsigned kBossMaximumRewards = 3;
+constexpr unsigned BossUniqueChance(int magicFind) noexcept {
+    return WithMagicFind(2500, magicFind);
+}
 constexpr bool BossDropsTalisman(std::uint32_t roll) noexcept {
     return roll < 2500;
 }

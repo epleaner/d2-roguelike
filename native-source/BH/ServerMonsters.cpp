@@ -561,8 +561,9 @@ bool BuildResistanceTargets(UnitAny* unit, const MonStatsTxt& row,
                 normal, nightmare, hell, depth, interpolated)) return false;
         const int stat = kStats[kFirstResistance + i];
         const int64_t delta = int64_t(interpolated) - normal;
-        const int64_t target = int64_t(gGetter(unit, stat, 0)) + delta;
-        const int64_t replacement = int64_t(gBaseGetter(unit, stat, 0)) + delta;
+        // The getters carry signed stats in DWORDs. Sign-extend before adding the delta.
+        const int64_t target = static_cast<int>(gGetter(unit, stat, 0)) + delta;
+        const int64_t replacement = static_cast<int>(gBaseGetter(unit, stat, 0)) + delta;
         if (target < INT_MIN || target > INT_MAX ||
             replacement < INT_MIN || replacement > INT_MAX) return false;
         targets[i] = static_cast<int>(target);

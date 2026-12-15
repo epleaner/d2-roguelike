@@ -140,6 +140,7 @@ struct Pending {
         unsigned fallenCount = 0, fallenHalfMask = 0, fallenKilledMask = 0;
         std::array<bool, 5> urnOpened{};
         bool bossDeathLootPaid = false;
+        bool bossRewardsPaid = false;
         bool legacySummit = false; // Only an existing optional-event route may retain the old Summit.
     };
     std::optional<Zone> zoneJob;
@@ -252,6 +253,8 @@ struct ZoneSlot {
     std::array<DWORD, 5> urnIds{};
     std::array<bool, 5> urnOpened{};
     bool bossDeathLootPaid = false;
+    bool bossRewardsPaid = false;
+    json bossRewards;
     // Forge UnitAny records retain native room pointers until tome retirement.
     struct SummitLease {
         Act* act = nullptr;
@@ -2934,21 +2937,26 @@ json DropRunReward(void* game, UnitAny* player, int itemLevel, int playerLevel,
         failure["cleanup_uncertain"] = !RemoveRolledItem(game, player, item);
         return failure;
     }
-    if (corrupt &&
-        !ApplyWssCorruption(game, item, entropy, corruption, corruptionError)) {
-        json failure = Failure(corruptionError);
+    const DWORD actualQuality = item->pItemData->dwQuality;
+    if (corrupt && ((actualQuality != 6 && actualQuality != 7) ||
+        !ApplyWssCorruption(game, item, entropy, corruption, corruptionError) ||
+        D2COMMON_GetUnitStat(item, STAT_CORRUPTED, 0) != corruption.output.marker ||
+        D2COMMON_GetUnitStat(item, STAT_CORRUPTOR, 0) != corruption.output.corruptor)) {
+        json failure = Failure(corruptionError.empty() ?
+            "native reward did not retain a corrupted rare or unique" : corruptionError);
         failure["cleanup_uncertain"] = !RemoveRolledItem(game, player, item);
         return failure;
     }
-    json result = {{"ok", true}, {"item_id", item->dwUnitId},
-        {"quality", item->pItemData->dwQuality}};
-    if (quality == 7) {
-        result["unique_id"] = item->pItemData->dwFileIndex;
-        if (includeDiagnostics) {
-            result["item_level"] = item->pItemData->dwItemLevel;
-            result["corrupted"] = corrupt;
-            if (corrupt) result["corruption"] = WssCorruptionJson(corruption);
-        }
+    json result = {{"ok", true}, {"item_id", item->dwUnitId}, {"quality", actualQuality}};
+    if (corrupt) {
+        result["corruption_marker"] = corruption.output.marker;
+        result["corruptor"] = corruption.output.corruptor;
+    }
+    if (actualQuality == 7) result["unique_id"] = item->pItemData->dwFileIndex;
+    if (includeDiagnostics) {
+        result["item_level"] = item->pItemData->dwItemLevel;
+        result["corrupted"] = corrupt;
+        if (corrupt) result["corruption"] = WssCorruptionJson(corruption);
     }
     return result;
 }
@@ -3777,6 +3785,8 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
             {"aura_last_error", runAura.error},
             {"extra_boss_unit_id", source < 255 && runBossUnit[source] ?
                 json(runBossUnit[source]) : json(nullptr)},
+            {"boss_rewards_paid", source < 255 && zoneSlots[source].bossRewardsPaid},
+            {"boss_rewards", source < 255 ? zoneSlots[source].bossRewards : json(nullptr)},
             {"natural_drop_failures", runDropFailureCount},
             {"last_natural_drop_error", runDropError},
             {"last_error", runError},
@@ -4357,18 +4367,42 @@ bool RemoveRolledItem(void* game, UnitAny* player, UnitAny* item) {
     }
     return true;
 }
+using ApplyAffixRow = void (__stdcall*)(int, UnitAny*, UnitAny*, const AutoMagicTxt*, int, int);
+ApplyAffixRow NativeAffixDispatcher() {
+    const BYTE* server = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2Game.dll"));
+    HMODULE common = GetModuleHandleA("D2Common.dll");
+    if (!server || !common) return nullptr;
+    const auto apply = GetProcAddress(common, MAKEINTRESOURCEA(10996));
+    if (!apply || !Readable(server + 0xf8674, sizeof(FARPROC)) ||
+        *reinterpret_cast<const FARPROC*>(server + 0xf8674) != apply) return nullptr;
+    return reinterpret_cast<ApplyAffixRow>(apply);
+}
+void FilterZoneDrops(RoguelikeAffixes::Roll& roll, Pending::RewardFocus focus) {
+    RoguelikeAffixes::FilterDropModifiers(roll, focus == Pending::RewardFocus::Equipment,
+        [](unsigned id) {
+            const AutoMagicTxt* row = ZoneAffix(id);
+            return row && row->dwGroup == 318;
+        });
+}
+// Ordinary native state lists end before the extended links/set aggregates.
+// Check the actual stat array header and all referenced entries, not sizeof
+// the extended struct, which can cross the end of the allocated region.
+bool ReadableStatArray(const StatList* list, size_t limit) {
+    return Readable(list, offsetof(StatList, pPrevLink)) &&
+        list->wStatCount1 <= limit && (!list->wStatCount1 ||
+        Readable(list->pStat, size_t(list->wStatCount1) * sizeof(Stat)));
+}
 bool ResolveMapRoll(void* game, UnitAny* player, unsigned depth,
     std::minstd_rand& random, RoguelikeAffixes::Roll& roll, std::string& error) {
     sgptDataTable* tables = Tables();
-    D2MagicAffixDataTbl* affixes = D2COMMON_10492_DATATBLS_GetMagicAffixDataTables();
-    if (!game || !player || !tables || !S14ItemStatCostLayoutValid(tables) ||
-        !affixes || !affixes->pMagicAffixTxt || !player->pPath ||
-        !player->pPath->pRoom1 || !player->pPath->pRoom1->Coll ||
-        !createItem || !rollAffix) {
-        error = "native map-item roller or compiled stat metadata unavailable"; return false;
+    const auto apply = NativeAffixDispatcher();
+    if (!game || !player || !apply || !tables || !S14ItemStatCostLayoutValid(tables) ||
+        !WssPropertiesTableValid(tables) || !player->pPath ||
+        !player->pPath->pRoom1 || !player->pPath->pRoom1->Coll || !createItem) {
+        error = "native map-item dispatcher or compiled stat metadata unavailable"; return false;
     }
-    Pending exact;
-    unsigned prefixes = 0, suffixes = 0;
+    std::array<const AutoMagicTxt*, 3> rows{};
+    unsigned count = 0;
     for (unsigned i = 0; i < roll.count; ++i) {
         const unsigned id = roll.modifiers[i].id;
         if (id == kZoneAreaAffix) continue;
@@ -4376,11 +4410,9 @@ bool ResolveMapRoll(void* game, UnitAny* player, unsigned depth,
         if (!affix || !affix->wSpawnable || !affix->bFrequency) {
             error = "selected stock map affix changed"; return false;
         }
-        if (affix >= affixes->pMagicPrefix)
-            exact.prefixes[prefixes++] = static_cast<int>(id);
-        else exact.suffixes[suffixes++] = static_cast<int>(id);
+        rows[count++] = affix;
     }
-    if (prefixes + suffixes) {
+    if (count) {
         Room1* room = player->pPath->pRoom1;
         CollMap* collision = room->Coll;
         const uint64_t cells = uint64_t(collision->dwSizeGameX) * collision->dwSizeGameY;
@@ -4413,29 +4445,22 @@ bool ResolveMapRoll(void* game, UnitAny* player, unsigned depth,
         drop.baseId = 737; drop.spawnType = ITEM_MODE_ON_GROUND;
         drop.x = x; drop.y = y; drop.room = room; drop.initFlags = 1;
         drop.format = *reinterpret_cast<WORD*>(static_cast<BYTE*>(game) + 0x78);
-        drop.quality = roll.quality == RoguelikeAffixes::Quality::Rare ? 6 : 4;
-        drop.seed = random(); drop.itemSeed = drop.seed;
-        drop.generationFlags = 2 | 8;
-        const int prefixOffset = static_cast<int>(affixes->pMagicPrefix - affixes->pMagicAffixTxt);
-        const int suffixOffset = static_cast<int>(affixes->pMagicSuffix - affixes->pMagicAffixTxt);
-        for (unsigned i = 0; i < prefixes; ++i)
-            drop.prefixes[i] = exact.prefixes[i] - prefixOffset;
-        for (unsigned i = 0; i < suffixes; ++i)
-            drop.suffixes[i] = exact.suffixes[i] - suffixOffset;
+        // A t1m item cannot reliably reselect t2m–t4m rows. Let the map
+        // catalog choose the rows once and PD2 roll their actual properties.
+        drop.quality = 2;
+        drop.seed = drop.itemSeed = random();
+        drop.generationFlags = RoguelikeLoot::DropGenerationFlags(false);
         UnitAny* item = createItem(game, &drop, 1);
         if (!item || !Readable(item, sizeof(UnitAny)) || !item->pItemData) {
             error = "native synthetic map item constructor failed"; return false;
         }
         bool resolved = item->dwType == UNIT_ITEM && item->dwTxtFileNo == 737 &&
             item->dwMode == ITEM_MODE_ON_GROUND &&
-            item->pItemData->dwQuality == static_cast<DWORD>(drop.quality) &&
-            ExactAffixes(item, exact);
+            item->pItemData->dwQuality == 2;
+        for (unsigned i = 0; resolved && i < count; ++i)
+            apply(0, nullptr, item, rows[i], 0, 0);
         StatList* modifiers = resolved ? D2COMMON_GetItemPropertyList(item, 0, 0x40) : nullptr;
-        if (!modifiers || !Readable(modifiers, 0x2C) ||
-            modifiers->wStatCount1 > roll.stats.size() ||
-            (modifiers->wStatCount1 &&
-             !Readable(modifiers->pStat, modifiers->wStatCount1 * sizeof(Stat))))
-            resolved = false;
+        resolved = ReadableStatArray(modifiers, roll.stats.size()) && modifiers->wStatCount1;
         if (resolved)
             for (unsigned i = 0; i < modifiers->wStatCount1; ++i) {
                 const Stat& entry = modifiers->pStat[i];
@@ -4702,7 +4727,7 @@ StatList* AllocateZoneResistanceState(void* game, UnitAny* player,
 }
 bool SetZoneResistancePenalty(StatList* state, int penalty,
     std::string& error) {
-    if (!state || penalty >= 0 || !Readable(state, sizeof(StatList))) {
+    if (penalty >= 0 || !ReadableStatArray(state, 256)) {
         error = "invalid native player resistance-state update";
         return false;
     }
@@ -5293,7 +5318,7 @@ bool ApplyExistingZoneResistancePenalty(UnitAny* player, StatList* state,
 }
 bool NormalizeZonePlayerAffixes(UnitAny* player, StatList* state,
     const RoguelikeAffixes::Roll& roll, std::string& error) {
-    if (!state || !Readable(state, sizeof(StatList))) {
+    if (!ReadableStatArray(state, 256)) {
         error = "native player map-affix state is unreadable";
         return false;
     }
@@ -5662,6 +5687,7 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     slot.bossSuperuniqueId = zone.bossSuperuniqueId;
     slot.selectedClassId = zone.classId;
     slot.bossDeathLootPaid = zone.bossDeathLootPaid;
+    slot.bossRewardsPaid = zone.bossRewardsPaid;
     slot.selectedMonsterClasses = zone.monsterClasses;
     slot.selectedMonsterClassCount = zone.monsterClassCount;
     slot.reward = zone.reward;
@@ -9583,7 +9609,7 @@ bool ReadAffixSnapshot(const json& value, RoguelikeAffixes::Roll& roll) {
     for (unsigned i = 0; i < roll.count; ++i) {
         int id;
         if (!SnapshotInteger(
-                json{{"value", value["modifiers"][i]}}, "value", 0, 65535, id))
+                json{{"value", value["modifiers"][i]}}, "value", 0, kZoneAreaAffix, id))
             return false;
         roll.modifiers[i].id = static_cast<unsigned>(id);
     }
@@ -9631,6 +9657,7 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
         {"second_other_shrine", zone.secondOtherShrine},
         {"boss_superunique_id", zone.bossSuperuniqueId},
         {"boss_death_loot_paid", zone.bossDeathLootPaid},
+        {"boss_rewards_paid", zone.bossRewardsPaid},
         {"monster_classes", std::move(monsterClasses)},
         {"test_only", zone.testOnly}, {"cleared", cleared},
         {"chest_settled", std::move(chests)},
@@ -9670,6 +9697,17 @@ bool ReadArmoryRacks(const json& racks, std::array<int, kArmoryRackCount>& remai
         if (balance) remaining[legacy ? i / 2 : i] = -1;
     }
     return true;
+}
+bool ReadBossPayouts(const json& value, Pending::Zone& zone) {
+    const auto trophy = value.find("boss_death_loot_paid");
+    const auto rewards = value.find("boss_rewards_paid");
+    if ((trophy != value.end() && !trophy->is_boolean()) ||
+        (rewards != value.end() && !rewards->is_boolean())) return false;
+    zone.bossDeathLootPaid = trophy != value.end() && trophy->get<bool>();
+    // Older snapshots only recorded scripted payouts, which require the primary's death.
+    zone.bossRewardsPaid = rewards == value.end() ? zone.bossDeathLootPaid : rewards->get<bool>();
+    if (!BossZone(zone.kind)) return !zone.bossDeathLootPaid && !zone.bossRewardsPaid;
+    return !zone.bossDeathLootPaid || RoguelikeBosses::DropsScriptedLootOnDeath(zone.classId);
 }
 bool ReadZoneSnapshot(const json& value, int expectedLevel,
     Pending::Zone& zone, bool& cleared,
@@ -9872,12 +9910,10 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel,
     if (kind == static_cast<int>(Pending::ZoneKind::Forge) &&
         cleared && !zone.forgeCount) return false;
     zone.resumeCleared = cleared;
-    const auto paid = value.find("boss_death_loot_paid");
-    if (paid != value.end() && !paid->is_boolean()) return false;
-    zone.bossDeathLootPaid = paid != value.end() && paid->get<bool>();
-    if (zone.bossDeathLootPaid && (!BossZone(zone.kind) ||
-            !RoguelikeBosses::DropsScriptedLootOnDeath(classId))) return false;
+    if (!ReadBossPayouts(value, zone)) return false;
     if (!ReadAffixSnapshot(value["affixes"], zone.affixes)) return false;
+    if (zone.kind == Pending::ZoneKind::Monster)
+        FilterZoneDrops(zone.affixes, zone.reward);
     if (zone.kind == Pending::ZoneKind::Monster &&
         !ValidOrdinaryDensity(zone)) return false;
     return true;
@@ -10183,6 +10219,7 @@ bool SaveRunSnapshot(void* game, UnitAny* player, std::string& error) {
         zone.reward = slot.reward;
         zone.bossSuperuniqueId = slot.bossSuperuniqueId;
         zone.bossDeathLootPaid = slot.bossDeathLootPaid;
+        zone.bossRewardsPaid = slot.bossRewardsPaid;
         zone.secondOtherShrine = slot.secondOtherShrine;
         zone.testOnly = slot.testOnly;
         zone.legacySummit = slot.legacySummit;
@@ -11652,21 +11689,9 @@ bool RollChoiceZone(void* game, int target, unsigned progressed,
     }
     RoguelikeAffixes::Roll affixes{};
     if (kind == Pending::ZoneKind::Monster) {
-        bool resolved = false;
-        for (unsigned attempt = 0; attempt < 12; ++attempt) {
-            affixes = RoguelikeAffixes::Generate(
-                progressed, mapCatalog.data(), mapCatalogCount, random);
-            if (affixes.quality != RoguelikeAffixes::Quality::Normal && !affixes.count)
-                continue;
-            error.clear();
-            if (ResolveMapRoll(game, runPlayer, progressed, random, affixes, error)) {
-                resolved = true;
-                break;
-            }
-            if (error != "native map item did not materialize all affix stats")
-                break;
-        }
-        if (!resolved) return false;
+        affixes = RoguelikeAffixes::Generate(
+            progressed, mapCatalog.data(), mapCatalogCount, random);
+        if (!ResolveMapRoll(game, runPlayer, progressed, random, affixes, error)) return false;
     }
     const bool natural = kind == Pending::ZoneKind::Monster;
     if (natural && (!naturalEncounter.count ||
@@ -11699,6 +11724,7 @@ bool RollChoiceZone(void* game, int target, unsigned progressed,
             0, RoguelikeLoot::kBasisPoints - 1);
         reward = RoguelikeLoot::RewardFocusForRoll(
             available.data(), availableCount, roll(random));
+        FilterZoneDrops(affixes, reward);
     }
     BYTE otherShrine = 0, secondOtherShrine = 0;
     if (kind == Pending::ZoneKind::Shrine) {
@@ -12234,6 +12260,7 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
                 !BossZone(choice->zoneJob->kind)) return false;
             newZone = *choice->zoneJob;
             newZone.reward = rewardFocus;
+            FilterZoneDrops(newZone.affixes, rewardFocus);
             if (!RewardFocusAvailable(newZone, rewardFocus, random))
                 return false;
         } else {
@@ -12402,19 +12429,29 @@ KillLootClaim ClaimKillLoot(DWORD unitId) {
     }
     return KillLootClaim::Full;
 }
-void DropBossReward(void* game, UnitAny* player, UnitAny* boss, int itemLevel) {
+void DropBossReward(void* game, UnitAny* player, UnitAny* boss, int itemLevel, ZoneSlot& zone) {
+    // A partially cleared encounter can respawn its primary on resume.
+    if (zone.bossRewardsPaid) return;
+    zone.bossRewardsPaid = true;
     const int playerLevel = MarketCharacterLevel();
-    const DWORD seed = GetTickCount() ^ (boss->dwUnitId * 2654435761u);
-    const auto spawn = [&](int quality) {
-        return DropRunReward(game, player, itemLevel, playerLevel, quality, false,
-            seed, false, boss, RoguelikeLoot::BaseKind::Equipment, 0, true);
-    };
-    const bool unique = EquipmentQualityRoll(seed ^ 0x85ebca6bu) <
-        RoguelikeLoot::WithMagicFind(2500, RunMagicFind(player));
-    json result = spawn(unique ? 7 : 6);
-    if (unique && result.value("error", "") == "no compiled level-eligible reward base and quality")
-        result = spawn(6);
-    if (!result.value("ok", false)) ReportRunDropFailure(game, player, result);
+    const unsigned uniqueChance = RoguelikeLoot::BossUniqueChance(RunMagicFind(player));
+    // Separate from the same kill's Talisman and ordinary loot streams.
+    std::minstd_rand random(GetTickCount() ^ (boss->dwUnitId * 2654435761u) ^ 0x63d83595u);
+    const unsigned count = std::uniform_int_distribution<unsigned>(
+        1, RoguelikeLoot::kBossMaximumRewards)(random);
+    for (unsigned i = 0; i < count && runError.empty(); ++i) {
+        const DWORD seed = static_cast<DWORD>(random()) ^ 0x9e3779b9u;
+        const auto spawn = [&](int quality) {
+            return DropRunReward(game, player, itemLevel, playerLevel, quality, false,
+                seed, false, boss, RoguelikeLoot::BaseKind::Equipment, 0, true);
+        };
+        const bool unique = EquipmentQualityRoll(seed ^ 0x85ebca6bu) < uniqueChance;
+        json result = spawn(unique ? 7 : 6);
+        if (unique && result.value("error", "") == "no compiled level-eligible reward base and quality")
+            result = spawn(6);
+        if (!result.value("ok", false)) ReportRunDropFailure(game, player, result);
+        zone.bossRewards.push_back(std::move(result));
+    }
 }
 // The 0x15 callback is the client-to-server chat receiver, not a sender.
 // Transfer the latest server census to the client frame's chat printer.
@@ -12585,7 +12622,7 @@ void OnNaturalKill(void* game, UnitAny* defender) {
     DropMonsterLoot(game, runPlayer, defender, itemLevel, zoneSlots[level], designatedBoss);
     if (!runError.empty()) return;
     if (BossZone(zoneSlots[level].kind) && designatedBoss)
-        DropBossReward(game, runPlayer, defender, itemLevel);
+        DropBossReward(game, runPlayer, defender, itemLevel, zoneSlots[level]);
     if (!runError.empty()) return;
     TryCompleteClear(game, level);
 }

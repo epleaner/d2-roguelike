@@ -50,6 +50,16 @@ struct Candidate {
     bool prefix;
 };
 
+// S14 group 318 consists only of monster weapon, armor and crafting drops.
+// Equipment retains the native gear roll; the other focuses replace it.
+inline bool CompatibleDropStat(unsigned stat, bool equipment) noexcept {
+    switch (stat) {
+    case 495: case 496: return equipment;
+    case 494: case 497: case 502: case 506: return false;
+    default: return true;
+    }
+}
+
 struct Modifier { unsigned id = 0; };
 struct NativeStat {
     unsigned mapStat = 0;
@@ -68,6 +78,22 @@ struct Roll {
     int magicFind = 0;
     int monsterHealthPercent = 0;
 };
+// A reward Edict or old save may carry the previous focus's modifier.
+// Drop-only rows have no density, level, MF or combat effects to recompute.
+template<class IsDropRow>
+void FilterDropModifiers(Roll& roll, bool equipment, IsDropRow isDropRow) {
+    const auto last = roll.stats.begin() + roll.statCount;
+    const auto stats = std::remove_if(roll.stats.begin(), last,
+        [&](const NativeStat& stat) { return !CompatibleDropStat(stat.mapStat, equipment); });
+    if (stats == last) return;
+    roll.statCount = static_cast<unsigned>(stats - roll.stats.begin());
+    const auto end = roll.modifiers.begin() + roll.count;
+    const auto kept = std::remove_if(roll.modifiers.begin(), end,
+        [&](Modifier mod) { return isDropRow(mod.id); });
+    roll.count = static_cast<unsigned>(kept - roll.modifiers.begin());
+    if (!roll.count && !roll.statCount) roll.quality = Quality::Normal;
+}
+
 // S14 Patch #2 retains map-stat IDs 503 and 187; the S13-derived categories
 // 2006/2008 still require native S14 consumer verification.
 inline constexpr NativeStat kWarlordMapCorruption{503, 0, 2006, 100};
