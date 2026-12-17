@@ -74,6 +74,20 @@ struct Roll {
     int magicFind = 0;
     int monsterHealthPercent = 0;
 };
+// Count one representative stat per compound modifier (e.g. attack/cast
+// speed and all-resistance penalties), never the label color or player buffs.
+constexpr unsigned DangerStrength(const NativeStat& stat) {
+    const unsigned id = stat.mapStat;
+    if ((id >= 410 && id <= 413) || id == 428)
+        return stat.value < 0 ? 6u : 0u;
+    if (id == 437 || id == 470 || id == 498 || id == 499)
+        return 10; // Dolls, Souls, extra boss, Minions of Destruction.
+    const bool threat = (id >= 388 && id <= 392) || id == 405 ||
+        id == 407 || id == 408 || id == 426 || id == 427 ||
+        (id >= 432 && id <= 436);
+    if (!threat || stat.value <= 0) return 0;
+    return 3u + (std::min)(unsigned(stat.value), 100u) / 15u;
+}
 inline void ApplyRewardFocus(Roll& roll, RoguelikeLoot::RewardFocus focus,
     unsigned depth, bool maxLevel) {
     unsigned strength = 0;
@@ -112,6 +126,7 @@ inline void ApplyRewardFocus(Roll& roll, RoguelikeLoot::RewardFocus focus,
     unsigned active = 0;
     for (unsigned i = 0; i < total; ++i) {
         if (!keep(roll.stats[i])) continue;
+        strength += DangerStrength(roll.stats[i]);
         if (i != active) std::swap(roll.stats[i], roll.stats[active]);
         ++active;
     }

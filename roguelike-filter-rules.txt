@@ -3,6 +3,25 @@
 // Do not use this snippet as a standalone filter: it would not retain your other rules.
 // %NAME% keeps each item's normal name; no %CONTINUE% means later hide rules cannot override it.
 
+// Tome and all sixteen inscription choices
+ItemDisplay[rmt]: %NAME% // Tome of Rememberance
+ItemDisplay[fg1]: %NAME% // Magic Find
+ItemDisplay[fg2]: %NAME% // Experience
+ItemDisplay[fg3]: %NAME% // All Attributes
+ItemDisplay[fg4]: %NAME% // Maximum Life
+ItemDisplay[fg5]: %NAME% // Maximum Mana
+ItemDisplay[fg6]: %NAME% // Faster Cast Rate
+ItemDisplay[fg7]: %NAME% // Increased Attack Speed
+ItemDisplay[fg8]: %NAME% // Faster Run Walk
+ItemDisplay[fg9]: %NAME% // Faster Hit Recovery
+ItemDisplay[fga]: %NAME% // Physical Damage Reduction
+ItemDisplay[fgb]: %NAME% // Bonus Attack Rating
+ItemDisplay[fgc]: %NAME% // Life Stolen
+ItemDisplay[fgd]: %NAME% // Mana Stolen
+ItemDisplay[fge]: %NAME% // All Resistances
+ItemDisplay[fgf]: %NAME% // Life and Mana After Each Kill
+ItemDisplay[fgg]: %NAME% // All Skills
+
 // Talisman: general portal reroll
 ItemDisplay[rrl]: %NAME% // Talisman of Transmutation
 

@@ -217,7 +217,7 @@ DWORD TreasureFallenRewardCode(int itemLevel, std::minstd_rand& random) {
         return ItemTypeCode('r', char('0' + rune / 10), char('0' + rune % 10), ' ');
     }
     if (roll < 66) return ItemTypeCode('j','e','w',' ');
-    if (roll < 80) return ItemTypeCode('l','p','p',' ');
+    if (roll < 74) return ItemTypeCode('l','p','p',' ');
     if (roll < 88) return ItemTypeCode('i','m','r','n');
     using C = MerchantQuality::Category;
     constexpr std::array<C, 7> recipes{{C::CraftBlood, C::CraftCaster, C::CraftHitpower,

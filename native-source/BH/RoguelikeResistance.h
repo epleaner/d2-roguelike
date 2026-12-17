@@ -7,8 +7,10 @@ constexpr int kNightmarePenalty = -40;
 constexpr int kHellPenalty = -100;
 
 constexpr int RunPenalty(int depth) noexcept {
-    return depth >= 60 ? kHellPenalty :
-        depth >= 40 ? kNightmarePenalty : kNormalPenalty;
+    // Two points per floor, centered on the old difficulty transitions.
+    if (depth <= 30) return kNormalPenalty;
+    if (depth >= 80) return kHellPenalty;
+    return -2 * (depth - 30);
 }
 
 constexpr int DifficultyPenalty(int difficulty) noexcept {

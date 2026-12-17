@@ -2,7 +2,9 @@
 
 #include <cstdint>
 #include <array>
+#include <bitset>
 #include <climits>
+#include <string_view>
 
 namespace RoguelikeLoot {
 constexpr std::uint32_t kBasisPoints = 10000;
@@ -32,17 +34,36 @@ constexpr unsigned WithMagicFind(unsigned chance, int magicFind) noexcept {
 constexpr int EquipmentDropQuality(int depth, std::uint32_t roll,
     int magicFind = 0, unsigned rewardBonusBP = 0) noexcept {
     const unsigned steps = depth < 1 ? 0u : depth > 46 ? 45u : unsigned(depth - 1);
-    const unsigned baseRare = 1000u + 100u * steps;
+    const unsigned baseRare = 3800u + 2200u * steps / 45u;
     // Map points upgrade magic rolls to rare, after the usual MF adjustment.
     const unsigned rare = (baseRare + WithMagicFind(baseRare, magicFind)) / 2 + rewardBonusBP;
-    const unsigned normal = 3500u - 2500u * steps / 45u;
+    const unsigned normal = 3000u - 2600u * steps / 45u;
     return roll < rare ? 6 : roll < kBasisPoints - normal ? 4 : 2;
 }
 constexpr std::uint32_t DropGenerationFlags(bool forceSockets) noexcept {
     return kDropFlagNeverEthereal |
         (forceSockets ? kDropFlagAlwaysSockets : kDropFlagNoSockets);
 }
-constexpr std::uint32_t kNormalSocketDifficultyCap = 3;
+// The run stays on Normal. Progress the reward cap independently of difficulty.
+constexpr unsigned RewardSocketCap(int itemLevel) noexcept {
+    if (itemLevel <= 25) return 3;
+    if (itemLevel <= 40) return 4;
+    return itemLevel < 65 ? 5 : 6;
+}
+// Only weight rows that already passed the socket and level gates.
+constexpr unsigned SocketBaseTickets(int level, unsigned maximum, std::string_view type) noexcept {
+    if (level <= 25) {
+        const bool bow = type == "bow " || type.substr(0, type.find('\0')) == "bow";
+        return type == "tors" || type == "staf" || bow || type == "xbow" ? 2 : 1;
+    }
+    if (maximum < 4) return 1;
+    return type == "mace" || type == "shie" || type == "staf" ? 3 : 1;
+}
+constexpr unsigned RewardSocketCount(int level, unsigned maximum, std::uint32_t roll) noexcept {
+    if (maximum <= 2) return maximum;
+    if (level <= 25) return roll % 5 == 0 ? 3 : 2;
+    return 2 + roll % (maximum - 1);
+}
 constexpr unsigned ScaledTier(int level, unsigned tierCount,
     std::uint32_t roll) noexcept {
     if (!tierCount) return 0;
@@ -65,14 +86,14 @@ constexpr unsigned SocketablesGemTier(int depth, std::uint32_t roll) noexcept {
 constexpr std::array<unsigned, 33> RuneTickets(bool specialist) noexcept {
     struct Band { unsigned lastRank, ordinary, boosted; };
     constexpr Band bands[] = {
-        {10, 3000, 2200}, // El–Thul
-        {15, 2500, 2300}, // Amn–Hel
-        {20, 2400, 2600}, // Io–Lem
-        {23, 1400, 1800}, // Pul–Mal
-        {25,  500,  700}, // Ist–Gul
-        {27,  140,  280}, // Vex–Ohm
-        {29,   45,   90}, // Lo–Sur
-        {31,   13,   26}, // Ber–Jah
+        {10, 2500, 1500}, // El–Thul
+        {15, 2000, 1500}, // Amn–Hel
+        {20, 2200, 1800}, // Io–Lem
+        {23, 1500, 1800}, // Pul–Mal
+        {25,  800, 1200}, // Ist–Gul
+        {27,  618, 1386}, // Vex–Ohm
+        {29,  300,  670}, // Lo–Sur
+        {31,   80,  140}, // Ber–Jah
         {33,    2,    4}, // Cham–Zod
     };
     std::array<unsigned, 33> tickets{};
@@ -104,16 +125,31 @@ constexpr unsigned WeightedRuneTier(unsigned ceiling, std::uint32_t selectionRol
     }
     return ceiling;
 }
+// Bring the starter band forward without advancing Amn or later ranks.
+constexpr unsigned StarterRuneCeiling(int level, std::uint32_t roll, unsigned normal) noexcept {
+    if (level <= 5 || normal >= 9) return normal;
+    const unsigned starter = ScaledTier(5 + 2 * (level - 5), 33, roll);
+    if (starter >= 9) return 9;
+    return starter > normal ? starter : normal;
+}
+// Double progression after 65 through Jah only. Cham and Zod keep their
+// original unlocks, including the specialist's one-rank advantage.
+constexpr unsigned RuneCeiling(int level, std::uint32_t roll, bool specialist) noexcept {
+    const unsigned normal = ScaledTier(level, 33, roll) + unsigned(specialist);
+    if (normal >= 30) return normal < 33 ? normal : 32;
+    if (level <= 65) return StarterRuneCeiling(level, roll, normal);
+    const unsigned accelerated = ScaledTier(65 + 2 * (level - 65), 33, roll) + unsigned(specialist);
+    return accelerated < 30 ? accelerated : 30;
+}
 constexpr unsigned RuneTierForRoll(int level, std::uint32_t ceilingRoll,
     std::uint32_t selectionRoll, const RuneBases* bases = nullptr) noexcept {
-    return WeightedRuneTier(ScaledTier(level, 33, ceilingRoll), selectionRoll,
+    return WeightedRuneTier(RuneCeiling(level, ceilingRoll, false), selectionRoll,
         kRuneTickets, bases);
 }
 constexpr unsigned SocketablesRuneTierForRoll(int itemLevel,
     std::uint32_t ceilingRoll, std::uint32_t selectionRoll,
     const RuneBases* bases = nullptr) noexcept {
-    const unsigned ceiling = ScaledTier(itemLevel, 33, ceilingRoll);
-    return WeightedRuneTier(ceiling < 32 ? ceiling + 1 : 32, selectionRoll,
+    return WeightedRuneTier(RuneCeiling(itemLevel, ceilingRoll, true), selectionRoll,
         kSpecialistRuneTickets, bases);
 }
 constexpr unsigned CharmSizeForRewardIndex(unsigned index) noexcept {
@@ -124,12 +160,12 @@ constexpr unsigned SocketTypeMaximum(int itemLevel, unsigned maxAt1,
     return itemLevel <= 25 ? maxAt1 : itemLevel <= 40 ? maxAt25 : maxAt40;
 }
 constexpr unsigned MaximumSockets(unsigned baseMaximum,
-    unsigned itemTypeMaximum, unsigned difficultyMaximum,
+    unsigned itemTypeMaximum, unsigned rewardMaximum,
     unsigned inventoryArea) noexcept {
     const unsigned typeLimit = baseMaximum < itemTypeMaximum ?
         baseMaximum : itemTypeMaximum;
-    const unsigned nativeLimit = typeLimit < difficultyMaximum ?
-        typeLimit : difficultyMaximum;
+    const unsigned nativeLimit = typeLimit < rewardMaximum ?
+        typeLimit : rewardMaximum;
     return nativeLimit < inventoryArea ? nativeLimit : inventoryArea;
 }
 constexpr int RewardItemLevel(int monsterLevel, int zoneDepth,
@@ -137,12 +173,12 @@ constexpr int RewardItemLevel(int monsterLevel, int zoneDepth,
     return testZone && zoneDepth >= 1 && zoneDepth <= 99 ?
         zoneDepth : monsterLevel;
 }
-// Treasure slots: unique 3%, set 5%, rare 32%, magic 30%, rune 30%.
+// Move named-item probability into ordinary rares, not extra slots.
 enum class ChestReward : std::uint8_t { Unique, Set, Rare, Magic, Rune };
 constexpr ChestReward ChestRewardForRoll(std::uint32_t roll) noexcept {
     const unsigned sample = roll % kBasisPoints;
-    if (sample < 300) return ChestReward::Unique;
-    if (sample < 800) return ChestReward::Set;
+    if (sample < 100) return ChestReward::Unique;
+    if (sample < 300) return ChestReward::Set;
     if (sample < 4000) return ChestReward::Rare;
     return sample < 7000 ? ChestReward::Magic : ChestReward::Rune;
 }
@@ -161,19 +197,21 @@ constexpr int ChestGoldMinimum(int runDepth) noexcept {
 enum class ChestReroll : std::uint8_t { None, Talisman, Edict };
 constexpr ChestReroll ChestRerollForRoll(std::uint32_t roll) noexcept {
     const auto sample = roll % kBasisPoints;
-    return sample < 400 ? ChestReroll::Talisman :
-        sample < 1400 ? ChestReroll::Edict : ChestReroll::None;
+    return sample < 1000 ? ChestReroll::Talisman :
+        sample < 4000 ? ChestReroll::Edict : ChestReroll::None;
 }
-constexpr unsigned kBossMaximumRewards = 3;
-constexpr unsigned kMirrorOneIn = 10000;
-constexpr unsigned kVialOneIn = 1000;
+constexpr unsigned kBossMaximumRewards = 2;
+constexpr unsigned kMirrorOneIn = 670;
+constexpr unsigned kVialOneIn = 650;
 constexpr int kMirrorBossDepth = 65;
 constexpr unsigned BossUniqueChance(int magicFind) noexcept {
     return WithMagicFind(2500, magicFind);
 }
 constexpr bool BossDropsTalisman(std::uint32_t roll) noexcept {
-    return roll < 2500;
+    return roll < 4000;
 }
+constexpr int kBossShardMinimum = 2;
+constexpr int kBossShardMaximum = 4;
 constexpr unsigned kSanctuaryMaximumRejuvenations = 10;
 constexpr unsigned kMaximumChestRewardIds = kSanctuaryMaximumRejuvenations;
 // Shard stack, scroll, and Vial can all accompany the first claim.
@@ -199,6 +237,30 @@ constexpr bool RewardBaseLevelsEligible(int baseLevel, int requiredLevel,
         (!starter || requiredLevel <= playerLevel);
 }
 enum class NamedRewardSource : std::uint8_t { Other, Dedicated, PremiumBoss };
+// One bit per compiled SetItems row, not per base (or inventory slot).
+using SetDiscoveries = std::bitset<32768>;
+
+constexpr unsigned NamedLevelWeight(int depth, int baseLevel, int rowLevel) noexcept {
+    const int level = baseLevel > rowLevel ? baseLevel : rowLevel;
+    const int age = depth - level;
+    // Concentrate late rolls near first eligibility, not the final room.
+    if (level >= 65 && age < 5) return 300;
+    if (age <= 10) return 100;
+    if (age <= 20) return 75;
+    if (age <= 30) return 40;
+    return age <= 40 ? 15 : 5;
+}
+
+// S14 UniqueItems index keys, not localized labels or shared base codes.
+constexpr unsigned UniqueChaseWeight(std::string_view name) noexcept {
+    name = name.substr(0, name.find('\0'));
+    if (name == "Tyrael's Might") return 1;
+    if (name == "Windforce" || name == "Griffon's Eye" || name == "Deaths's Web" ||
+        name == "Arachnid Mesh" || name == "Frozen Sorrow" || name == "Doom's Finger")
+        return 5;
+    if (name == "Harlequin Crest") return 7;
+    return 10;
+}
 // Level zero is reserved for quest rows. Dedicated drops may precede equip level.
 constexpr bool RewardNamedLevelsEligible(int rowLevel, int requiredLevel,
     int itemLevel, int playerLevel, bool dedicatedReward) noexcept {
@@ -210,11 +272,20 @@ constexpr bool MaterialBaseLevelEligible(int baseLevel, int itemLevel,
     bool rune) noexcept {
     return rune || baseLevel <= itemLevel;
 }
-// Preserve the preferred 10-level band without exceeding available base tiers.
+// Sparse armor families compete with dozens of weapon bases. Reweight
+// existing ordinary rares, never named rows or the number of drops.
+constexpr unsigned OrdinaryBaseTickets(int quality, int itemLevel, std::string_view type) noexcept {
+    if (quality != 6 || itemLevel > 45) return 1;
+    if (type == "ring") return 2;
+    if (type == "boot" || type == "glov" || type == "belt")
+        return itemLevel <= 30 ? 4 : 2;
+    return 1;
+}
+// Keep the elite band open once item levels outgrow the S14 base table.
 constexpr int RewardBaseLevelFloor(int itemLevel,
     int highestEligibleBaseLevel, bool equipment, bool starter) noexcept {
     if (!equipment || starter || itemLevel <= 11) return 0;
-    const int preferred = itemLevel - 10;
+    const int preferred = itemLevel >= 85 ? 75 : itemLevel - 10;
     return highestEligibleBaseLevel >= 0 &&
             highestEligibleBaseLevel < preferred ?
         highestEligibleBaseLevel : preferred;
@@ -360,9 +431,9 @@ enum class RewardFocus : std::uint8_t {
 };
 constexpr unsigned FocusChanceBase(RewardFocus focus) noexcept {
     switch (focus) {
-    case RewardFocus::Unique: return 250;
-    case RewardFocus::Set: return 400;
-    case RewardFocus::Jewelry: return 600;
+    case RewardFocus::Unique: return 1000;
+    case RewardFocus::Set: return 1400;
+    case RewardFocus::Jewelry: return 1000;
     case RewardFocus::Charms: return 800;
     default: return kBasisPoints;
     }
@@ -374,32 +445,55 @@ constexpr unsigned MapRewardBonusBP(RewardFocus focus, unsigned strength) noexce
         focus == RewardFocus::Socketables ? 300u : FocusChanceBase(focus) / 5;
     return static_cast<unsigned>(std::uint64_t(ceiling) * strength / (10ull + strength));
 }
-constexpr unsigned RewardFocusWeight(RewardFocus focus) noexcept {
-    return focus == RewardFocus::Unique || focus == RewardFocus::Set ? 1u : 12u;
+constexpr unsigned RewardFocusWeight(RewardFocus focus, unsigned depth) noexcept {
+    if (focus == RewardFocus::Unique) return 5 + depth / 20;
+    if (focus == RewardFocus::Set) return 7;
+    return 12;
 }
 constexpr bool SparseFocus(RewardFocus focus) noexcept {
     return focus == RewardFocus::Unique || focus == RewardFocus::Set ||
            focus == RewardFocus::Jewelry || focus == RewardFocus::Charms;
 }
+// Share the whole zone's budget equally. Each band adds its marginal rate
+// above the next band, so the multiplier changes smoothly with population.
+// Zero is reserved for unscaled clear and boss payouts.
+constexpr unsigned ZoneLootScaleBP(unsigned population) noexcept {
+    if (!population) return 0;
+    const auto capped = [population](unsigned limit) {
+        return population < limit ? population : limit;
+    };
+    const unsigned premium = 2500 * capped(15) + 4000 * capped(25) +
+        2500 * capped(40) + 1500 * capped(60);
+    return 2000 + premium / population;
+}
+constexpr unsigned KillFocusBase(RewardFocus focus, unsigned depth) noexcept {
+    if (focus == RewardFocus::Unique) {
+        // A shallower opening ramp joins the original curve at depth 47.
+        return depth < 47 ? 1790 + 9 * depth : 1178 + 22 * depth;
+    }
+    if (focus == RewardFocus::Set) return 2150;
+    return focus == RewardFocus::Jewelry ? 850 : 700;
+}
 // One attempt per enemy (and one on clear), never one per planned gear slot.
 constexpr unsigned FocusChance(RewardFocus focus, int magicFind,
-    unsigned rewardBonusBP = 0) noexcept {
+    unsigned rewardBonusBP = 0, unsigned scaleBP = 0, unsigned depth = 1) noexcept {
     if (!SparseFocus(focus)) return kBasisPoints;
-    const unsigned base = FocusChanceBase(focus);
+    const unsigned base = scaleBP ? KillFocusBase(focus, depth) * scaleBP / kBasisPoints :
+        FocusChanceBase(focus);
     const bool named = focus == RewardFocus::Unique || focus == RewardFocus::Set;
     return (named ? WithMagicFind(base, magicFind) : base) + rewardBonusBP;
 }
 constexpr RewardFocus RewardFocusForRoll(const RewardFocus* available,
-    unsigned count, std::uint32_t roll) noexcept {
+    unsigned count, std::uint32_t roll, unsigned depth = 1) noexcept {
     if (!available || !count || count > 6) return RewardFocus::Equipment;
     unsigned totalWeight = 0;
     for (unsigned i = 0; i < count; ++i)
-        totalWeight += RewardFocusWeight(available[i]);
+        totalWeight += RewardFocusWeight(available[i], depth);
     const unsigned sample = roll < kBasisPoints ? roll : kBasisPoints - 1;
     unsigned selected = static_cast<unsigned>(
         std::uint64_t(sample) * totalWeight / kBasisPoints);
     for (unsigned i = 0; i < count; ++i) {
-        const unsigned weight = RewardFocusWeight(available[i]);
+        const unsigned weight = RewardFocusWeight(available[i], depth);
         if (selected < weight) return available[i];
         selected -= weight;
     }
@@ -429,15 +523,21 @@ constexpr int RewardQualityAttempt(int requested, unsigned attempt,
 }
 enum class BaseKind : std::uint8_t { Equipment, Jewelry, Charm, Jewel };
 
+constexpr int JewelryQuality(unsigned progress, unsigned roll, int magicFind) noexcept {
+    const unsigned unique = WithMagicFind(15 * (progress < 40 ? progress : 40), magicFind);
+    if (roll < unique) return 7;
+    const unsigned named = unique + WithMagicFind(150 * progress / 59, magicFind);
+    if (roll < named) return 5;
+    return roll < named + WithMagicFind(4500 + 1000 * progress / 59, magicFind) ? 6 : 4;
+}
 constexpr int AccessoryQuality(BaseKind kind, int level, unsigned roll, int magicFind) noexcept {
     const unsigned progress = level <= 1 ? 0 : level >= 60 ? 59 : unsigned(level - 1);
+    if (kind == BaseKind::Jewelry) return JewelryQuality(progress, roll, magicFind);
+    if (kind == BaseKind::Charm)
+        return roll < WithMagicFind(300 * progress / 59, magicFind) ? 7 : 4;
     const unsigned unique = WithMagicFind(100 * progress / 59, magicFind);
     if (roll < unique) return 7;
-    if (kind == BaseKind::Charm) return 4;
-    const unsigned named = unique + (kind == BaseKind::Jewelry ?
-        WithMagicFind(150 * progress / 59, magicFind) : 0);
-    if (roll < named) return 5;
-    return roll < named + WithMagicFind(500 + 3000 * progress / 59, magicFind) ? 6 : 4;
+    return roll < unique + WithMagicFind(500 + 3000 * progress / 59, magicFind) ? 6 : 4;
 }
 
 constexpr bool RewardSpecialBaseCode(const char* code,
@@ -468,8 +568,14 @@ constexpr bool IsFocusedGearDrop(DropKind kind) noexcept {
         kind == DropKind::Socketable;
 }
 
-constexpr bool KeepFocusedGearRoll(std::uint32_t roll) noexcept {
-    return roll % 4u == 0;
+constexpr unsigned GearChance(DropKind kind, unsigned scaleBP) noexcept {
+    if (!scaleBP) return 2500;
+    // The material group carries the specialist rune, gem and jewel rolls.
+    const unsigned base = kind == DropKind::Socketable ? 2750 : 2200;
+    return base * scaleBP / kBasisPoints;
+}
+constexpr bool KeepFocusedGearRoll(std::uint32_t roll, DropKind kind, unsigned scaleBP) noexcept {
+    return roll % kBasisPoints < GearChance(kind, scaleBP);
 }
 
 struct DropGroup {

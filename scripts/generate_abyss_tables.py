@@ -15,7 +15,7 @@ def generate(source: Path | io.BytesIO, version: str) -> bytes:
         root = Path(directory)
         with zipfile.ZipFile(source) as archive:
             for header in ("RoguelikeProgression.h", "RoguelikeMonsterScaling.h",
-                           "RoguelikeLoot.h", "MerchantQuality.h"):
+                           "RoguelikeLoot.h", "RoguelikeBosses.h"):
                 (root / header).write_bytes(archive.read("BH/" + header))
         executable = root / "abyss-tables.exe"
         compiler = os.environ.get("CXX", "c++")

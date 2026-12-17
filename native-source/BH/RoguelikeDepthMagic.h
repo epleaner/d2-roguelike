@@ -12,58 +12,67 @@ struct Effect {
     unsigned affixId;
     unsigned statId;
     unsigned perDepth;
-    unsigned maxDepth;
+    unsigned divisor;
     unsigned equipmentSlots;
     const wchar_t* tooltip;
     unsigned charmBit;
     unsigned charmStatId;
-    unsigned divisor = 1;
-    bool tomeIntrinsic = false;
     std::array<unsigned, 3> extraStats{};
+    unsigned base = 0;
+    unsigned extraDivisor = divisor;
+    unsigned startsAt = 1;
 };
 
 // Slot numbers match the engine's BodyLocation values. Affix-capable effects
 // need authenticated statless TXT rows; all target stats must be native-verified.
 constexpr unsigned kJewelryAndBoots =
     (1u << 2) | (1u << 6) | (1u << 7) | (1u << 9);
-inline constexpr std::array<Effect, 14> kEffects{{
-    {AffixSide::Suffix, 748, 80, 1, 99, kJewelryAndBoots,
+// One entry per ForgeEffect, in saved choice/token order. Each inscription
+// has one marker even if several stats scale from it.
+inline constexpr std::array<Effect, 16> kEffects{{
+    {AffixSide::Suffix, 748, 80, 1, 1, kJewelryAndBoots,
         L"Magic Find", 1u, 324u},
-    {AffixSide::Prefix, 1713, 85, 1, 99, kJewelryAndBoots,
+    {AffixSide::Prefix, 1713, 85, 1, 1, kJewelryAndBoots,
         L"Experience Gained", 2u, 251u},
-    {AffixSide::Suffix, 0, 39, 1, 60, 0,
-        L"All Resistances", 0, 0, 2, true, {41, 43, 45}},
-    {AffixSide::Suffix, 0, 0, 3, 60, 0,
-        L"All Attributes", 2u, 324u, 20, false, {1, 2, 3}},
-    {AffixSide::Suffix, 0, 76, 1, 60, 0,
-        L"Maximum Life", 4u, 324u, 4},
-    {AffixSide::Suffix, 0, 77, 1, 60, 0,
-        L"Maximum Mana", 8u, 324u, 4},
-    {AffixSide::Suffix, 0, 105, 1, 60, 0,
-        L"Faster Cast Rate", 1u, 251u, 4},
-    {AffixSide::Suffix, 0, 93, 1, 60, 0,
-        L"Increased Attack Speed", 4u, 251u, 4},
-    {AffixSide::Suffix, 0, 96, 1, 60, 0,
-        L"Faster Run/Walk", 1u, 482u, 4},
-    {AffixSide::Suffix, 0, 99, 2, 60, 0,
-        L"Faster Hit Recovery", 2u, 482u, 5},
-    {AffixSide::Suffix, 0, 36, 1, 60, 0,
-        L"Physical Damage Reduced", 4u, 482u, 20},
-    {AffixSide::Suffix, 0, 119, 1, 60, 0,
-        L"Attack Rating", 1u, 492u, 2},
-    {AffixSide::Suffix, 0, 60, 1, 60, 0,
-        L"Life Stolen per Hit", 2u, 492u, 20},
-    {AffixSide::Suffix, 0, 62, 1, 60, 0,
-        L"Mana Stolen per Hit", 4u, 492u, 20},
+    {AffixSide::Suffix, 0, 0, 3, 20, 0,
+        L"All Attributes", 2u, 324u, {1, 2, 3}},
+    {AffixSide::Suffix, 0, 76, 1, 4, 0,
+        L"Maximum Life", 4u, 324u},
+    {AffixSide::Suffix, 0, 77, 1, 4, 0,
+        L"Maximum Mana", 8u, 324u},
+    {AffixSide::Suffix, 0, 105, 1, 4, 0,
+        L"Faster Cast Rate", 1u, 251u},
+    {AffixSide::Suffix, 0, 93, 1, 4, 0,
+        L"Increased Attack Speed", 4u, 251u},
+    {AffixSide::Suffix, 0, 96, 1, 4, 0,
+        L"Faster Run/Walk", 1u, 482u},
+    {AffixSide::Suffix, 0, 99, 2, 5, 0,
+        L"Faster Hit Recovery", 2u, 482u},
+    {AffixSide::Suffix, 0, 36, 1, 20, 0,
+        L"Physical Damage Reduced", 4u, 482u},
+    {AffixSide::Suffix, 0, 119, 1, 2, 0,
+        L"Attack Rating", 1u, 492u},
+    {AffixSide::Suffix, 0, 60, 1, 20, 0,
+        L"Life Stolen per Hit", 2u, 492u},
+    {AffixSide::Suffix, 0, 62, 1, 20, 0,
+        L"Mana Stolen per Hit", 4u, 492u},
+    {AffixSide::Suffix, 0, 39, 1, 2, 0,
+        L"All Resistances", 1u, 140u, {41, 43, 45}},
+    {AffixSide::Suffix, 0, 86, 1, 10, 0,
+        L"Life and Mana After Each Kill", 2u, 140u, {138}, 1, 20},
+    {AffixSide::Suffix, 0, 127, 1, 33, 0,
+        L"All Skills", 4u, 140u, {}, 1, 33, 5},
 }};
 
 // Marker signatures are independent per stat bank.
+inline constexpr unsigned kTomeBankIds[] = {324u, 251u, 482u, 492u, 140u};
 constexpr unsigned kCharmSignature = 16u;
 constexpr unsigned kCharmCapacityMask = 15u;
 constexpr unsigned kLegacyCharmStatId = 324u;
 constexpr unsigned kLegacyCharmBits = 3u;
 constexpr unsigned BankCapacityMask(unsigned statId) {
-    if (statId == 251u || statId == 482u || statId == 492u) return 7u;
+    if (statId == 251u || statId == 482u || statId == 492u || statId == 140u)
+        return 7u;
     return kCharmCapacityMask;
 }
 constexpr int BankSignature(unsigned statId) {
@@ -72,7 +81,7 @@ constexpr int BankSignature(unsigned statId) {
 constexpr unsigned RegisteredCharmBits(unsigned statId) {
     unsigned bits = 0;
     for (const Effect& effect : kEffects)
-        if (!effect.tomeIntrinsic && effect.charmStatId == statId)
+        if (effect.charmStatId == statId)
             bits |= effect.charmBit;
     return bits;
 }
@@ -87,6 +96,20 @@ constexpr unsigned BankMask(unsigned statId, int value) {
 }
 constexpr unsigned LegacyCharmMask(int value) {
     return DecodeMask(value, static_cast<int>(kCharmSignature), kLegacyCharmBits);
+}
+
+using Inscriptions = std::array<bool, kEffects.size()>;
+template <class ReadStat>
+Inscriptions ReadTome(ReadStat read) {
+    Inscriptions active{};
+    for (unsigned stat : kTomeBankIds) {
+        const unsigned mask = BankMask(stat, read(stat));
+        if (!mask) continue;
+        for (std::size_t i = 0; i < active.size(); ++i)
+            if (kEffects[i].charmStatId == stat)
+                active[i] = (mask & kEffects[i].charmBit) != 0;
+    }
+    return active;
 }
 
 // This dedicated base has independent stat banks only at normal quality.
@@ -105,44 +128,32 @@ constexpr bool LegacyCharmCode(const char* code) {
 constexpr bool CharmCode(const char* code) {
     return TomeCode(code) || LegacyCharmCode(code);
 }
+constexpr bool ValidEffect(const Effect& effect) {
+    if (!effect.perDepth || effect.perDepth > 1024 || effect.base > 1024 ||
+        !effect.divisor || effect.divisor > 1024 ||
+        !effect.extraDivisor || effect.extraDivisor > 1024 ||
+        !effect.tooltip || !*effect.tooltip) return false;
+    if (effect.affixId > 65535 || (effect.equipmentSlots & ~0x1ffeu) ||
+        bool(effect.affixId) != bool(effect.equipmentSlots)) return false;
+    return effect.charmStatId && effect.charmStatId < 511 &&
+        effect.charmBit && !(effect.charmBit & (effect.charmBit - 1u)) &&
+        !(effect.charmBit & ~BankCapacityMask(effect.charmStatId));
+}
 template <std::size_t N>
 constexpr bool Valid(const std::array<Effect, N>& effects) {
+    std::array<bool, 512> usedStats{};
     for (std::size_t i = 0; i < N; ++i) {
         const Effect& effect = effects[i];
-        if (effect.statId > 511 || !effect.perDepth ||
-            effect.perDepth > 1024 || !effect.divisor || effect.divisor > 1024 ||
-            !effect.maxDepth || effect.maxDepth > 99 || !effect.tooltip || !*effect.tooltip)
-            return false;
-        const bool tomeOnly = !effect.tomeIntrinsic && !effect.affixId &&
-            !effect.equipmentSlots;
-        if (effect.tomeIntrinsic) {
-            if (effect.affixId || effect.equipmentSlots || effect.charmStatId || effect.charmBit)
-                return false;
-        } else {
-            if ((!tomeOnly && (!effect.affixId || effect.affixId > 65535 ||
-                               !effect.equipmentSlots ||
-                               (effect.equipmentSlots & ~0x1ffeu))) ||
-                !effect.charmStatId || effect.charmStatId >= 511 ||
-                !effect.charmBit || (effect.charmBit & (effect.charmBit - 1u)) ||
-                (effect.charmBit & ~BankCapacityMask(effect.charmStatId)))
-                return false;
-        }
-        const std::array<unsigned, 4> stats = {
-            effect.statId, effect.extraStats[0], effect.extraStats[1], effect.extraStats[2]};
-        for (std::size_t a = 0; a < stats.size(); ++a) {
-            if (a && !stats[a]) continue;
-            if (stats[a] > 511) return false;
-            for (std::size_t b = 0; b < a; ++b)
-                if (stats[a] == stats[b]) return false;
-            for (std::size_t j = 0; j < i; ++j)
-                if (stats[a] == effects[j].statId ||
-                    (stats[a] && (stats[a] == effects[j].extraStats[0] ||
-                                  stats[a] == effects[j].extraStats[1] ||
-                                  stats[a] == effects[j].extraStats[2]))) return false;
+        if (!ValidEffect(effect) || effect.statId >= usedStats.size() ||
+            usedStats[effect.statId]) return false;
+        usedStats[effect.statId] = true;
+        for (unsigned stat : effect.extraStats) {
+            if (!stat) continue;
+            if (stat >= usedStats.size() || usedStats[stat]) return false;
+            usedStats[stat] = true;
         }
         for (std::size_t j = 0; j < i; ++j) {
             const Effect& prior = effects[j];
-            if (effect.tomeIntrinsic || prior.tomeIntrinsic) continue;
             if ((effect.charmStatId == prior.charmStatId &&
                  effect.charmBit == prior.charmBit) ||
                 (effect.affixId && effect.side == prior.side &&
@@ -164,7 +175,7 @@ inline constexpr unsigned kEquipmentSlots = EquipmentSlots(kEffects);
 
 constexpr unsigned Matches(const Effect& effect, const unsigned short* prefixes,
     const unsigned short* suffixes) {
-    if (effect.tomeIntrinsic || !effect.affixId || !effect.equipmentSlots) return 0;
+    if (!effect.affixId || !effect.equipmentSlots) return 0;
     const auto* affixes = effect.side == AffixSide::Prefix ? prefixes : suffixes;
     unsigned matches = 0;
     for (unsigned i = 0; i < 3; ++i) matches += affixes[i] == effect.affixId;
@@ -180,21 +191,38 @@ constexpr std::array<int, N> Counts(const std::array<Effect, N>& effects,
     return counts;
 }
 
-constexpr unsigned Bonus(const Effect& effect, unsigned count, unsigned depth) {
-    if (depth > 99) return 0;
-    return count * (effect.perDepth * (depth < effect.maxDepth ? depth : effect.maxDepth) /
-        effect.divisor);
+constexpr unsigned Bonus(const Effect& effect, unsigned count, unsigned depth,
+    bool extra = false) {
+    if (depth < effect.startsAt || depth > 99) return 0;
+    const unsigned divisor = extra ? effect.extraDivisor : effect.divisor;
+    return count * (effect.base + effect.perDepth * depth / divisor);
+}
+
+// Keep both values in the server snapshot: one marker can grant life and
+// mana at different rates, and each delta must be reversible independently.
+using DepthCoefficients = std::array<int, kEffects.size()>;
+using DepthValues = std::array<std::array<int, 2>, kEffects.size()>;
+constexpr std::array<int, 2> Bonuses(const Effect& effect, unsigned count, unsigned depth) {
+    const auto primary = static_cast<int>(Bonus(effect, count, depth));
+    const auto extra = effect.extraDivisor == effect.divisor ? primary :
+        static_cast<int>(Bonus(effect, count, depth, true));
+    return {primary, extra};
+}
+constexpr DepthValues ScaleBonuses(const DepthCoefficients& counts, unsigned depth) {
+    DepthValues target{};
+    for (std::size_t i = 0; i < target.size(); ++i)
+        if (counts[i]) target[i] = Bonuses(kEffects[i], counts[i], depth);
+    return target;
 }
 
 // Keep the full descriptions on smaller Tomes. The client shares its limited
 // name buffer with the bonuses, so retry the entire list rather than omit stats.
 inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth,
-    const std::array<bool, kEffects.size()>& active) {
+    const Inscriptions& active) {
     struct Label { const wchar_t* full; const wchar_t* shortForm; };
     static constexpr Label labels[] = {
         {L"%u%% Better Chance of Getting Magic Items", L"%u%% Magic Find"},
         {L"+%u%% to Experience Gained", L"+%u%% XP"},
-        {L"All Resistances +%u", L"All Resistances +%u"},
         {L"+%u to All Attributes", L"+%u All Stats"},
         {L"Increase Maximum Life %u%%", L"+%u%% Max Life"},
         {L"Increase Maximum Mana %u%%", L"+%u%% Max Mana"},
@@ -203,15 +231,25 @@ inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth
         {L"%u%% Faster Run/Walk", L"%u%% FRW"},
         {L"%u%% Faster Hit Recovery", L"%u%% FHR"},
         {L"Physical Damage Reduced by %u%%", L"%u%% Phys. DR"},
-        {L"%u%% Bonus to Attack Rating", L"+%u%% Attack Rating"},
+        {L"%u%% Bonus to Attack Rating", L"+%u%% AR"},
         {L"%u%% Life Stolen per Hit", L"%u%% Life Steal"},
         {L"%u%% Mana Stolen per Hit", L"%u%% Mana Steal"},
+        {L"All Resistances +%u", L"+%u All Res"},
+        {L"+%u Life and +%u Mana After Each Kill", L"+%u Life/+%u Mana per Kill"},
+        {L"+%u to All Skills (depths 5, 33, 66, 99)", L"+%u All Skills"},
     };
     static_assert(sizeof(labels) / sizeof(labels[0]) == kEffects.size());
     constexpr wchar_t heading[] = L"\u00ffc8Based on run depth\u00ffc0\n";
     constexpr std::size_t start = sizeof(heading) / sizeof(wchar_t) - 1;
     if (!capacity) return false;
     *out = 0;
+    if (active == Inscriptions{}) {
+        constexpr wchar_t empty[] = L"No inscriptions\n";
+        constexpr std::size_t size = sizeof(empty) / sizeof(wchar_t);
+        if (capacity < size) return false;
+        std::wmemcpy(out, empty, size);
+        return true;
+    }
     if (capacity <= start) return false;
     std::wmemcpy(out, heading, start);
     for (bool compact : {false, true}) {
@@ -220,8 +258,9 @@ inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth
         for (; i < active.size(); ++i) {
             if (!active[i]) continue;
             const auto format = compact ? labels[i].shortForm : labels[i].full;
+            const auto values = Bonuses(kEffects[i], 1, depth);
             const int n = std::swprintf(out + used, capacity - used, format,
-                Bonus(kEffects[i], 1, depth));
+                static_cast<unsigned>(values[0]), static_cast<unsigned>(values[1]));
             if (n < 0 || static_cast<std::size_t>(n) + 2 > capacity - used) break;
             used += n;
             out[used++] = L'\n';

@@ -13,22 +13,24 @@ The [release tables](https://abyss.elipleaner.com/tables) show portal odds, mons
 - The Rogue Encampment is a hub with no wilderness exit. Use the Abyss entrance to start or resume a run. Your character plays their original Den of Evil entry line when they arrive.
 - The first Zombie drops a Tome of Rememberance, a Horadric Cube, and a Horadric Almanac. Other monsters have an extra chance to drop a Minor Mana Potion through depth 10, highest at depth 1. You do not start with an Almanac, including after death.
 - After a combat clear, pick from up to three one-way portals, arranged together when space permits. Monster labels show the map size, density (when not normal), area level, modifiers, and reward.
-- Campaign bosses and minibosses can appear from depth 5 when their native level allows it. Map bosses enter the pool at depth 80 and Ubers at depth 85. The main boss drops 1–3 corrupted items. Each rolls separately (75% rare, 25% unique before Magic Find and eligibility). The Talisman of Transmutation still rolls once per boss at 25%.
+- Campaign bosses and minibosses can appear from depth 5 when their native level allows it. Map bosses enter the pool at depth 80 and Ubers at depth 85. The main boss drops 1–3 corrupted items. Each rolls separately (75% rare, 25% unique before Magic Find and eligibility). The main boss also drops 2–4 Worldstone Shards and has a 40% chance to drop a Talisman of Transmutation.
 - Unique zones and corrupted boss rewards can roll unique throwing weapons, javelins, quivers and Embersworn when their levels allow.
 - Diablo Clone has a 1 in 200 chance to drop one of Overlord’s Helm, Dark Abyss, Itherael’s Path, Hadriel’s Hand or Aidan’s Scar. Defeating both Rathma and Mendeln gives one 1 in 200 roll for The Third Eye, Band of Skulls or Cage of the Unsullied. Each item in its pool is equally likely. These drops are in addition to the usual trophy and corrupted rewards.
-- Lilith’s Mirror has a 1 in 10,000 chance per Treasure Fallen kill and per main boss at depth 65 or higher. Vial of Lightsong has a 1 in 1,000 chance per main boss at any depth and on the first chest opened in each Treasure room. Magic Find does not affect these bonus rolls or boss-exclusive odds.
+- Lilith’s Mirror has a 1 in 670 chance per Treasure Fallen kill and per main boss at depth 65 or higher. Vial of Lightsong has a 1 in 650 chance per main boss at any depth and on the first chest opened in each Treasure room. Magic Find does not affect these bonus rolls or boss-exclusive odds.
 - Uber Tristram puts Uber Mephisto, Uber Diablo, and Uber Baal in one arena. The last one to die drops a Hellfire Torch and Black Soulstone even if minions are still alive. Clear the arena to unlock the next route. Lucion drops one identified corrupted and desecrated amulet: 75% rare, 25% high-tier unique.
 - Each Market has an equal chance to appear in the Rogue Encampment, Lut Gholein, Kurast Docks, the Pandemonium Fortress, or Harrogath. The town stays the same when you resume. Only three merchants, Kashya, and three onward portals await you near the entrance. There’s no waypoint, stash, or other town services.
 - Merchants get fresh stock when you enter a new Market. Akara sells wands, staves, scepters, daggers, clubs, and supplies. Anya sells jewelry, charms, circlets, and current-class gear. Larzuk sells socketable bases, runes, gems, and jewels. Alkor stocks all Craft Infusions on one tab and recipe-eligible weapons, armor, and jewelry on the other tabs. Shops can hide tabs with no eligible stock.
 - Speaking to a market merchant restores your life. Kashya always offers all 13 native hireling variants: three each from Acts I–III and two each from Acts IV–V. Each costs 50,000 gold. Hiring a new recruit replaces your current hireling.
-- Gain a level on each combat clear, in addition to normal monster experience. Equipment zones drop normal, magic and rare gear, not sets, uniques or runes. Baseline rare odds rise from 10% to 55% by depth 46. Markets do not sell sets or uniques. Gheed offers magic and rare weapons and armor.
-- Unique and Set each make up 2% of monster choices when all six focuses are eligible. Each kill and the clear get one chance at the listed reward: Unique 2.5%, Set 4%, Jewelry 6%, Charms 8%. A miss drops nothing. Named gear uses actual level requirements and individual rarity, with lower odds for exceptional and elite uniques. Your class doesn't influence drops.
-- Magic Find has diminishing returns. At +200%, Unique and Set chances increase to 3.75% and 6%. It also improves rare Equipment rolls, accessory quality and the chance a boss reward is unique. Rare maps add 50 effective Magic Find to Equipment quality rolls.
-- **Fortune** improves the reward on the portal. Equipment rolls more rares, Socketables has a separate chance for an extra rune per ordinary kill, and Unique, Set, Jewelry and Charms have better drop odds per kill and on clear. Bonuses add percentage points after Magic Find: a 2.50% chance with +0.25% becomes 2.75%. Changing the reward with an Edict recalculates the bonus.
+- Gain a level on each combat clear, in addition to normal monster experience. Equipment zones drop normal, magic and rare gear, not sets, uniques or runes. Baseline rare odds rise from 38% to 60% by depth 46. Markets do not sell sets or uniques. Gheed offers magic and rare weapons and armor.
+- Unique, Set, Jewelry and Charm zones roll only their specialty. A kill or clear can pay nothing. The starting monster count sets one drop modifier for the whole zone. The last monster has the same odds as the first. Named items respect level and rarity, with lower odds for exceptional and elite uniques. Your class does not influence drops.
+- Magic Find has diminishing returns. It improves specialty drop chances, rare Equipment rolls, accessory quality and the chance a boss reward is unique. See the [game tables](https://abyss.elipleaner.com/tables) for baseline odds by population.
+- **Fortune** improves the reward on the portal. Equipment rolls more rares, Socketables has a separate chance for an extra rune per ordinary kill, and Unique, Set, Jewelry and Charms have better drop odds per kill and on clear. Changing the reward with an Edict recalculates the bonus.
 - On Socketables portals, map Magic Find becomes extra rune chance. Monster XP applies to kills, not the guaranteed clear level. At character level 99 it becomes a reward bonus instead. Elevated stops at area level 99.
-- Socketed gear rolls two sockets up to the base’s native maximum. Socketables-zone gems are all Perfect from depth 35. Socketables and Treasure Fallen can roll runes one rank earlier, capped at Zod. With every rank available, 4% of their rune rolls are Vex or higher, compared with 2% elsewhere.
+- Once a set piece drops, eligible pieces from the same set that haven’t dropped this run get double their usual selection weight. Duplicates are still possible.
+- Socketables and Treasure Fallen favor higher runes. Socketed rewards can roll three sockets early and more after item level 25, within the base’s limits. Every Socketables gem is Perfect from depth 35.
 - Some rings, amulets, and boots can grant magic find or monster experience per run depth. Each affix adds 1% per entered zone, up to 99%; equipped bonuses stack. The experience affix does not increase the guaranteed level from a combat clear.
-- The Tome of Rememberance is a normal-quality charm with its own base item and dark tome artwork. It starts with +1 to all resistances per two run depths, up to +30 at depth 60. Find a Forge portal to choose an inscription, then cube that inscription with the Tome to add its depth-scaled effect. Each effect can be added once, in any order. Keep the Tome in the charm inventory for the effects to work. Hover over the Tome to see all its current bonuses. The tooltip uses shorter labels only when the full list would not fit. The values read zero outside a run.
+- The **Tome of Rememberance** starts blank. Keep it in the charm inventory and carry it through depth 5 for your first Altar of Rememberance offer. Cube the Tome with one inscription at a time. Each effect can be learned once and scales with your current depth, even when learned late.
+- From depth 31 through 80, each step costs 2 points of elemental and poison resistance (−100 total). All Resistances is now an optional inscription.
 - Use a reroll item or an Edict on an unopened portal to change that choice. If the reroll creates a boss, it replaces the other forward choices; a boss portal cannot become a non-boss portal.
 - After a kill, chat shows how many monsters remain in the area, including monsters you haven't encountered yet. The final kill doesn't print a count.
 
@@ -60,23 +62,21 @@ Town Portal and Identify scrolls and tomes do not drop and are not sold by merch
 
 Look for the blue **Altar of Rememberance** portal among the random route choices. On the Ancients' Summit, activate one of up to three **Forgotton Inscription** choices to receive a one-slot inscription with dark grayscale Town Portal scroll art. The blue line in its tooltip names the effect. The other choices become inactive. Exit portals favor the opposite triangle inside the circle; if that layout is blocked, they use reachable positions instead, with fewer exits if space is tight.
 
-| Inscription | Effect | Bonus at depths 20 / 40 / 60+ |
-| --- | --- | --- |
-| Magic Find | Magic find | 20% / 40% / 60%, continues to 99% |
-| Experience | Monster experience | 20% / 40% / 60%, continues to 99% |
-| All Attributes | All attributes | 3 / 6 / 9 |
-| Maximum Life | Maximum life | 5% / 10% / 15% |
-| Maximum Mana | Maximum mana | 5% / 10% / 15% |
-| Faster Cast Rate | Faster cast rate | 5% / 10% / 15% |
-| Increased Attack Speed | Increased attack speed | 5% / 10% / 15% |
-| Faster Run Walk | Faster run/walk | 5% / 10% / 15% |
-| Faster Hit Recovery | Faster hit recovery | 8% / 16% / 24% |
-| Physical Damage Reduction | Physical damage reduced | 1% / 2% / 3% |
-| Bonus Attack Rating | Bonus attack rating | 10% / 20% / 30% |
-| Life Stolen | Life stolen per hit | 1% / 2% / 3% |
-| Mana Stolen | Mana stolen per hit | 1% / 2% / 3% |
+| Inscription | Depth 20 | Depth 60 | Depth 99 |
+| --- | ---: | ---: | ---: |
+| Magic Find / Experience (each) | 20% | 60% | 99% |
+| All Attributes | 3 | 9 | 14 |
+| Maximum Life / Maximum Mana (each) | 5% | 15% | 24% |
+| Faster Cast Rate / Increased Attack Speed / Faster Run Walk (each) | 5% | 15% | 24% |
+| Faster Hit Recovery | 8% | 24% | 39% |
+| Physical Damage Reduction | 1% | 3% | 4% |
+| Bonus Attack Rating | 10% | 30% | 49% |
+| Life Stolen / Mana Stolen (each) | 1% | 3% | 4% |
+| All Resistances | 10 | 30 | 49 |
+| Life and Mana After Each Kill | 3 / 2 | 7 / 4 | 10 / 5 |
+| All Skills | 1 | 2 | 4 |
 
-Except for magic find and monster experience, upgrade bonuses cap at depth 60.
+All Skills starts at +1 at depth 5, then gains another point at 33, 66 and 99. The pool has 16 effects, but only 13 summit maps are available in one run.
 
 ## Roguelike items
 
@@ -119,7 +119,7 @@ The Roguelike launcher does **not** automatically modify your selected filter or
 4. Run the launcher and select the copied folder if it isn't already selected. Click **Play**. The first install needs an internet connection.
 5. On the **The Abyss** title screen, choose **Single Player**. The entrance appears automatically in town. Click **Enter the Abyss** to begin.
 
-Windows may warn about the launcher because it is unsigned. **Updating from v0.8.43?** Close the game and click **Play** in your existing launcher. This gameplay update uses the same executable and title artwork.
+Windows may warn because the launcher is unsigned. **Updating to v0.8.55?** Close the game, back up your Save folder and replace the old launcher with the new download. Select your existing isolated copy and click **Play**. Older launchers do not recognize the new inscription recipes.
 
 ## Save and resume
 

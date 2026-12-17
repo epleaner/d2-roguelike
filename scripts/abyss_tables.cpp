@@ -2,7 +2,7 @@
 #include "RoguelikeProgression.h"
 #include "RoguelikeMonsterScaling.h"
 #include "RoguelikeLoot.h"
-#include "MerchantQuality.h"
+#include "RoguelikeBosses.h"
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -72,7 +72,7 @@ void table(const char* title, const char* description,
 
 void lootTables() {
     using namespace RoguelikeLoot;
-    table("Ordinary equipment quality", "Per non-named Equipment-focus quality roll, not per kill. The starter zone requests magic instead. Magic and rare zone affixes raise the minimum; eligible bases and quality retries affect the item produced.",
+    table("Ordinary equipment quality", "Per Equipment roll at zero Magic Find. No sets, uniques or runes. Rare maps add 50 effective Magic Find to this roll. Magic Find increases rare odds by up to half, at the expense of magic.",
         {"Run depth", "Normal %", "Magic %", "Rare %"}, [](auto row) {
         for (int d = 1; d <= 99; ++d) {
             auto chance = [d](int q) { return percent([=](auto r) { return EquipmentDropQuality(d, r) == q; }); };
@@ -80,7 +80,7 @@ void lootTables() {
         }
     });
     std::cout << ',';
-    table("Monster loot plan", "Per kill entering ordinary combat loot. The minor mana potion has a separate roll. Counts are planned primary slots before retention or eligibility, not items on the ground; Socketables also plans secondary slots.",
+    table("Monster loot plan", "Equipment and Socketables only. Planned slots before gear retention, not guaranteed items. Socketables also rolls a gem, a rune and a jewel. The minor mana potion rolls separately.",
         {"Run depth", "Mana potion %", "1 slot %", "2 slots %", "3 slots %", "4 slots %"}, [](auto row) {
         for (int d = 1; d <= 99; ++d) {
             auto slots = [d](unsigned n) { return percent([=](auto r) { return MonsterDropCountAtDepth(d, r) == n; }); };
@@ -88,33 +88,85 @@ void lootTables() {
         }
     });
     std::cout << ',';
-    table("Character-level rolls", "Equipment focus: set and unique requests precede ordinary quality outside the starter zone; unavailable named gear can fall back to rare. The bonus rune rolls once after the loot groups and still needs an eligible base and combat retention. Full rejuvenation is per Sanctuary potion, not per kill.",
-        {"Character level", "Set request %", "Unique request %", "Bonus rune gate %", "Full rejuvenation %"}, [](auto row) {
-        for (int level = 1; level <= 99; ++level) {
-            auto named = [level](int q) { return percent([=](auto r) {
-                return MerchantQuality::ToItemQuality(MerchantQuality::Select(level, r), 2) == q;
-            }); };
-            row(level, named(5), named(7), percent([=](auto r) { return DropsRune(level, r); }),
-                percent([=](auto r) { return SanctuaryFullRejuvenation(level, r); }, 39));
+    table("Sanctuary", "Chance per potion. The chest contains four to ten rejuvenations.",
+        {"Character level", "Full rejuvenation %"}, [](auto row) {
+        for (int level = 1; level <= 99; ++level)
+            row(level, percent([=](auto r) { return SanctuaryFullRejuvenation(level, r); }, 64));
+    });
+    std::cout << ',';
+    table("Zone returns", "Every ordinary monster in a zone uses the same multiplier, fixed at initialization. Examples use depth 1 before Magic Find and portal bonuses. Clears and designated bosses are unaffected.",
+        {"Initial monsters", "Multiplier %", "Gear slot %", "Material slot %", "Unique %", "Set %", "Jewelry %", "Charm %"}, [](auto row) {
+        for (unsigned population : {5u, 15u, 20u, 25u, 30u, 40u, 50u, 60u, 80u, 100u}) {
+            const unsigned scale = ZoneLootScaleBP(population);
+            row(population, scale / 100., GearChance(DropKind::Equipment, scale) / 100.,
+                GearChance(DropKind::Socketable, scale) / 100.,
+                FocusChance(RewardFocus::Unique, 0, 0, scale) / 100.,
+                FocusChance(RewardFocus::Set, 0, 0, scale) / 100.,
+                FocusChance(RewardFocus::Jewelry, 0, 0, scale) / 100.,
+                FocusChance(RewardFocus::Charms, 0, 0, scale) / 100.);
         }
     });
     std::cout << ',';
-    table("Combat retention", "Separate conditional gates, not overall drop rates. Focused equipment, socketed equipment and socketable slots must pass the gear gate before ordinary retention. Dedicated unique/set and focused jewelry/charm slots use their own retention instead.",
+    table("Combat retention", "Clears and bosses use the slot gate below. For ordinary kills use Zone returns instead of the clear slot gate. Gear and materials must also pass the item gate.",
         {"Gate", "Ordinary monster %", "Designated boss %"}, [](auto row) {
-        auto gear = percent(KeepFocusedGearRoll, 4);
-        row(std::quoted("Focused gear slot"), gear, gear);
-        for (bool dedicated : {false, true}) {
-            auto keep = [=](bool boss) { return percent([=](auto r) { return KeepCombatDrop(boss, r, dedicated); }); };
-            row(std::quoted(dedicated ? "Dedicated unique/set" : "Ordinary item"), keep(false), keep(true));
-        }
-        auto accessory = [](bool boss) { return percent([=](auto r) { return KeepFocusedAccessoryDrop(boss, r); }, kAccessoryDropRolls); };
-        row(std::quoted("Focused jewelry/charm"), accessory(false), accessory(true));
+        auto gear = GearChance(DropKind::Equipment, 0) / 100.;
+        row(std::quoted("Clear or boss slot"), gear, gear);
+        auto keep = [](bool boss) { return percent([=](auto r) { return KeepCombatDrop(boss, r); }); };
+        row(std::quoted("Ordinary item"), keep(false), keep(true));
     });
     std::cout << ',';
-    table("Treasure chest slots", "Requested tier per regular Treasure slot. A unique or set request without an eligible named base retries as rare; prior unique IDs in the zone are excluded. Shards, gold and the bonus scroll are separate.",
-        {"Slots per chest", "Unique %", "Set %", "Rare %", "Rune %"}, [](auto row) {
+    table("Exclusive uniques", "One bonus roll on encounter completion, in addition to the trophy and corrupted rewards. Each item in the winning pool is equally likely.",
+        {"Encounter", "Pool size", "One in"}, [](auto row) {
+            row(std::quoted("Diablo Clone"), RoguelikeBosses::kCloneExclusives.size(), RoguelikeBosses::kExclusiveOneIn);
+            row(std::quoted("Rathma and Mendeln"), RoguelikeBosses::kRathmaExclusives.size(), RoguelikeBosses::kExclusiveOneIn);
+        });
+    std::cout << ',';
+    table("Rare materials", "Bonus rolls are independent of Magic Find. Treasure rolls once per room, on its first chest. Treasure Fallen rolls on each carrier kill, never at half health.",
+        {"Item", "Source", "One in"}, [](auto row) {
+            row(std::quoted("Lilith's Mirror"), std::quoted("Treasure Fallen"), kMirrorOneIn);
+            row(std::quoted("Lilith's Mirror"), std::quoted("Boss at depth " + std::to_string(kMirrorBossDepth) + "+"), kMirrorOneIn);
+            row(std::quoted("Vial of Lightsong"), std::quoted("Treasure or Boss"), kVialOneIn);
+        });
+    std::cout << ',';
+    table("Corrupted boss rewards", "Each designated boss in a Boss zone drops this many corrupted items in addition to any trophy. Each item rolls independently for a unique and falls back to a rare if no unique is eligible.",
+        {"Items", "Chance %"}, [](auto row) {
+        for (unsigned count = 1; count <= kBossMaximumRewards; ++count)
+            row(count, 100.0 / kBossMaximumRewards);
+    });
+    std::cout << ',';
+    table("Portal bonuses", "Dangerous modifiers and Fortune share diminishing returns. The displayed percentage points apply after Magic Find. Equipment upgrades magic rolls to rare. Socketables rolls once per ordinary kill, not on clear. Other bonuses apply per ordinary kill and on clear.",
+        {"Reward", "5 strength", "10 strength", "20 strength"}, [](auto row) {
+            const auto bonus = [&](const char* name, RewardFocus focus) {
+                row(std::quoted(name), MapRewardBonusBP(focus, 5) / 100.,
+                    MapRewardBonusBP(focus, 10) / 100., MapRewardBonusBP(focus, 20) / 100.);
+            };
+            bonus("Rare equipment", RewardFocus::Equipment);
+            bonus("Extra rune", RewardFocus::Socketables);
+            bonus("Unique", RewardFocus::Unique);
+            bonus("Set", RewardFocus::Set);
+            bonus("Jewelry", RewardFocus::Jewelry);
+            bonus("Charm", RewardFocus::Charms);
+        });
+    std::cout << ',';
+    table("Magic Find", "Clear chances before portal bonuses. Ordinary kills use the same relative Magic Find increase on their reduced or boosted Unique and Set chances. Jewelry and Charms benefit via quality rather than quantity. Boss unique chance is per corrupted item, subject to eligibility.",
+        {"Magic Find", "Unique %", "Set %", "Jewelry %", "Charms %", "Boss unique %"}, [](auto row) {
+        for (int mf : {0, 50, 100, 200, 400, 800, 1600})
+            row(mf, FocusChance(RewardFocus::Unique, mf) / 100., FocusChance(RewardFocus::Set, mf) / 100.,
+                FocusChance(RewardFocus::Jewelry, mf) / 100., FocusChance(RewardFocus::Charms, mf) / 100.,
+                BossUniqueChance(mf) / 100.);
+    });
+    std::cout << ',';
+    table("Worldstone Shards", "The first chest pays once per Treasure room. The main Boss drop is independent of corrupted rewards and rerolls.",
+        {"Source", "Chance %", "Minimum on hit", "Maximum on hit"}, [](auto row) {
+        row(std::quoted("Treasure room"), 100, 1, 5);
+        row(std::quoted("Main boss"), 100, kBossShardMinimum, kBossShardMaximum);
+    });
+    std::cout << ',';
+    table("Treasure chest slots", "One to three regular slots per chest. An unavailable named request retries as rare. The first chest opened pays the room's one to five Worldstone Shards.",
+        {"Maximum slots", "Unique %", "Set %", "Rare %", "Magic %", "Rune %"}, [](auto row) {
         auto chance = [](ChestReward kind) { return percent([=](auto r) { return ChestRewardForRoll(r) == kind; }); };
-        row(kChestRewardCount, chance(ChestReward::Unique), chance(ChestReward::Set), chance(ChestReward::Rare), chance(ChestReward::Rune));
+        row(kChestMaximumRewards, chance(ChestReward::Unique), chance(ChestReward::Set),
+            chance(ChestReward::Rare), chance(ChestReward::Magic), chance(ChestReward::Rune));
     });
     std::cout << ',';
     table("Bonus scrolls", "One additional roll per opened Treasure chest, or per designated boss kill in a Boss zone. The chest chooses uniformly among ten Edicts when that branch wins.",
@@ -125,11 +177,37 @@ void lootTables() {
         row(std::quoted("Designated boss"), boss, 0, 100 - boss);
     });
     std::cout << ',';
-    table("Treasure chest gold", "Pile count is uniform from one to the listed maximum. Each pile rolls an inclusive amount within the range. The chest also attempts a separate stack of one to four Worldstone Shards.",
+    table("Treasure chest gold", "Pile count is uniform from one to the listed maximum. Each pile rolls an inclusive amount within the range.",
         {"Run depth", "Max piles", "Min gold per pile", "Max gold per pile"}, [](auto row) {
         for (int d = 1; d <= 99; ++d) {
             int minimum = ChestGoldMinimum(d);
             row(d, kChestMaximumGoldPiles, minimum, minimum + minimum / 2);
+        }
+    });
+    std::cout << ',';
+    table("Rune tiers", "Share of rune rolls with all 33 ranks unlocked. Lower levels renormalize eligible weights. Starter rolls reach Thul by item level 17. Socketables and Treasure Fallen unlock up to one extra rank. After 65 the ceiling advances twice as fast through Jah, not Cham or Zod.",
+        {"Rune ranks", "Ordinary %", "Socketables and Fallen %"}, [](auto row) {
+        unsigned first = 0;
+        for (auto [last, name] : std::initializer_list<std::pair<unsigned, const char*>>{
+                {10,"El–Thul"}, {15,"Amn–Hel"}, {20,"Io–Lem"}, {23,"Pul–Mal"}, {25,"Ist–Gul"},
+                {27,"Vex–Ohm"}, {29,"Lo–Sur"}, {31,"Ber–Jah"}, {33,"Cham–Zod"}}) {
+            unsigned normal = 0, specialist = 0;
+            for (; first < last; ++first) {
+                normal += kRuneTickets[first];
+                specialist += kSpecialistRuneTickets[first];
+            }
+            row(std::quoted(name), normal / 600., specialist / 600.);
+        }
+    });
+    std::cout << ',';
+    table("Jewelry and charm quality", "Zero Magic Find, before eligibility checks. Only grand charms can retain a unique roll. Ineligible named rolls fall back to rare jewelry or magic charms.",
+        {"Item level", "Rare jewelry %", "Set jewelry %", "Unique jewelry %", "Unique grand charm %"}, [](auto row) {
+        for (int level = 1; level <= 99; ++level) {
+            auto chance = [level](BaseKind kind, int quality) {
+                return percent([=](auto r) { return AccessoryQuality(kind, level, r, 0) == quality; });
+            };
+            row(level, chance(BaseKind::Jewelry, 6), chance(BaseKind::Jewelry, 5),
+                chance(BaseKind::Jewelry, 7), chance(BaseKind::Charm, 7));
         }
     });
     std::cout << ',';
@@ -168,7 +246,8 @@ int main() {
             first = false;
         }
     }
-    std::cout << "],\"forgePercent\":" << 100.0 / forgeChanceDenominator << ",\"lootTables\":[";
+    std::cout << "],\"firstForgeDepth\":" << firstForgeDepth
+              << ",\"forgePercent\":" << 100.0 / forgeChanceDenominator << ",\"lootTables\":[";
     lootTables();
     std::cout << "]}\n";
 }

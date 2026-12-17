@@ -252,23 +252,26 @@ bool SelectVanillaEncounters(const VanillaArea* areas, std::size_t areaCount,
 enum class ForgeEffect : std::uint8_t {
     MagicFind, Experience, Attributes, MaximumLife, MaximumMana, FasterCastRate,
     IncreasedAttackSpeed, FasterRunWalk, FasterHitRecovery,
-    PhysicalDamageReduction, AttackRating, LifeSteal, ManaSteal
+    PhysicalDamageReduction, AttackRating, LifeSteal, ManaSteal,
+    AllResistances, LifeAndManaAfterEachKill, AllSkills
 };
 
-inline constexpr unsigned forgeEffectCount = 13;
+inline constexpr unsigned forgeEffectCount = 16;
 inline constexpr unsigned forgeChanceDenominator = 5;
 
 inline constexpr const char* forgeTokens[] = {
     "fg1", "fg2", "fg3", "fg4", "fg5", "fg6", "fg7",
-    "fg8", "fg9", "fga", "fgb", "fgc", "fgd"
+    "fg8", "fg9", "fga", "fgb", "fgc", "fgd", "fge", "fgf", "fgg"
 };
 inline constexpr const wchar_t* forgeOutcomes[] = {
     L"Magic Find", L"Experience", L"All Attributes", L"Maximum Life",
     L"Maximum Mana", L"Faster Cast Rate", L"Increased Attack Speed",
     L"Faster Run/Walk", L"Faster Hit Recovery",
     L"Physical Damage Reduction", L"Attack Rating", L"Life Steal",
-    L"Mana Steal"
+    L"Mana Steal", L"All Resistances", L"Life and Mana After Each Kill", L"All Skills"
 };
+static_assert(sizeof(forgeTokens) / sizeof(*forgeTokens) == forgeEffectCount);
+static_assert(sizeof(forgeOutcomes) / sizeof(*forgeOutcomes) == forgeEffectCount);
 
 constexpr const char* ForgeToken(ForgeEffect effect) noexcept {
     const unsigned index = static_cast<unsigned>(effect);
@@ -284,8 +287,10 @@ constexpr bool ForgeChoiceReopensPortals(int selection,
     return selection >= 0 && tokenDropped;
 }
 
+inline constexpr unsigned firstForgeDepth = 5;
 template <class Random>
-bool RollForgeOffer(Random& random) {
+bool RollForgeOffer(unsigned depth, Random& random) {
+    if (depth <= firstForgeDepth) return depth == firstForgeDepth;
     return std::uniform_int_distribution<unsigned>(0,
         forgeChanceDenominator - 1)(random) == 0;
 }

@@ -174,16 +174,13 @@ namespace {
         if (inCube && !bankedTome) return;
         if (bankedTome) {
             using namespace RoguelikeDepthMagic;
-            std::array<bool, kEffects.size()> active{};
-            for (size_t i = 0; i < active.size(); ++i) {
-                const auto& effect = kEffects[i];
-                active[i] = effect.tomeIntrinsic || (BankMask(effect.charmStatId,
-                    D2COMMON_GetUnitStat(item, effect.charmStatId, 0)) & effect.charmBit);
-            }
+            const auto active = ReadTome([item](unsigned stat) {
+                return D2COMMON_GetUnitStat(item, stat, 0);
+            });
             FormatTomeTooltip(out, capacity, ServerSpawns::TooltipRunDepth(), active);
             return;
         }
-        const bool charm = text && RoguelikeDepthMagic::CharmCode(text->szCode);
+        const bool charm = text && RoguelikeDepthMagic::LegacyCharmCode(text->szCode);
         const unsigned legacyMask = charm ?
             RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
                 item, RoguelikeDepthMagic::kLegacyCharmStatId, 0)) : 0;

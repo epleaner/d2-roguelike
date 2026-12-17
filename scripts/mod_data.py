@@ -514,7 +514,7 @@ def _validated_row_templates(operations, baseline):
                         not _ITEM_CODE.fullmatch(entry["key"]) or
                         entry["template_key"] != "cm2" or
                         (entry["key"] != "rmt" and
-                         not re.fullmatch(r"fg(?:[1-9]|[a-d])", entry["key"]))):
+                         not _FORGE_TOKEN.fullmatch(entry["key"]))):
                     raise ValueError("Only the Tome and Forge token misc rows may clone the stock charm")
                 _cell(entry["key"])
                 if not entry["key"]:
@@ -534,7 +534,7 @@ def _validated_row_templates(operations, baseline):
                 if display_name is not None:
                     is_tome = key == "rmt" and cells.get("type") == "rmch"
                     is_inscription = (
-                        bool(re.fullmatch(r"fg(?:[1-9]|[a-d])", key)) and
+                        bool(_FORGE_TOKEN.fullmatch(key)) and
                         cells.get("type") == "rmin")
                     heading, separator, effect = cells["*name"].partition(": ")
                     split_inscription = (
@@ -570,9 +570,10 @@ def _validated_row_templates(operations, baseline):
     return operations
 
 _CUBE = "data/global/excel/cubemain.txt"
-_MAX_CUBE_RECIPES = 68
+_MAX_CUBE_RECIPES = 80
 _BASE_ITEM_TABLES = ("misc.txt", "armor.txt", "weapons.txt")
 _ITEM_CODE = re.compile(r"[a-z0-9]{3,4}\Z")
+_FORGE_TOKEN = re.compile(r"fg[1-9a-g]")
 _RECIPE_DESCRIPTION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{1,63}\Z")
 _UNIQUE_ITEMS = "data/global/excel/uniqueitems.txt"
 _PROPERTIES = "data/global/excel/properties.txt"
