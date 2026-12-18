@@ -3662,16 +3662,6 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
     for (int cave = 13; cave <= 254; ++cave) {
         if (cave == 17) cave = 138;
         if (!IsRunArenaLevel(cave)) continue;
-        if (cave == 15 && table && table->pLevelsTxt && table->pMonStatsTxt &&
-            table->dwMonStatsRecs && table->dwLevelsRecs > 15 &&
-            Readable(table->pLevelsTxt + 15, sizeof(LevelsTxt)) &&
-            !ArenaBaseline(table->pLevelsTxt[15], 15, table->dwMonStatsRecs)) {
-            levels.push_back({{"level", 15}, {"allocated", nullptr},
-                {"room2_generated", nullptr}, {"fresh", nullptr},
-                {"monster_region_allocated", nullptr}, {"consumed", nullptr},
-                {"verification_error", "arena_baseline_unverified"}});
-            continue;
-        }
         TargetStatus status;
         const bool fresh = TargetUnused(player, cave, &status) && !zoneSlots[cave].configured &&
             !runUsedAreas[cave] && !runRetiredDestinations[cave];
@@ -10269,7 +10259,7 @@ bool ParseRunSnapshot(const json& snapshot, UnitAny* player,
         resume.path.resize(static_cast<size_t>(
             activePosition - resume.path.begin()) + 1);
     }
-    // Relocate guild halls and old events on preallocated campaign caves.
+    // Relocate excluded slots and old events on preallocated campaign caves.
     // Reserve the whole saved route, including any discarded forward edges.
     std::optional<ServerSpawns::ArenaLayouts> layouts;
     for (int& id : resume.path) {

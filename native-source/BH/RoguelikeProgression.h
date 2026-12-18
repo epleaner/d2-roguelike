@@ -36,8 +36,8 @@ constexpr bool IsArenaRow(int level) noexcept {
 }
 
 constexpr bool IsRunArenaLevel(int level) noexcept {
-    // S14 Guild 1–5 retain town behavior even after replacing their map data.
-    return IsArenaRow(level) && (level < 202 || level > 206);
+    // S14 cave 15 fails baseline verification; Guild 1–5 retain town rules.
+    return IsArenaRow(level) && level != 15 && (level < 202 || level > 206);
 }
 
 inline int ReplacementArena(int original, const std::array<bool, 255>& occupied,

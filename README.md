@@ -125,7 +125,7 @@ Windows may warn because the launcher is unsigned. **Updating from before v0.8.5
 
 Use **Save and Exit** to pause a run. Load the same character in a new Single Player game and click **Return to the Abyss**. An interrupted area starts over, and items left on the ground are not saved.
 
-**Monsters won't attack and you can't target them?** In v0.8.56 and later, the Abyss skips all five Guild Hall map slots. Save and exit, update, then choose **Return to the Abyss**. Affected runs resume at the same depth on a replacement map.
+**Stuck on resume or unable to target monsters?** Update to v0.8.57 or later, then choose **Return to the Abyss**. The Abyss skips map slot 15 and the five Guild Halls. Affected runs resume at the same depth on a replacement map.
 
 **Compatibility with earlier releases:** Characters carrying an inscription from before v0.8.21 may fail to load with “bad inventory data.” Existing saves are not deleted or automatically migrated. Back them up before updating.
 
