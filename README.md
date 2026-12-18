@@ -119,11 +119,13 @@ The Roguelike launcher does **not** automatically modify your selected filter or
 4. Run the launcher and select the copied folder if it isn't already selected. Click **Play**. The first install needs an internet connection.
 5. On the **The Abyss** title screen, choose **Single Player**. The entrance appears automatically in town. Click **Enter the Abyss** to begin.
 
-Windows may warn because the launcher is unsigned. **Updating to v0.8.55?** Close the game, back up your Save folder and replace the old launcher with the new download. Select your existing isolated copy and click **Play**. Older launchers do not recognize the new inscription recipes.
+Windows may warn because the launcher is unsigned. **Updating from before v0.8.55?** Close the game, back up your Save folder and replace the old launcher with the new download. Select your existing isolated copy and click **Play**. Older launchers do not recognize the new inscription recipes.
 
 ## Save and resume
 
 Use **Save and Exit** to pause a run. Load the same character in a new Single Player game and click **Return to the Abyss**. An interrupted area starts over, and items left on the ground are not saved.
+
+**Monsters won't attack and you can't target them?** In v0.8.56 and later, the Abyss skips all five Guild Hall map slots. Save and exit, update, then choose **Return to the Abyss**. Affected runs resume at the same depth on a replacement map.
 
 **Compatibility with earlier releases:** Characters carrying an inscription from before v0.8.21 may fail to load with “bad inventory data.” Existing saves are not deleted or automatically migrated. Back them up before updating.
 

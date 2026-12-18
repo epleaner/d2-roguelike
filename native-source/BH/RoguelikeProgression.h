@@ -30,6 +30,27 @@ constexpr unsigned ActBit(unsigned act) noexcept {
     return act < 5 ? 1u << act : 0u;
 }
 
+// Keep the physical rows for table validation and pre-fix saved routes.
+constexpr bool IsArenaRow(int level) noexcept {
+    return (level >= 13 && level <= 16) || (level >= 138 && level <= 254);
+}
+
+constexpr bool IsRunArenaLevel(int level) noexcept {
+    // S14 Guild 1–5 retain town behavior even after replacing their map data.
+    return IsArenaRow(level) && (level < 202 || level > 206);
+}
+
+inline int ReplacementArena(int original, const std::array<bool, 255>& occupied,
+    const std::array<int, 255>& layouts, const std::array<bool, 255>& summit) {
+    int fallback = 0;
+    for (int level = 254; level >= 138; --level) {
+        if (!IsRunArenaLevel(level) || occupied[level] || summit[level]) continue;
+        if (layouts[level] == layouts[original]) return level;
+        if (!fallback) fallback = level;
+    }
+    return fallback;
+}
+
 enum class ArenaUsage { Combat, TinyEvent, Summit, SpaciousCombat, TinyEncounter };
 
 struct ArenaSlot {
@@ -54,6 +75,7 @@ struct ArenaSlot {
 class FreshArenas {
 public:
     void Add(ArenaSlot arena) {
+        if (!IsRunArenaLevel(arena.level)) return;
         if (arena.layout < 0) arena.layout = static_cast<int>(count_);
         slots_[count_++] = arena;
     }
@@ -388,7 +410,7 @@ constexpr int SelectFreshRunRoot(bool towerFresh,
     if (towerFresh) return 20;
     for (unsigned level = 13; level <= 254; ++level) {
         if (level == 17) level = 138;
-        if (arenaFresh[level]) return static_cast<int>(level);
+        if (arenaFresh[level] && IsRunArenaLevel(level)) return static_cast<int>(level);
     }
     return 0;
 }

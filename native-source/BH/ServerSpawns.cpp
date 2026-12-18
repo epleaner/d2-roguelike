@@ -3453,11 +3453,11 @@ struct TargetStatus {
     bool listVerified = false;
     Level* target = nullptr;
 };
+using RoguelikeProgression::IsRunArenaLevel;
 bool ArenaBaseline(const LevelsTxt& row, int level, DWORD monsterCount);
 bool TargetUnused(UnitAny* player, int target, TargetStatus* status = nullptr) {
     sgptDataTable* table = Tables();
-    if (!(target == 20 || (target >= 13 && target <= 16) ||
-          (target >= 138 && target <= 254)) ||
+    if ((target != 20 && !IsRunArenaLevel(target)) ||
         !table || !table->pLevelsTxt || !table->pLvlDefs || table->dwLevelsRecs <= target ||
         !Readable(table->pLevelsTxt + target, sizeof(LevelsTxt)) ||
         !Readable(table->pLvlDefs + size_t(target) * 0x9C, 0x9C)) return false;
@@ -3625,8 +3625,7 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
     std::string imageError;
     if (!VerifiedPortalEntry(imageError)) return Failure(imageError);
     const int source = player->pPath->pRoom1->pRoom2->pLevel->dwLevelNo;
-    if (source != 1 && source != 20 &&
-        !((source >= 13 && source <= 16) || (source >= 138 && source <= 254)))
+    if (source != 1 && source != 20 && !IsRunArenaLevel(source))
         return Failure("not in an arena, tower room, or starting town");
     // Pinned S13 MonsterRegion.cpp RVA CAB30 allocates one region per level ID:
     // game+0xF0[level] points to a 0x2E4-byte region, whose density at 0x2B8
@@ -3662,6 +3661,7 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
     const bool layoutsVerified = ServerSpawns::ReadArenaLayouts(*table, layouts);
     for (int cave = 13; cave <= 254; ++cave) {
         if (cave == 17) cave = 138;
+        if (!IsRunArenaLevel(cave)) continue;
         if (cave == 15 && table && table->pLevelsTxt && table->pMonStatsTxt &&
             table->dwMonStatsRecs && table->dwLevelsRecs > 15 &&
             Readable(table->pLevelsTxt + 15, sizeof(LevelsTxt)) &&
@@ -5602,8 +5602,7 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
         !player->pPath->pRoom1->pRoom2->pLevel)
         return Failure("wrong source area for cave configuration");
     const DWORD source = player->pPath->pRoom1->pRoom2->pLevel->dwLevelNo;
-    if ((source != 1 && source != 20 &&
-        !((source >= 13 && source <= 16) || (source >= 138 && source <= 254))) || source == zone.level)
+    if ((source != 1 && source != 20 && !IsRunArenaLevel(source)) || source == zone.level)
         return Failure("wrong source area for cave configuration");
     if (!TargetUnused(player, zone.level))
         return TargetFailure(player, zone.level, request.id);
@@ -9425,7 +9424,7 @@ json RetireOwnedPortals(void* game, UnitAny* player, const Pending& request) {
                 initialRetired = true;
             } else if (from != 1 && pending->triggerJob && pending->triggerSource == from) {
                 const int level = *pending->triggerJob;
-                if (!((level >= 13 && level <= 16) || (level >= 138 && level <= 254)) ||
+                if (!IsRunArenaLevel(level) ||
                     offered[level] || choices == 3 || !observed.contains("object_id") ||
                     !observed["object_id"].is_number_unsigned())
                     return Failure("invalid owned choice ledger");
@@ -9528,9 +9527,7 @@ json RetireOwnedPortals(void* game, UnitAny* player, const Pending& request) {
 bool CaptureRunCharacterName(UnitAny* player, std::string& character);
 json ArmRun(void* game, UnitAny* player, const Pending& request) {
     const int rootLevel = request.triggerJob.value_or(20);
-    const bool supportedRoot = rootLevel == 20 ||
-        (rootLevel >= 13 && rootLevel <= 16) ||
-        (rootLevel >= 138 && rootLevel <= 254);
+    const bool supportedRoot = rootLevel == 20 || IsRunArenaLevel(rootLevel);
     if (!ObservationTelemetry::MatchesContext(request.expectedEpoch, game, player) ||
         !player || player->dwUnitId != request.playerId || !supportedRoot ||
         !(request.townEntry ? PortalArea(player, 1) : PortalArea(player, 20)) ||
@@ -10064,9 +10061,6 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel,
         !ValidOrdinaryDensity(zone)) return false;
     return true;
 }
-bool IsRunArenaLevel(int level) {
-    return (level >= 13 && level <= 16) || (level >= 138 && level <= 254);
-}
 bool FreshRunArenaAvailable(UnitAny* player, int level) {
     return IsRunArenaLevel(level) && !runUsedAreas[level] &&
         !zoneSlots[level].configured && !runRetiredDestinations[level] &&
@@ -10170,8 +10164,8 @@ bool ParseRunSnapshot(const json& snapshot, UnitAny* player,
         int from, to;
         if (!SnapshotInteger(edge, "from", 1, 254, from) ||
             !SnapshotInteger(edge, "to", 1, 254, to) ||
-            (from != 1 && from != 20 && !IsRunArenaLevel(from)) ||
-            (to != 20 && !IsRunArenaLevel(to)) ||
+            (from != 1 && from != 20 && !RoguelikeProgression::IsArenaRow(from)) ||
+            (to != 20 && !RoguelikeProgression::IsArenaRow(to)) ||
             (version == 1 && from == 1 && to != 20) || from == to ||
             next.count(from) || destinationSeen[to]) {
             error = "saved route edges are invalid or branched";
@@ -10247,7 +10241,7 @@ bool ParseRunSnapshot(const json& snapshot, UnitAny* player,
     int current = resume.rootLevel;
     while (next.count(current)) {
         const int child = next.at(current);
-        if (!IsRunArenaLevel(child) || visited[child] ||
+        if (!RoguelikeProgression::IsArenaRow(child) || visited[child] ||
             resume.path.size() >= 99) {
             error = "saved route contains a cycle or invalid destination";
             return false;
@@ -10275,14 +10269,22 @@ bool ParseRunSnapshot(const json& snapshot, UnitAny* player,
         resume.path.resize(static_cast<size_t>(
             activePosition - resume.path.begin()) + 1);
     }
-    // Older events could occupy campaign cave stubs, whose dimensions are
-    // cached before the route is read. Move only those entries to free IDs.
-    int unused = 254;
+    // Relocate guild halls and old events on preallocated campaign caves.
+    // Reserve the whole saved route, including any discarded forward edges.
+    std::optional<ServerSpawns::ArenaLayouts> layouts;
     for (int& id : resume.path) {
-        if (id >= 138 || id == 20 || !NeedsExtendedSlot(resume.zones.at(id).kind))
-            continue;
-        while (unused >= 138 && destinationSeen[unused]) --unused;
-        if (unused < 138) { error = "no free extended slot for saved event"; return false; }
+        if (id == 20 || (IsRunArenaLevel(id) &&
+            (id >= 138 || !NeedsExtendedSlot(resume.zones.at(id).kind)))) continue;
+        if (!layouts) {
+            const auto* table = Tables();
+            if (!table || !ServerSpawns::ReadArenaLayouts(*table, layouts.emplace())) {
+                error = "cannot verify replacement layouts for saved route"; return false;
+            }
+        }
+        const int unused = RoguelikeProgression::ReplacementArena(
+            id, destinationSeen, layouts->ids, layouts->summit);
+        if (!unused) { error = "no free extended slot for saved zone"; return false; }
+        destinationSeen[unused] = true;
         const auto move = [&](auto& values) {
             auto node = values.extract(id);
             node.key() = unused;
@@ -10295,7 +10297,8 @@ bool ParseRunSnapshot(const json& snapshot, UnitAny* player,
         move(resume.chestUniqueCounts);
         resume.zones.at(unused).level = unused;
         if (resume.desiredLevel == id) resume.desiredLevel = unused;
-        id = unused--;
+        if (resume.rootLevel == id) resume.rootLevel = unused;
+        id = unused;
     }
     resume.rootCleared = rootCleared;
     resume.starterSettled = starterSettled;
@@ -10555,12 +10558,14 @@ json StartTownRun(void* game, UnitAny* player) {
             snapshotPath, error))
         return Failure("saved route snapshot unavailable: " + error);
     int rootLevel = 0;
+    int resumeLevel = 0;
     Pending::Zone rootZone{};
     if (resumeAvailable) {
         RunResumeState saved{};
         if (!ParseRunSnapshot(savedRoute, player, saved, error))
             return Failure("saved route root could not be parsed: " + error);
         rootLevel = saved.rootLevel;
+        resumeLevel = saved.desiredLevel;
         if (rootLevel != 20) {
             const auto root = saved.zones.find(rootLevel);
             if (root == saved.zones.end())
@@ -10614,9 +10619,7 @@ json StartTownRun(void* game, UnitAny* player) {
     result["previous_portal_cleanup"] = portalCleanup;
     result["run_serial"] = entrySerial;
     result["root_level"] = rootLevel;
-    if (resumeAvailable)
-        result["resume_active_level"] =
-            entry->resumeSnapshot->value("active_level", 20);
+    if (resumeAvailable) result["resume_active_level"] = resumeLevel;
     {
         std::lock_guard<std::mutex> lock(mutex);
         portalReceipts.at(id).second = result;
@@ -11948,7 +11951,7 @@ bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts) {
     for (DWORD i = 0; i < table.dwLvlPrestRecs; ++i) {
         const BYTE* row = presets + size * i;
         const DWORD level = *reinterpret_cast<const DWORD*>(row + 4);
-        if (!IsRunArenaLevel(level)) continue;
+        if (!RoguelikeProgression::IsArenaRow(level)) continue;
         if (layouts.ids[level] >= 0 || *reinterpret_cast<const DWORD*>(row + 0x40) != 1)
             return false;
         const char* path = reinterpret_cast<const char*>(row + 0x44);
@@ -13893,9 +13896,6 @@ Pending::Zone ExplicitZone(int area, int monsterClass, int monsterLevel,
     }
     return zone;
 }
-bool TestArenaLevel(int level) {
-    return (level >= 13 && level <= 16) || (level >= 138 && level <= 254);
-}
 bool TestZoneInteger(const json& args, const char* key, int64_t minimum,
     int64_t maximum, int64_t& value) {
     return args.contains(key) && Integer(args.at(key), minimum, maximum, value);
@@ -14117,8 +14117,8 @@ bool ParseTestZoneEndpoints(const json& args, int& from, int& to,
         error = "invalid test-zone source or destination level";
         return false;
     }
-    if ((source != 20 && !TestArenaLevel(static_cast<int>(source))) ||
-        !TestArenaLevel(static_cast<int>(destination)) || destination == source) {
+    if ((source != 20 && !IsRunArenaLevel(static_cast<int>(source))) ||
+        !IsRunArenaLevel(static_cast<int>(destination)) || destination == source) {
         error = "only current arena to unused distinct cave choices are permitted";
         return false;
     }
@@ -14153,6 +14153,7 @@ json ConfigureRoguelikeZone(const json& args) {
         !args.contains("monster_level") || !args.contains("density") ||
         !args.contains("magic_find") ||
         !Integer(args["to_level"], 13, 254, level) ||
+        !IsRunArenaLevel(static_cast<int>(level)) ||
         !Integer(args["monster_class"], 0, 32767, monsterClass) ||
         !Integer(args["monster_level"], 1, 99, monsterLevel) ||
         !Integer(args["density"], 1, 4480, density) ||
@@ -14217,9 +14218,8 @@ json CreateRoguelikePortal(const json& args) {
         !Integer(args["from_level"], 1, 254, from) ||
         !Integer(args["to_level"], 13, 254, to) ||
         !((from == 1 && to == 20) ||
-          ((from == 20 || (from >= 13 && from <= 16) ||
-            (from >= 138 && from <= 254)) &&
-           ((to >= 13 && to <= 16) || (to >= 138 && to <= 254)) && to != from)))
+          ((from == 20 || IsRunArenaLevel(static_cast<int>(from))) &&
+           IsRunArenaLevel(static_cast<int>(to)) && to != from)))
         return Failure("only town to tower or tower/arena to distinct unused arena permitted");
     const std::string fingerprint = "roguelike-portal:" + args.dump();
     json cached = Cached(id, fingerprint);
