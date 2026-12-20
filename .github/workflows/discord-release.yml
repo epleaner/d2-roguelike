@@ -1,31 +1,59 @@
 name: Announce Abyss release on Discord
 on:
-  release:
-    types: [published]
-permissions: {}
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published release to link, e.g. v0.8.65"
+        required: true
+        type: string
+      title:
+        description: "Optional announcement title (defaults to the release title)"
+        type: string
+      summary:
+        description: "Optional roundup of several releases (defaults to the release notes)"
+        type: string
+permissions:
+  contents: read
 
 jobs:
   announce:
-    if: ${{ !github.event.release.prerelease }}
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Post release notes to announcements
+      - name: Prepare announcement for a published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          SUMMARY: ${{ inputs.summary }}
+        shell: bash
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a release tag like v0.8.65"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" |
+          jq -e '
+            if .tag_name != env.TAG or .draft != false or .prerelease != false then
+              error("Choose a published, stable release")
+            else . end |
+            if (env.TITLE | length) > 128 or (env.SUMMARY | length) > 1800 then
+              error("Use at most 128 characters for the title and 1800 for the summary")
+            else . end | {
+            allowed_mentions: {parse: []},
+            embeds: [{
+              title: (if env.TITLE != "" then env.TITLE else (.name // .tag_name)[:128] end),
+              url: .html_url,
+              description: (if env.SUMMARY != "" then env.SUMMARY else
+                ((.body // "") | if length > 1800 then .[:1799] + "…" else . end) end),
+              fields: [{name: "The Abyss", value: ("[Download and full release notes](" + .html_url + ")")}],
+              color: 15779438
+            }]
+          }' > announcement.json
+      - name: Post to Discord announcements
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         shell: bash
         run: |
-          jq '.release | {
-            allowed_mentions: {parse: []},
-            embeds: [{
-              title: ((.name // .tag_name)[:128]),
-              url: .html_url,
-              description: ((.body // "") | if length > 1800 then .[:1799] + "…" else . end),
-              fields: [{name: "The Abyss", value: ("[Download and full release notes](" + .html_url + ")")}],
-              color: 15779438
-            }]
-          }' "$GITHUB_EVENT_PATH" |
-            curl --fail --silent --show-error --max-time 30 \
-              -H 'Content-Type: application/json' --data-binary @- \
+          curl --fail --silent --show-error --max-time 30 \
+              -H 'Content-Type: application/json' --data-binary @announcement.json \
               "${DISCORD_WEBHOOK_URL:?Missing Discord webhook}?wait=true" |
             jq -e '(.channel_id == "1584260216168390857") and (.id != null)'
