@@ -520,13 +520,16 @@ bool SetEffective(UnitAny* unit, int stat, int target) {
     gSetter(unit, stat, static_cast<int>(replacement), 0);
     return true;
 }
-bool ScaleMonsterLevel(UnitAny* unit, int level) {
+bool ScaleMonsterLevel(UnitAny* unit, int level, int runDepth) {
     const int nativeLevel = static_cast<int>(gGetter(unit, 12, 0));
     const int nativeMax = static_cast<int>(gGetter(unit, 7, 0));
     const int nativeHp = static_cast<int>(gGetter(unit, 6, 0));
     RoguelikeMonsterScaling::HitPoints scaled{};
     if (!RoguelikeMonsterScaling::ScaleHitPoints(
             nativeLevel, level, nativeHp, nativeMax, scaled)) return false;
+    const int bonus = RoguelikeMonsterScaling::LifeBonusBP(runDepth);
+    scaled.maximumRaw = RoguelikeMonsterScaling::BoostRaw(scaled.maximumRaw, bonus);
+    scaled.currentRaw = RoguelikeMonsterScaling::BoostRaw(scaled.currentRaw, bonus);
     if (!SetEffective(unit, 12, level) ||
         !SetEffective(unit, 7, scaled.maximumRaw) ||
         !SetEffective(unit, 6, scaled.currentRaw)) return false;
@@ -590,9 +593,24 @@ bool ScaleMonsterResistances(UnitAny* unit, int depth) {
         BuildResistanceTargets(unit, *row, depth, targets) &&
         ApplyResistanceTargets(unit, targets);
 }
+bool ScalePhysicalAttacks(UnitAny* unit, int runDepth) {
+    const int bonus = RoguelikeMonsterScaling::DamageBonusBP(runDepth);
+    if (!bonus) return true;
+    constexpr int stats[] = {STAT_MINIMUMDAMAGE, STAT_MAXIMUMDAMAGE,
+        STAT_SECONDARYMINIMUMDAMAGE, STAT_SECONDARYMAXIMUMDAMAGE};
+    for (const int stat : stats) {
+        const int original = static_cast<int>(gGetter(unit, stat, 0));
+        if (original <= 0) continue;
+        const int target = RoguelikeMonsterScaling::BoostRaw(original, bonus);
+        if (target != original && (!SetEffective(unit, stat, target) ||
+            static_cast<int>(gGetter(unit, stat, 0)) != target)) return false;
+    }
+    return true;
+}
 bool ScaleMonsterForZone(UnitAny* unit, int level, int runDepth) {
-    return ScaleMonsterLevel(unit, level) &&
-        ScaleMonsterResistances(unit, runDepth);
+    return ScaleMonsterLevel(unit, level, runDepth) &&
+        ScaleMonsterResistances(unit, (std::min)(runDepth, 99)) &&
+        ScalePhysicalAttacks(unit, runDepth);
 }
 bool ScaleEncounterStat(UnitAny* unit, int stat, int level, int nativeLevel) {
     const int original = static_cast<int>(gGetter(unit, stat, 0));

@@ -180,6 +180,11 @@ unsigned RollMonsterTypeCount(unsigned depth, unsigned availableTypes,
 }
 inline constexpr unsigned minimumMobPackSize = 3;
 
+constexpr unsigned MinimumPackAtDepth(int depth) noexcept {
+    if (depth < 100) return minimumMobPackSize;
+    return minimumMobPackSize + 1 + (std::min)(5, (depth - 100) / 25);
+}
+
 constexpr unsigned MissingMobPackMembers(unsigned livingHostiles,
     unsigned requiredHostiles = minimumMobPackSize) noexcept {
     return livingHostiles < requiredHostiles ?

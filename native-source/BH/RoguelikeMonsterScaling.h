@@ -6,6 +6,27 @@
 namespace RoguelikeMonsterScaling {
 constexpr int kHitPointUnit = 256;
 
+// The first 100 extra floors add 80% life and 37.5% damage. Diminishing
+// returns keep the multipliers below 5x and 2.5x even on very deep saves.
+constexpr int EndgameBonusBP(int depth, int limitBP, int halfDepth) noexcept {
+    if (depth <= 99) return 0;
+    const std::int64_t extra = depth - 99;
+    return static_cast<int>(extra * limitBP / (extra + halfDepth));
+}
+
+constexpr int LifeBonusBP(int depth) noexcept {
+    return EndgameBonusBP(depth, 40000, 400);
+}
+
+constexpr int DamageBonusBP(int depth) noexcept {
+    return EndgameBonusBP(depth, 15000, 300);
+}
+
+constexpr int BoostRaw(int raw, int bonusBP) noexcept {
+    const auto value = raw + (std::int64_t(raw) * bonusBP + 5000) / 10000;
+    return value > INT_MAX ? INT_MAX : static_cast<int>(value);
+}
+
 struct HitPoints {
     int currentRaw;
     int maximumRaw;

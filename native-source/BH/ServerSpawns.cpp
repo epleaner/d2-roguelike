@@ -8461,7 +8461,8 @@ json CompleteArenaEncounter(void* game, UnitAny* player, int level) {
     }
     json result = EnsureArenaEncounter(game, player, level,
         zone.selectedMonsterClasses, zone.selectedMonsterClassCount,
-        zone.configuredRow.wMonLvl[0]);
+        zone.configuredRow.wMonLvl[0],
+        RoguelikeProgression::MinimumPackAtDepth(zone.absoluteDepth));
     if (!result.value("ok", false)) return DegradeEncounter(level, std::move(result));
     if (!runPopulationReady[level]) return result;
     const unsigned extra = ExtraBossCount(zone.affixes);
@@ -11405,7 +11406,7 @@ int CombatRunDepth(void* game, int area) {
     if (!zone.configured ||
         (zone.kind != Pending::ZoneKind::Monster && !BossZone(zone.kind)) ||
         zone.depth < 1 || zone.depth > 99) return 0;
-    return zone.depth;
+    return zone.absoluteDepth > 99 ? zone.absoluteDepth : zone.depth;
 }
 unsigned TooltipRunDepth() {
     return tooltipRunDepth.load(std::memory_order_acquire);
