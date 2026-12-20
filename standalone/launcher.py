@@ -55,7 +55,7 @@ class Launcher(tk.Tk):
             wine_button = ttk.Button(buttons, text="Play in Wine", command=lambda: self.play(wine=True))
             wine_button.grid(row=0, column=1, padx=(0, 8))
             self.controls += (wine_button,)
-            self.status.set("Play in Wine starts the game in a window without sound.")
+            self.status.set("Play in Wine starts the game in a window with sound enabled.")
         ttk.Button(buttons, text="Licenses", command=self.show_licenses).grid(row=0, column=2)
         ttk.Label(frame, textvariable=self.status, wraplength=540, justify="left").grid(
             row=5, column=0, columnspan=2, sticky="ew", pady=(14, 0))
@@ -157,7 +157,7 @@ class Launcher(tk.Tk):
                     _TITLE, "Set Game.exe to Windows 7 mode in this Wine prefix?\n\n"
                     "This replaces the Windows version setting for every Game.exe in this prefix. "
                     "It stays in effect until you change it in winecfg. Other programs are unaffected.\n\n"
-                    "The Abyss will open in a window without sound.", parent=self, default="no"):
+                    "The Abyss will open in a window with sound enabled.", parent=self, default="no"):
                 return
         self._run(f"Checking for updates and starting {_TITLE}…",
                   lambda folder: install.play(folder, wine=wine),

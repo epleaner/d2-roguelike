@@ -679,8 +679,8 @@ def launch(folder: Path, *, wine: bool = False) -> int:
         _prepare_resolution_config(project)
         if wine:
             _prepare_wine_game()
-        options = ["-w", "-ns"] if wine else ["-3dfx"]
-        process = subprocess.Popen([str(project / "Game.exe"), *options, "-direct", "-txt"],
+        display = "-w" if wine else "-3dfx"
+        process = subprocess.Popen([str(project / "Game.exe"), display, "-direct", "-txt"],
                                    cwd=project, close_fds=True)
         return process.pid
 
