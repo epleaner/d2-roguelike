@@ -1,0 +1,31 @@
+name: Announce Abyss release on Discord
+on:
+  release:
+    types: [published]
+permissions: {}
+
+jobs:
+  announce:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Post release notes to announcements
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        shell: bash
+        run: |
+          jq '.release | {
+            allowed_mentions: {parse: []},
+            embeds: [{
+              title: ((.name // .tag_name)[:128]),
+              url: .html_url,
+              description: ((.body // "") | if length > 1800 then .[:1799] + "…" else . end),
+              fields: [{name: "The Abyss", value: ("[Download and full release notes](" + .html_url + ")")}],
+              color: 15779438
+            }]
+          }' "$GITHUB_EVENT_PATH" |
+            curl --fail --silent --show-error --max-time 30 \
+              -H 'Content-Type: application/json' --data-binary @- \
+              "${DISCORD_WEBHOOK_URL:?Missing Discord webhook}?wait=true" |
+            jq -e '(.channel_id == "1584260216168390857") and (.id != null)'
