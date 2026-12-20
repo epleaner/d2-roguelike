@@ -27,7 +27,7 @@ Windows may warn you because the launcher is unsigned. If you already play The A
 
 **Lutris and Wine (experimental).** Download the latest `The-Abyss.exe` even if you already have the mod. Play updates the mod, not the launcher. Run it in the same 64-bit Wine prefix as PD2, with 32-bit game support. Use a short ASCII path such as `C:\Games\Abyss`. Close the game in every prefix first: the launcher cannot see processes in another prefix.
 
-Choose **Play in Wine** to run in a window with sound enabled. If prompted, confirm Windows 7 mode. This setting applies to every `Game.exe` in that prefix, not to the launcher or the entire prefix. To undo it, open **winecfg → Applications**, select `Game.exe` and restore the previous Windows version. Regular **Play** keeps the standard graphics and sound options but does not reset Wine settings.
+Choose **Play in Wine** to start with sound enabled. The window maximizes after the intro. If prompted, confirm Windows 7 mode. This setting applies to every `Game.exe` in that prefix, not to the launcher or the entire prefix. To undo it, open **winecfg → Applications**, select `Game.exe` and restore the previous Windows version. Regular **Play** keeps the standard graphics and sound options but does not reset Wine settings.
 
 ## The run
 

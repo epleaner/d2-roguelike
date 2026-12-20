@@ -663,6 +663,30 @@ def _prepare_wine_game() -> None:
             winreg.SetValueEx(key, "Version", 0, winreg.REG_SZ, "win7")
 
 
+def _maximize_wine_game(process: subprocess.Popen) -> None:
+    """Let the game scale its own mouse coordinates after the intro."""
+    import ctypes
+    from ctypes import wintypes
+    import time
+
+    user = ctypes.windll.user32
+    owner = wintypes.DWORD()
+    client = wintypes.RECT()
+    deadline = time.monotonic() + 30
+    while process.poll() is None and time.monotonic() < deadline:
+        window = user.FindWindowW("Diablo II", "Diablo II")
+        if window:
+            user.GetWindowThreadProcessId(window, ctypes.byref(owner))
+            # The 640x480 intro resets the window when it switches to the menu.
+            if (owner.value == process.pid and user.IsWindowVisible(window)
+                    and user.GetClientRect(window, ctypes.byref(client))
+                    and client.right >= 800 and client.bottom >= 600):
+                if not user.IsIconic(window) and not user.IsZoomed(window):
+                    user.PostMessageW(window, 0x0112, 0xF030, 0)  # WM_SYSCOMMAND, SC_MAXIMIZE
+                return
+        time.sleep(0.2)
+
+
 def launch(folder: Path, *, wine: bool = False) -> int:
     """Start the installed game; the player chooses Single Player."""
     folder = _selected_root(folder)
@@ -682,7 +706,9 @@ def launch(folder: Path, *, wine: bool = False) -> int:
         display = "-w" if wine else "-3dfx"
         process = subprocess.Popen([str(project / "Game.exe"), display, "-direct", "-txt"],
                                    cwd=project, close_fds=True)
-        return process.pid
+    if wine:
+        _maximize_wine_game(process)
+    return process.pid
 
 
 def play(folder: Path, *, wine: bool = False) -> tuple[int, bool]:
