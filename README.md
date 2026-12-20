@@ -31,7 +31,7 @@ Kill the first Zombie and pick up the **Tome of Rememberance**, **Horadric Cube*
 
 Clear a combat map to earn a level on top of your kill XP. Chat shows how many monsters are left, including any you haven’t seen yet.
 
-Up to three portals open after a clear. The [portal labels](https://abyss.elipleaner.com/gallery/#zones) show the reward, map size, area level, modifiers and any change in monster density. A boss portal is the only way forward when it appears.
+Up to three portals open after a clear. [Monster portals](https://abyss.elipleaner.com/gallery/#zones) show the reward, map size, modifiers and any change in monster density. Boss portals show just the boss’s name. When one appears, it’s the only way forward.
 
 **Pick up your loot before you leave.** Portals are one-way. Even if you see the same map again, your old drops will be gone.
 

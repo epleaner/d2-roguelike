@@ -17,7 +17,6 @@ struct Request {
     const wchar_t* monsterName = nullptr;
     const wchar_t* monsterPrefix = nullptr;
     const wchar_t* monsterSuffix = nullptr;
-    int areaLevel = 0;
     int density = 0;
     std::uint64_t mapTiles = 0;
     const RoguelikeAffixes::NativeStat* stats = nullptr;
@@ -174,17 +173,6 @@ inline bool AppendMonsterName(wchar_t* output, std::size_t capacity,
     return true;
 }
 
-inline bool AppendInteger(wchar_t* output, std::size_t capacity,
-    std::size_t& length, int value) {
-    if (length >= capacity) return false;
-    const int written = std::swprintf(output + length, capacity - length,
-        L"%d", value);
-    if (written < 0 || static_cast<std::size_t>(written) >= capacity - length)
-        return false;
-    length += static_cast<std::size_t>(written);
-    return true;
-}
-
 inline bool AppendSignedValue(wchar_t* output, std::size_t capacity,
     std::size_t& length, int value, Unit unit) {
     if (length >= capacity || unit == Unit::None) return false;
@@ -277,7 +265,7 @@ inline bool AppendMonsterArea(wchar_t* output, std::size_t capacity,
     if ((IsSparseDensity(request.density) || request.density >= 1200) &&
         (!AppendText(output, capacity, length, Density(request.density)) ||
          !AppendChar(output, capacity, length, L' '))) return false;
-    return AppendText(output, capacity, length, L"Area, Lv. ");
+    return AppendText(output, capacity, length, L"Area");
 }
 
 inline bool Format(const Request& request, wchar_t* output,
@@ -328,27 +316,24 @@ inline bool Format(const Request& request, wchar_t* output,
 
     const wchar_t monsterColor = request.kind == Kind::Boss ? L'4' :
         QualityColor(request.quality);
-    if (!monsterColor || !request.reward ||
-        (request.kind == Kind::Monster &&
-         ((request.statCount && !request.stats) || request.statCount > 48)))
-        return fail();
+    if (!monsterColor) return fail();
 
     // The client renders newline-separated object-label lines bottom-to-top.
-    if (!AppendText(output, capacity, length, L"Reward: ") ||
-        !AppendText(output, capacity, length, request.reward)) return fail();
     if (request.kind == Kind::Monster) {
-        if (!AppendRewardBonus(output, capacity, length, request)) return fail();
+        if ((request.statCount && !request.stats) || request.statCount > 48 ||
+            !AppendText(output, capacity, length, L"Reward: ") ||
+            !AppendText(output, capacity, length, request.reward) ||
+            !AppendRewardBonus(output, capacity, length, request)) return fail();
         for (unsigned index = request.statCount; index > 0; --index) {
             const auto& stat = request.stats[index - 1];
-            if (stat.mapStat != 372 && !AppendEffect(output, capacity, length, stat))
-                return fail();
+            if (stat.mapStat == 372 || (stat.mapStat == 374 && stat.value <= 0)) continue;
+            if (!AppendEffect(output, capacity, length, stat)) return fail();
         }
         if (!AppendChar(output, capacity, length, L'\n') ||
-            !AppendMonsterArea(output, capacity, length, request)) return fail();
-    } else if (!AppendText(output, capacity, length, L"\nArea Lv. ")) return fail();
-    if (!AppendInteger(output, capacity, length, request.areaLevel) ||
-        !AppendChar(output, capacity, length, L'\n') ||
-        !AppendColor(output, capacity, length, monsterColor) ||
+            !AppendMonsterArea(output, capacity, length, request) ||
+            !AppendChar(output, capacity, length, L'\n')) return fail();
+    }
+    if (!AppendColor(output, capacity, length, monsterColor) ||
         !AppendMonsterName(output, capacity, length, request) ||
         !AppendColor(output, capacity, length, L'0')) return fail();
     return true;

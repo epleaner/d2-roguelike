@@ -7068,18 +7068,17 @@ bool FormatChoiceName(wchar_t (&text)[2048], const wchar_t* monsterName,
     } else {
         request.kind = RoguelikePortalLabels::Kind::Monster;
         request.mapTiles = AuthoredMapTiles(table, target);
+        request.quality = zone.affixes.quality;
+        request.monsterPrefix = hasPrefix ? prefixName : nullptr;
+        request.monsterSuffix = hasSuffix ? suffixName : nullptr;
+        request.density = zone.density;
+        request.stats = zone.affixes.stats.data();
+        request.statCount = zone.affixes.statCount;
+        request.reward = RewardFocusName(zone.reward);
+        request.focus = zone.reward;
+        request.rewardBonusBP = zone.affixes.rewardBonusBP;
     }
-    request.quality = zone.affixes.quality;
     request.monsterName = displayName;
-    request.monsterPrefix = hasPrefix ? prefixName : nullptr;
-    request.monsterSuffix = hasSuffix ? suffixName : nullptr;
-    request.areaLevel = zone.monsterLevel;
-    request.density = zone.density;
-    request.stats = zone.affixes.stats.data();
-    request.statCount = zone.affixes.statCount;
-    request.reward = RewardFocusName(zone.reward);
-    request.focus = zone.reward;
-    request.rewardBonusBP = zone.affixes.rewardBonusBP;
     return RoguelikePortalLabels::Format(request, text, 2048);
 }
 
