@@ -8,7 +8,6 @@ from itertools import groupby
 import mod_archive
 
 ASSET_ARCHIVE_SHA256 = "6945dc862f2360df61ce9d21652a5587b4637b1251ae51d0d1e2ce1713588cd9"
-EXPANSION_SHA256 = "04e35bffeae8d9959042832055702f8b5b4567ca5505ff1df0cf3fd6d5beb6c2"
 SOURCE_MEMBER = r"data\global\ui\FrontEnd\gameselectscreenEXP.dc6"
 PALETTE_MEMBER = r"data\global\palette\ACT5\pal.dat"
 OUTPUT_PATH = SOURCE_MEMBER.replace("\\", "/")
@@ -131,5 +130,5 @@ def brand(source: bytes, palette: bytes) -> bytes:
 def from_archives(assets, expansion) -> bytes:
     with mod_archive._authenticated_archive(assets, ASSET_ARCHIVE_SHA256) as read:
         source = read(SOURCE_MEMBER)
-    with mod_archive._authenticated_archive(expansion, EXPANSION_SHA256) as read:
+    with mod_archive._archive_members(expansion) as read:
         return brand(source, read(PALETTE_MEMBER))

@@ -63,6 +63,16 @@ def _authenticated_archive(path, expected_sha256):
     path = Path(path).resolve(strict=True)
     if sha256(path) != expected_sha256:
         raise ValueError('Archive differs from authenticated source identity')
+    with _archive_members(path) as read:
+        yield read
+        if sha256(path) != expected_sha256:
+            raise ValueError('Archive changed during extraction')
+
+
+@contextmanager
+def _archive_members(path):
+    """Read bounded, untrusted MPQ members. Callers must verify content before use."""
+    path = Path(path).resolve(strict=True)
     storm = _storm_library()
     handle, dword = ctypes.c_void_p, ctypes.c_uint32
     signatures = {
@@ -83,12 +93,12 @@ def _authenticated_archive(path, expected_sha256):
     opener.restype = ctypes.c_bool
     archive = handle()
     if not opener(archive_path, 0, 0x100, ctypes.byref(archive)):
-        raise ValueError('StormLib refused the authenticated archive')
+        raise ValueError('Cannot open game archive: ' + path.name)
 
     def read(name):
         file = handle()
         if not storm.SFileOpenFileEx(archive, name.encode('ascii'), 0, ctypes.byref(file)):
-            raise ValueError('Archive member unavailable: ' + name)
+            raise ValueError(f'Missing game file in {path.name}: {name}')
         try:
             high = dword()
             size = storm.SFileGetFileSize(file, ctypes.byref(high))
@@ -103,8 +113,6 @@ def _authenticated_archive(path, expected_sha256):
 
     try:
         yield read
-        if sha256(path) != expected_sha256:
-            raise ValueError('Archive changed during extraction')
     finally:
         storm.SFileCloseArchive(archive)
 

@@ -200,6 +200,7 @@ Click **Play** to check for updates. If the service is down, you can still play 
 | Problem | What to do |
 | --- | --- |
 | Launcher rejects the folder | Select the full Diablo II folder, not `ProjectD2`. Check for Season 14 Patch #2 and use a short path with only ASCII characters. |
+| “Required authenticated map archive differs” | Replace `PD2-Roguelike.exe` with the [latest launcher](https://github.com/epleaner/d2-roguelike/releases/latest/download/PD2-Roguelike.exe), select the same copy and click **Play**. Starting with v0.8.60, the launcher checks the files inside map archives instead of requiring an exact archive size. |
 | Filter link points to your original install | In the copied PD2 launcher, select a filter inside the copy’s `ProjectD2\filters` folder. Leave the original alone. |
 | No entrance after switching characters | Save and exit, quit Diablo II completely, then click **Play** in the launcher and load the character again. |
 | Stuck on resume or unable to target monsters | Update to v0.8.57 or later. Choose **Return to the Abyss** to restart at the same depth on a replacement map. |

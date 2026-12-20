@@ -1,4 +1,4 @@
-"""Reconstruct one published, pinned Store revision from player-owned authenticated MPQs.
+"""Reconstruct one published, pinned Store revision from verified player-owned assets.
 
 The public plan contains Store operations and hashes, never source tables or assets.
 The returned directory is staged data, not a game installation.
@@ -44,10 +44,6 @@ _BRANDED_RECORDS = sorted([*_MAP_TOME_SCROLL_RECORDS, title_art.RECORD],
                           key=lambda record: record["path"])
 _CUSTOM_TITLE_RECORDS = sorted([*_MAP_TOME_SCROLL_RECORDS, title_art.ARTWORK_RECORD],
                                key=lambda record: record["path"])
-_ARCHIVE_BYTES = {"d2data.mpq": 269191615, "d2exp.mpq": 250156780,
-                  "pd2maps.mpq": 5240233}
-_PATCH_ARCHIVES = {2108703: "b976e7847dda696f54198a9477819f96579c4894f54381c72afb4937e919e0a9",
-                   3915305: "81470b762c497a8fcaf9a09990c0e869a4175395ef1fae13bd85cfec7b688ddc"}
 _REVISION_FIELDS = frozenset({"schema_version", "revision", "baseline_id", "files", "changes",
                               "localization_source_id", "recipes", "unique_items", "skills",
                               "monsters", "visual_assets", "row_templates"})
@@ -208,7 +204,7 @@ def _arena_from_tower(original):
 
 
 def _arena_from_classic(path):
-    with mod_archive._authenticated_archive(path, CLASSIC_SHA256) as read:
+    with mod_archive._archive_members(path) as read:
         return _arena_from_tower(read(TOWER_MEMBER))
 
 
@@ -222,13 +218,7 @@ def _map_assets(classic_archive, expansion_archive, patch_archive, maps_archive,
     for archive, path in paths.items():
         if path is None:
             raise ValueError("Required authenticated map archive is missing: " + archive)
-        size = Path(path).stat().st_size
-        digest = (_PATCH_ARCHIVES.get(size) if archive == "patch_d2.mpq" else
-                  map_recipes.DATA["archives"][archive]
-                  if size == _ARCHIVE_BYTES[archive] else None)
-        if digest is None:
-            raise ValueError("Required authenticated map archive differs: " + archive)
-        with mod_archive._authenticated_archive(path, digest) as read:
+        with mod_archive._archive_members(path) as read:
             if archive == "d2data.mpq":
                 assets[ARENA_PATH] = _arena_from_tower(read(TOWER_MEMBER))
                 if include_tome:
@@ -250,7 +240,7 @@ def _map_assets(classic_archive, expansion_archive, patch_archive, maps_archive,
                     continue
                 source = read(recipe["member"].replace("/", "\\"))
                 if (len(source), mod_data._hash(source)) != (recipe["sourceBytes"], recipe["sourceSha"]):
-                    raise ValueError("Authenticated map member differs: " + output)
+                    raise ValueError(f"Incompatible map in {archive}: {recipe['member']}")
                 derived = ds1_reconstruct.reconstruct(source, recipe["operation"], recipe["walls"])
                 if output in _SEALED_TOWN_MAPS:
                     derived = ds1_reconstruct.seal_town(derived)
@@ -281,8 +271,6 @@ def render_plan(plan: dict, pd2_archive: Path, classic_archive: Path, output_dir
     for path, data in tables.items():
         if (len(data), mod_data._hash(data)) != (inventory[path]["bytes"], inventory[path]["sha256"]):
             raise ValueError("Authenticated PD2 source table differs: " + path)
-    if not revision.get("visual_assets") and mod_archive.sha256(classic_archive) != CLASSIC_SHA256:
-        raise ValueError("Classic archive is not the authenticated LoD source")
     localization = None
     if "localization_source" in baseline:
         localization = mod_archive.read_english_patchstring(pd2_archive, PINNED_SOURCE["sha256"])
