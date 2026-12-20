@@ -4,6 +4,14 @@ A single-player roguelike for Project Diablo 2. Each map ends with a choice of p
 
 [Install](#install) · [The run](#the-run) · [Tome upgrades](#tome-upgrades) · [Portal rerolls](#roguelike-items) · [Loot filters](#loot-filters) · [Troubleshooting](#updates-and-troubleshooting)
 
+| [Hunt for uniques](#where-to-find-loot) | [Farm runes](#modifiers) |
+| --- | --- |
+| [![Rare portal: monsters deal 21% more physical damage, with a bonus to unique drops](https://abyss.elipleaner.com/gallery/zones/unique-rare.webp)](https://abyss.elipleaner.com/gallery/zones/unique-rare.webp) | [![Socketables portal: monsters deal more cold damage, with an extra rune chance per kill](https://abyss.elipleaner.com/gallery/zones/socketables-magic.webp)](https://abyss.elipleaner.com/gallery/zones/socketables-magic.webp) |
+| **[Choose a Tome upgrade](#tome-upgrades)** | **[Imbue an item](#optional-encounters)** |
+| [![Increased Attack Speed inscription on the Ancients’ Summit](https://abyss.elipleaner.com/gallery/encounters/summit.webp)](https://abyss.elipleaner.com/gallery/encounters/summit.webp) | [![A sword in the Imbue Altar before its modifiers are replaced](https://abyss.elipleaner.com/gallery/encounters/imbue-offering.webp)](https://abyss.elipleaner.com/gallery/encounters/imbue-offering.webp) |
+
+[More screenshots](https://abyss.elipleaner.com/gallery/)
+
 ## Install
 
 Requires Windows, classic Diablo II: Lord of Destruction and [Project Diablo 2](https://www.projectdiablo2.com/download) **Season 14 Patch #2**. Diablo II: Resurrected won’t work.
@@ -146,6 +154,8 @@ Each effect can be learned once. Its strength depends on your current depth, no 
 | All Skills | 1 | 2 | 4 |
 
 All Skills starts at +1 at depth 5, then gains another point at 33, 66 and 99. The pool has 16 effects, but only 13 summit maps are available in one run.
+
+[<img src="https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp" alt="Tome of Rememberance with 13 inscriptions at depth 99, including 99% Magic Find and 99% experience" width="380">](https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp)
 
 ## Roguelike items
 
