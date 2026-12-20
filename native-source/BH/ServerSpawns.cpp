@@ -17,6 +17,7 @@
 #include "RoguelikeSummitGeometry.h"
 #include "RoguelikeResistance.h"
 #include "RoguelikeDepthMagic.h"
+#include <fstream>
 #include <array>
 #include <detours.h>
 #include <tlhelp32.h>
@@ -126,6 +127,7 @@ struct Pending {
         bool merchantRoleOverride = false;
         std::array<int, 3> merchantRoleClasses{};
         bool resumeCleared = false;
+        bool replayCombat = false;
         int densityBaseline = 0;
         std::array<int, 4> monsterClasses{};
         unsigned monsterClassCount = 0;
@@ -147,6 +149,7 @@ struct Pending {
         int absoluteDepth = 0;
     };
     std::optional<Zone> zoneJob;
+    int offerIndex = -1;
     bool retireJob = false, retireCommit = false;
     int retireFrom = 0;
     bool levelInventory = false;
@@ -196,6 +199,7 @@ struct RunResumeState {
     bool starterSettled = false;
     int rootLevel = 20;
     std::string snapshotPath;
+    std::vector<Pending::Zone> offers;
     Pending::Zone zone{};
     RoguelikeLoot::ChestProgress chestSettled{};
     std::array<int, RoguelikeLoot::kMaximumChestUniqueIds> chestUniqueIds{};
@@ -209,6 +213,7 @@ json lastRunSnapshotStatus = {{"attempted", false}, {"reason", "no_exit_observed
 struct ZoneSlot {
     LevelsTxt original{};
     LevelsTxt configuredRow{};
+    int rolledDensity = 0;
     bool configured = false;
     int magicFind = 0;
     int depth = 0;
@@ -256,6 +261,7 @@ struct ZoneSlot {
     bool bossDeathLootPaid = false;
     bool bossRewardsPaid = false;
     int lootScaleBP = 0;
+    bool replayCombat = false, killedHostile = false;
     json bossRewards;
     // Forge UnitAny records retain native room pointers until tome retirement.
     struct SummitLease {
@@ -329,6 +335,7 @@ std::atomic<bool> runDeathHandled{false};
 UnitAny* runPlayer = nullptr; // Server-thread only; cleared before game teardown.
 std::string runEpoch;
 std::string runCharacterName; // Owned while the player record is valid; used during teardown.
+DWORD runCharacterClass = 0;
 std::atomic<int> runStage{0};
 // A normal client skill selection is required; keep its temporary skill stable.
 std::atomic<bool> runAuraPending{false};
@@ -356,7 +363,7 @@ bool ClearRunAuraSkill(void* game, UnitAny* player);
 const SkillsTxt* RunAuraSkill(const RoguelikeAura::Config* config);
 std::atomic<bool> runStarterSettled{false};
 std::atomic<bool> runBossKillWitness{false}; // Server-certified death; client only requests a later census.
-std::atomic<bool> runClearRetry{false}; // A witnessed clear awaits a stable room snapshot.
+std::atomic<bool> runClearRetry{false}; // Server census pending for the current encounter.
 std::atomic<bool> runChoicePlacementPending{false};
 constexpr int kAbyssVoicePending = -1;
 constexpr int kAbyssVoiceAttempted = -2;
@@ -2699,6 +2706,7 @@ UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags) {
     if (!RoguelikeMonsterDropContext(game, drop, area))
         return originalNaturalDrop(game, drop, flags);
     if (area == 20 && runRootLevel == 20) return nullptr;
+    if (zoneSlots[area].replayCombat) return nullptr;
     // The engine rolls a second treasure class independently of OnNaturalKill.
     // Never let it bypass the focus, rune weights or scripted trophy selector.
     if (!base || base->bunique || drop->quality == 5 || drop->quality == 7 ||
@@ -4216,13 +4224,15 @@ LoadActPalette TownPaletteLoader() {
         return nullptr;
     return reinterpret_cast<LoadActPalette>(entry);
 }
-void UpdateTownPalette(int level) {
-    static int active = 0; // client thread only
-    if (!IsGameReady()) { active = 0; return; }
-    const int act = level >= 13 && level <= 254 && zoneSlots[level].configured ?
-        zoneSlots[level].townAct : 0;
-    const int palette = act ? act - 1 : 0;
-    if (palette == active || !PortalArea(D2CLIENT_GetPlayerUnit(), level)) return;
+void UpdateArenaPalette(int level) {
+    static int active = -1; // client thread only
+    if (!IsGameReady()) { active = -1; return; }
+    if (!level) level = 1; // Town after a same-game death.
+    // Combat rooms (including the Harem) use the source campaign palette
+    // too. townAct is a merchant binding, not the visual identity of a room.
+    const int palette = level >= 13 && level <= 254 && zoneSlots[level].configured ?
+        zoneSlots[level].configuredRow.nPal : 0;
+    if (palette > 4 || palette == active || !PortalArea(D2CLIENT_GetPlayerUnit(), level)) return;
     if (auto load = TownPaletteLoader()) {
         load(static_cast<BYTE>(palette));
         active = palette;
@@ -5734,7 +5744,7 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     for (unsigned difficulty = 0; difficulty < 3; ++difficulty) {
         replacement.wMonLvl[difficulty] = static_cast<WORD>(zone.monsterLevel);
         replacement.wMonLvlEx[difficulty] = static_cast<WORD>(zone.monsterLevel);
-        replacement.dwMonDen[difficulty] = zone.density;
+        replacement.dwMonDen[difficulty] = zone.resumeCleared ? 0 : zone.density;
     }
     for (unsigned index = 0; index < 25; ++index) {
         replacement.wMon[index] = 0;
@@ -5774,15 +5784,17 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     // MonsterRegion receives the native map-world density and area-level roll.
     // Automated choices apply stock density affixes to the highest eligible
     // vanilla area density. Explicit/test zones keep their absolute density.
-    const int baselineDensity =
+    // Suppress both native population sources, including map-added packs.
+    if (zone.resumeCleared) mapAffixes = {};
+    const int baselineDensity = zone.resumeCleared ? 0 :
         ordinary && zone.depth && !zone.testOnly ?
             zone.densityBaseline : zone.density;
     *reinterpret_cast<DWORD*>(region + 0x2B8) = baselineDensity;
     *reinterpret_cast<int*>(region + 0x2dc) = zone.monsterLevel;
     *reinterpret_cast<int*>(region + 0x2e0) =
-        zone.monsterLevel - zone.affixes.areaLevel;
+        zone.monsterLevel - mapAffixes.areaLevel;
     if (!ApplyMapContext(game, request.expectedEpoch, zone.level,
-            mapAffixes, zone.density, zone.monsterLevel, baselineDensity, imageError)) {
+            mapAffixes, replacement.dwMonDen[0], zone.monsterLevel, baselineDensity, imageError)) {
         *reinterpret_cast<DWORD*>(region + 0x2B8) = originalDensity;
         *reinterpret_cast<int*>(region + 0x2dc) = originalLevel;
         *reinterpret_cast<int*>(region + 0x2e0) = originalBaseLevel;
@@ -5810,7 +5822,7 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     slot.legacySummit = zone.legacySummit;
     slot.merchantRoleOverride = zone.merchantRoleOverride;
     slot.merchantRoleClasses = zone.merchantRoleClasses;
-    slot.affixes = mapAffixes;
+    slot.affixes = zone.resumeCleared ? zone.affixes : mapAffixes;
     slot.kind = zone.kind;
     slot.forgeEffects = zone.forgeEffects;
     slot.forgeObjectIds = zone.forgeObjectIds;
@@ -5834,10 +5846,12 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     slot.bossDeathLootPaid = zone.bossDeathLootPaid;
     slot.bossRewardsPaid = zone.bossRewardsPaid;
     slot.lootScaleBP = zone.lootScaleBP;
+    slot.replayCombat = zone.replayCombat;
     slot.selectedMonsterClasses = zone.monsterClasses;
     slot.selectedMonsterClassCount = zone.monsterClassCount;
     slot.reward = zone.reward;
     slot.configuredRow = replacement;
+    slot.rolledDensity = zone.density;
     slot.configured = true;
     json selectedMonsterClasses = json::array();
     for (unsigned index = 0; index < zone.monsterClassCount; ++index)
@@ -8494,6 +8508,9 @@ json CompleteArenaEncounter(void* game, UnitAny* player, int level) {
     if (!InitializeZoneLoot(game, player, level, zone, result.value("living_hostiles", 0u), extra))
         return DegradeEncounter(level, Failure("final monster population unavailable for loot"));
     runEncounters[level] = result.value("status", "") == "natural_population" ? 1 : 2;
+    // Only arm after certifying a populated pack. A disappearing monster can
+    // lose its room before the post-kill listener can identify its arena.
+    runClearRetry.store(true, std::memory_order_release);
     return result;
 }
 json ArmRun(void* game, UnitAny* player, const Pending& request);
@@ -9656,6 +9673,7 @@ json ArmRun(void* game, UnitAny* player, const Pending& request) {
     }
     runActiveSerial = activeSerial;
     runCharacterName = std::move(characterName);
+    runCharacterClass = player->dwTxtFileNo;
     runPlayer = player;
     runDeathHandled.store(false, std::memory_order_release);
     runEpoch = request.expectedEpoch;
@@ -9886,6 +9904,7 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
         {"boss_death_loot_paid", zone.bossDeathLootPaid},
         {"boss_rewards_paid", zone.bossRewardsPaid},
         {"loot_scale_bp", zone.lootScaleBP},
+        {"replay_combat", zone.replayCombat},
         {"monster_classes", std::move(monsterClasses)},
         {"test_only", zone.testOnly}, {"cleared", cleared},
         {"chest_settled", std::move(chests)},
@@ -10167,6 +10186,12 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel, int legacyDepth,
     if (zone.lootScaleBP && (zone.kind != Pending::ZoneKind::Monster ||
             zone.lootScaleBP < 2000)) return false;
     if (!ReadBossPayouts(value, zone)) return false;
+    if (value.contains("replay_combat")) {
+        if (!value["replay_combat"].is_boolean()) return false;
+        zone.replayCombat = value["replay_combat"].get<bool>();
+        if (zone.replayCombat && (cleared ||
+            (zone.kind != Pending::ZoneKind::Monster && !BossZone(zone.kind)))) return false;
+    }
     if (!ReadAffixSnapshot(value["affixes"], zone.affixes)) return false;
     if (zone.kind == Pending::ZoneKind::Monster &&
         !ValidOrdinaryDensity(zone)) return false;
@@ -10353,6 +10378,32 @@ bool ParseRunSnapshot(const json& snapshot, UnitAny* player,
         if (zone.kind == Pending::ZoneKind::Monster && !zone.testOnly)
             ApplyZoneFocus(zone, D2COMMON_GetUnitStat(player, STAT_LEVEL, 0) >= 99);
     }
+    if (snapshot.contains("offers")) {
+        const auto& offers = snapshot["offers"];
+        if (!offers.is_array() || offers.size() > 3 || (!offers.empty() && !resume.rootCleared)) {
+            error = "invalid saved portal count";
+            return false;
+        }
+        const int depthNow = active == 20 ? 1 : resume.zone.absoluteDepth;
+        const int next = depthNow == INT_MAX ? INT_MAX : depthNow + 1;
+        std::array<bool, 255> used{};
+        used[active] = true;
+        for (const auto& offer : offers) {
+            int target;
+            RunResumeState parsed;
+            if (!SnapshotInteger(offer, "level", 13, 254, target) ||
+                !IsRunArenaLevel(target) || used[target] ||
+                !ReadZoneSnapshot(offer, target, 0, parsed) ||
+                parsed.rootCleared || parsed.zone.testOnly || parsed.zone.replayCombat ||
+                parsed.zone.absoluteDepth != next) {
+                error = "invalid saved portal destination or roll";
+                return false;
+            }
+            used[target] = true;
+            ApplyZoneFocus(parsed.zone, D2COMMON_GetUnitStat(player, STAT_LEVEL, 0) >= 99);
+            resume.offers.push_back(std::move(parsed.zone));
+        }
+    }
     resume.rootLevel = active;
     resume.starterSettled = snapshot["starter_settled"].get<bool>();
     error.clear();
@@ -10394,8 +10445,21 @@ bool LoadRunSnapshot(UnitAny* player, std::shared_ptr<RunResumeState>& saved,
         return false;
     }
     const json snapshot = json::parse(bytes, nullptr, false);
+    // A deleted character's route file can outlive the .d2s. Never attach a
+    // progressed checkpoint to a new level-one character with the same name.
+    int savedClass;
+    if (snapshot.contains("character_class")) {
+        if (!SnapshotInteger(snapshot, "character_class", 0, 6, savedClass)) {
+            error = "invalid saved character class";
+            return false;
+        }
+        if (static_cast<DWORD>(savedClass) != player->dwTxtFileNo) return true;
+    }
     auto parsed = std::make_shared<RunResumeState>();
     if (!ParseRunSnapshot(snapshot, player, *parsed, error)) return false;
+    if ((parsed->rootCleared || parsed->zone.absoluteDepth > 1) &&
+        D2COMMON_GetUnitStat(player, STAT_LEVEL, 0) == 1 &&
+        !D2COMMON_GetUnitStat(player, STAT_EXP, 0)) return true;
     parsed->snapshotPath = std::move(path);
     saved = std::move(parsed);
     return true;
@@ -10422,7 +10486,7 @@ bool SaveRunSnapshot(void* game, UnitAny* player, std::string& error) {
     } else {
         const ZoneSlot& slot = zoneSlots[to];
         Pending::Zone zone{to, slot.selectedClassId,
-            slot.configuredRow.wMonLvl[0], slot.configuredRow.dwMonDen[0],
+            slot.configuredRow.wMonLvl[0], slot.rolledDensity,
             slot.magicFind};
         zone.monsterClasses = slot.selectedMonsterClasses;
         zone.monsterClassCount = slot.selectedMonsterClassCount;
@@ -10447,6 +10511,7 @@ bool SaveRunSnapshot(void* game, UnitAny* player, std::string& error) {
         zone.bossDeathLootPaid = slot.bossDeathLootPaid;
         zone.bossRewardsPaid = slot.bossRewardsPaid;
         zone.lootScaleBP = slot.lootScaleBP;
+        zone.replayCombat = !runCleared[to] && (slot.replayCombat || slot.killedHostile);
         zone.secondOtherShrine = slot.secondOtherShrine;
         zone.testOnly = slot.testOnly;
         zone.legacySummit = slot.legacySummit;
@@ -10490,6 +10555,23 @@ bool SaveRunSnapshot(void* game, UnitAny* player, std::string& error) {
         {"starter_settled", runStarterSettled.load(std::memory_order_acquire)},
         {"set_pieces", SavedSetPieces()}, {"edges", json::array()}};
     snapshot["edges"].push_back(std::move(edge));
+    snapshot["character_class"] = runCharacterClass;
+    // Read the current jobs, not the original roll: paid rerolls can change
+    // the target or retire siblings. Never persist game-local object IDs.
+    std::array<std::shared_ptr<Pending>, 3> live{};
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const auto& [id, job] : ownedJobs) {
+            if (job->offerIndex >= 0 && job->triggerSource == to &&
+                job->runSerial == runActiveSerial && job->expectedEpoch == runEpoch &&
+                job->completed && job->zoneJob)
+                live[job->offerIndex] = job;
+        }
+    }
+    auto& offers = snapshot["offers"] = json::array();
+    for (const auto& job : live) {
+        if (job) offers.push_back(ZoneSnapshot(*job->zoneJob, false, {}, {}, 0));
+    }
     const std::string bytes = snapshot.dump();
     const std::string temporary = path + ".tmp";
     if (temporary.size() >= MAX_PATH) {
@@ -10731,8 +10813,12 @@ void ContinueRunResume(void* game, UnitAny* player) {
     }
     if (!runEncounters[level] || runEncounters[level] == kEncounterBuilding || !runError.empty()) return;
     // Noncombat exits were recreated with their event. Only an already-paid
-    // combat clear needs fresh choices without running the clear award again.
+    // combat clear needs its saved choices without running the clear award again.
     if (reopen) ServerSpawns::OfferChoices(game, level);
+    if (runChoicePlacementPending.load(std::memory_order_acquire)) {
+        if (!reopen) ServerSpawns::OfferChoices(game, level);
+        if (runChoicePlacementPending.load(std::memory_order_acquire)) return;
+    }
     if (!runError.empty()) return;
     if (!DeleteFileA(runResume.snapshotPath.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
         runError = "rebuilt route but could not remove the consumed snapshot";
@@ -11080,8 +11166,50 @@ void SettleRunAfterArrival(void* game, UnitAny* player) {
         runStarterSettled.store(true, std::memory_order_release);
     if (runResume.active) ContinueRunResume(game, player);
 }
+// S14 Skills.txt aurastate IDs. Only expiring lists count: passive and
+// equipment-granted auras have no player-facing countdown.
+struct TimedBuff { DWORD state; const wchar_t* label; };
+constexpr TimedBuff timedBuffs[] = {
+    {26,L"SH"}, {32,L"BO"}, {51,L"BC"}, {94,L"FR"}, {95,L"BZ"},
+    {15,L"CO"}, {10,L"FA"}, {88,L"SA"}, {20,L"CA"}, {13,L"BL"},
+    {16,L"EN"}, {188,L"CE"}, {38,L"TS"}, {30,L"ES"}, {14,L"BA"},
+    {101,L"HS"}, {233,L"SW"}, {197,L"JO"}, {139,L"WF"}, {140,L"BR"},
+    {120,L"FR"}, {117,L"ML"}, {151,L"CY"}, {200,L"HU"}, {145,L"AR"},
+    {144,L"HR"}, {157,L"BS"}, {159,L"FD"}, {31,L"VN"}, {158,L"BSH"},
+    {153,L"CS"}, {122,L"TS"}, {123,L"CB"}, {124,L"PH"}, {125,L"FF"},
+    {126,L"BI"}, {127,L"CT"}, {238,L"MB"}, {215,L"DC"}, {224,L"AT"}
+};
+struct BuffSnapshot {
+    DWORD playerId = 0;
+    std::array<unsigned, _countof(timedBuffs)> seconds{};
+};
+std::mutex buffMutex;
+BuffSnapshot buffSnapshot;
+std::atomic<bool> showBuffTimers{false};
+void CaptureBuffTimers(void* game, UnitAny* player) {
+    if (!showBuffTimers.load() || !game || game != runGame.load() ||
+        !player || player != runPlayer) return;
+    const DWORD frame = *reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(game) + 0xA8);
+    BuffSnapshot next{};
+    next.playerId = player->dwUnitId;
+    for (size_t i = 0; i < _countof(timedBuffs); ++i) {
+        const DWORD id = timedBuffs[i].state;
+        if (!D2COMMON_GetUnitState(player, id)) continue;
+        const StatList* list = D2COMMON_GetStateStatList(player, id);
+        // D2StatList: state +14, absolute server expiry +18 (25 frames/s).
+        if (!list || list->_2[0] != id || !list->_2[1]) continue;
+        const LONG frames = static_cast<LONG>(list->_2[1] - frame);
+        if (frames > 0) next.seconds[i] = (static_cast<unsigned>(frames) + 24) / 25;
+    }
+    std::lock_guard<std::mutex> guard(buffMutex);
+    buffSnapshot = next;
+}
 int __fastcall ChatHook(void* game, UnitAny* player, BYTE* packet, int size) {
     const std::string_view command = ChatMessageText(packet, size);
+    if (command == "run timers") {
+        CaptureBuffTimers(game, player);
+        return 0;
+    }
     constexpr std::string_view imbuePrefix = "run imbue ";
     if (command.substr(0, imbuePrefix.size()) == imbuePrefix) {
         SubmitImbueAltar(game, player, command.substr(imbuePrefix.size()));
@@ -11410,7 +11538,18 @@ int CombatRunDepth(void* game, int area) {
 unsigned TooltipRunDepth() {
     return tooltipRunDepth.load(std::memory_order_acquire);
 }
+bool ReplayingCombat(void* game, int area) {
+    return game && game == zoneGame && area >= 13 && area <= 254 &&
+        zoneSlots[area].configured && zoneSlots[area].replayCombat;
+}
 void ApplyStockMapMonster(void* game, UnitAny* monster, int area) {
+    // The engine rebuilds interrupted rooms with new unit IDs. After the
+    // first paid kill, only the once-per-clear reward remains on replay.
+    if (monster && ReplayingCombat(game, area)) {
+        if (setNativeItemStat) setNativeItemStat(monster, STAT_EXP, 0, 0);
+        if (D2COMMON_GetUnitStat(monster, STAT_EXP, 0))
+            runError = "could not suppress repeated monster experience";
+    }
     // Stock map areas may already have state 0xC6 from PD2's spawn hook.
     // Its own applicator rejects duplicate statlists, so use the same guarded
     // path for our extended IDs and tolerate a prior stock application.
@@ -11750,6 +11889,13 @@ Pending::ZoneKind ZoneKindForOffer(RoguelikeProgression::OfferKind kind) {
     }
     return Pending::ZoneKind::Monster;
 }
+// An edict may explicitly request another event. Ordinary exits never
+// repeat the event just entered, even when that event was a forced boss.
+Pending::ZoneKind ForwardKind(Pending::ZoneKind source, Pending::ZoneKind rolled,
+    std::optional<Pending::ZoneKind> forced) {
+    if (forced) return *forced;
+    return rolled == source ? Pending::ZoneKind::Monster : rolled;
+}
 bool RewardFocusAvailable(const Pending::Zone& zone,
     Pending::RewardFocus focus, std::minstd_rand& random);
 // Both initial offers and a scroll reroll use precisely this event/affix
@@ -11770,7 +11916,8 @@ bool RollChoiceZone(void* game, int target, unsigned progressed,
     const unsigned eventRoll = random() % RoguelikeProgression::offerBasisPoints;
     const Pending::ZoneKind rolledKind = ZoneKindForOffer(
         RoguelikeProgression::ChooseOfferKind(progressed, eventRoll, allowMarket));
-    Pending::ZoneKind kind = forcedKind.value_or(rolledKind);
+    Pending::ZoneKind kind = ForwardKind(
+        zoneSlots[runStage.load(std::memory_order_acquire)].kind, rolledKind, forcedKind);
     BossCandidate boss{};
     if (kind == Pending::ZoneKind::Boss &&
         !SelectBossCandidate(game, progressed, random, boss, error, bossActs)) {
@@ -12000,27 +12147,8 @@ int TakeZoneArena(RoguelikeProgression::OfferArenas& pool,
         random, preferCompact, usage, preset);
 }
 
-void OfferChoices(void* game, int level, const RunLayout* supplied) {
-    runChoicePlacementPending.store(false, std::memory_order_release);
-    if (!runError.empty() || level < 0 || level >= 255 || runRouteNext[level] >= 0)
-        return;
-    if (!runPlayer || !runPlayer->pPath) {
-        runError = "choice layout has no current run player"; return;
-    }
-    const bool threeExits = RequiresThreeExits(zoneSlots[level].kind);
-    const bool summit = SummitEvent(zoneSlots[level].kind);
-    Room1* current = D2COMMON_GetRoomFromUnit(runPlayer);
-    RunLayout planned{};
-    // Summit symmetry is cosmetic. Use the ordinary clear planner if the
-    // mirrored layout cannot fit; it can certify even a single reachable exit.
-    const unsigned choiceCount = supplied ||
-        (summit && PlanSummitForgeLayout(current, runPlayer, level, 0, planned))
-        ? 3 : PlanClearChoices(current, runPlayer, planned);
-    if (!choiceCount) {
-        runChoicePlacementPending.store(true, std::memory_order_release);
-        return;
-    }
-    if (!supplied) supplied = &planned;
+void RollForwardOffers(void* game, int level, unsigned choiceCount, bool threeExits,
+    std::array<Pending::Zone, 3>& offers, unsigned& plannedCount) {
     const auto* table = Tables();
     ArenaLayouts layouts{};
     if (!table || !table->pLevelsTxt) {
@@ -12052,8 +12180,6 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
     std::array<std::uint16_t, 2> primaryClasses{};
     // A natural boss normally replaces the set. The optional Summit events
     // keep it in its rolled slot so all three forward paths stay available on entry.
-    std::array<Pending::Zone, 3> offers{};
-    unsigned plannedCount = 0;
     bool marketAllowed = true;
     Pending::Zone forgeOfferZone{};
     forgeOfferZone.kind = Pending::ZoneKind::Forge;
@@ -12068,7 +12194,8 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
     const bool forgeHasChoices = forgeHasTome &&
         std::any_of(forgeExcluded.begin(), forgeExcluded.end(),
             [](bool excluded) { return !excluded; });
-    const bool forgeOffered = forgeHasChoices &&
+    const bool forgeOffered = zoneSlots[level].kind != Pending::ZoneKind::Forge &&
+        forgeHasChoices &&
         RoguelikeProgression::RollForgeOffer(progressed, forgeRandom);
     const bool firstForge = forgeOffered && progressed == RoguelikeProgression::firstForgeDepth;
     // Place the milestone first so a later obstructed tile cannot hide it.
@@ -12134,9 +12261,40 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
         if (runError.empty()) runError = "event could not reserve all three forward destinations";
         return;
     }
+}
+void OfferChoices(void* game, int level, const RunLayout* supplied) {
+    runChoicePlacementPending.store(false, std::memory_order_release);
+    if (!runError.empty() || level < 0 || level >= 255 || runRouteNext[level] >= 0)
+        return;
+    if (!runPlayer || !runPlayer->pPath) {
+        runError = "choice layout has no current run player"; return;
+    }
+    const bool threeExits = RequiresThreeExits(zoneSlots[level].kind);
+    const bool summit = SummitEvent(zoneSlots[level].kind);
+    Room1* current = D2COMMON_GetRoomFromUnit(runPlayer);
+    RunLayout planned{};
+    const unsigned choiceCount = supplied ||
+        (summit && PlanSummitForgeLayout(current, runPlayer, level, 0, planned))
+        ? 3 : PlanClearChoices(current, runPlayer, planned);
+    const bool restoring = runResume.active && runResume.rootLevel == level;
+    const unsigned savedCount = restoring ? static_cast<unsigned>(runResume.offers.size()) : 0;
+    if (!choiceCount || savedCount > choiceCount) {
+        runChoicePlacementPending.store(true, std::memory_order_release);
+        return;
+    }
+    if (!supplied) supplied = &planned;
+    std::array<Pending::Zone, 3> offers{};
+    unsigned plannedCount = savedCount;
+    if (plannedCount) {
+        std::copy(runResume.offers.begin(), runResume.offers.end(), offers.begin());
+    } else {
+        RollForwardOffers(game, level, choiceCount, threeExits, offers, plannedCount);
+        if (!runError.empty()) return;
+    }
     for (unsigned index = 0; index < plannedCount; ++index) {
         const auto& zone = offers[index];
         auto choice = std::make_shared<Pending>();
+        choice->offerIndex = static_cast<int>(index);
         choice->id = "native-choice:" + runEpoch + ":" +
             std::to_string(++runChoiceSerial);
         choice->expectedEpoch = runEpoch;
@@ -12591,12 +12749,15 @@ void FlushRemainingMonstersChat() {
             remaining) > 0)
         D2CLIENT_PrintGameString(text, Grey);
 }
-void ReportRemainingMonsters(void* game, int level, UnitAny* defender) {
-    if (!runPopulationReady[level] || !Readable(defender->pMonsterData, sizeof(*defender->pMonsterData)) ||
-        !Readable(defender->pMonsterData->pMonStatsTxt, sizeof(MonStatsTxt))) return;
+bool IsRunHostile(UnitAny* defender) {
+    if (!Readable(defender->pMonsterData, sizeof(*defender->pMonsterData)) ||
+        !Readable(defender->pMonsterData->pMonStatsTxt, sizeof(MonStatsTxt))) return false;
     const auto& row = *defender->pMonsterData->pMonStatsTxt;
-    if (!row.dwFlags.bKillable || row.dwFlags.bNPC || row.dwFlags.binTown ||
-        D2COMMON_GetUnitStat(defender, STAT_ALIGNMENT, 0) != 0) return;
+    return row.dwFlags.bKillable && !row.dwFlags.bNPC && !row.dwFlags.binTown &&
+        D2COMMON_GetUnitStat(defender, STAT_ALIGNMENT, 0) == 0;
+}
+void ReportRemainingMonsters(void* game, int level) {
+    if (!runPopulationReady[level]) return;
     unsigned remaining = 0;
     if (ServerMonsters::QueryRoomClear(game, runPlayer, level, &remaining) ==
         ServerMonsters::RoomClearState::Unavailable) return;
@@ -12656,8 +12817,10 @@ void OnNaturalKill(void* game, UnitAny* defender) {
         AwardUrnChampionInfusion(game, runPlayer, defender, level);
         return; // This event never gates an exit or participates in full-clear rewards.
     }
-    if (runCleared[level]) return;
-    ReportRemainingMonsters(game, level, defender);
+    if (runCleared[level] || !IsRunHostile(defender)) return;
+    if (level != 20 && (zoneSlots[level].kind == Pending::ZoneKind::Monster ||
+        BossZone(zoneSlots[level].kind))) zoneSlots[level].killedHostile = true;
+    ReportRemainingMonsters(game, level);
     if (runEncounters[level] == 3 || !runError.empty()) return;
     if (runEncounters[level] == kEncounterDegraded) {
         TryCompleteClear(game, level);
@@ -12722,6 +12885,10 @@ void OnNaturalKill(void* game, UnitAny* defender) {
     }
     if (BossZone(zoneSlots[level].kind) && !runBossUnit[level]) {
         runError = "boss zone primary identity is unavailable";
+        return;
+    }
+    if (zoneSlots[level].replayCombat) {
+        TryCompleteClear(game, level);
         return;
     }
     const bool designatedBoss = DesignatedBossDrop(level, defender);
@@ -12840,9 +13007,12 @@ void TryCompleteClear(void* game, int level) {
     if (degraded && runResume.active) return;
     if (!degraded && BossZone(zoneSlots[level].kind) &&
         !runBossDefeats[level].Complete()) return;
+    const bool pack = level != 20 && zoneSlots[level].kind == Pending::ZoneKind::Monster;
+    if (pack && !degraded && (!runPopulationReady[level] ||
+        (runEncounters[level] != 1 && runEncounters[level] != 2))) return;
     const auto clear = ServerMonsters::QueryRoomClear(game, runPlayer, level);
     runClearRetry.store(clear == ServerMonsters::RoomClearState::Unavailable ||
-        (degraded && clear == ServerMonsters::RoomClearState::LivingHostiles),
+        ((degraded || pack) && clear == ServerMonsters::RoomClearState::LivingHostiles),
         std::memory_order_release);
     if (clear != ServerMonsters::RoomClearState::Clear) return;
     if (level != 20 && !AwardFocusedClearLoot(game, runPlayer, level)) return;
@@ -13031,6 +13201,70 @@ void RequestServerSettlement() {
     memcpy(packet + 3, "run settle", 10);
     D2NET_SendPacket(sizeof(packet), 0, packet);
 }
+bool BuffTimersEnabled(const std::string& directory) {
+    static ULONGLONG nextCheck = 0;
+    static FILETIME lastWrite{};
+    static bool enabled = false;
+    const auto now = GetTickCount64();
+    if (now < nextCheck) return enabled;
+    nextCheck = now + 1000;
+    const std::string path = directory + "ProjectDiablo.json";
+    WIN32_FILE_ATTRIBUTE_DATA attr{};
+    if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &attr) ||
+        attr.nFileSizeHigh || attr.nFileSizeLow > 1024 * 1024) return false;
+    if (!CompareFileTime(&lastWrite, &attr.ftLastWriteTime)) return enabled;
+    std::ifstream file(path);
+    if (!file) return false;
+    const auto settings = json::parse(file, nullptr, false);
+    if (!settings.is_object()) return false;
+    lastWrite = attr.ftLastWriteTime;
+    const auto group = settings.find("pd2_game_settings");
+    enabled = group != settings.end() && group->is_object() &&
+        group->contains("buff_timers") && group->at("buff_timers") == true;
+    return enabled;
+}
+void DrawBuffTimers(const std::string& directory) {
+    if (!runGame.load() || !D2GFX_DrawRectangle || D2CLIENT_GetUIState(UI_HELP_MENU)) return;
+    UnitAny* player = D2CLIENT_GetPlayerUnit();
+    if (!player || player->dwMode == PLAYER_MODE_DEAD || player->dwMode == PLAYER_MODE_DEATH) return;
+    static ULONGLONG nextSample = 0;
+    const auto now = GetTickCount64();
+    if (now >= nextSample) {
+        nextSample = now + 250;
+        const bool active = std::any_of(std::begin(timedBuffs), std::end(timedBuffs),
+            [player](const TimedBuff& buff) { return D2COMMON_GetUnitState(player, buff.state) != 0; });
+        showBuffTimers.store(active && BuffTimersEnabled(directory));
+        if (showBuffTimers.load()) {
+            BYTE packet[16] = {0x15, 1, 0};
+            memcpy(packet + 3, "run timers", sizeof("run timers") - 1);
+            D2NET_SendPacket(sizeof(packet), 0, packet);
+        }
+    }
+    if (!showBuffTimers.load()) return;
+    BuffSnapshot current;
+    {
+        std::lock_guard<std::mutex> guard(buffMutex);
+        current = buffSnapshot;
+    }
+    if (current.playerId != player->dwUnitId) return;
+    int shown = 0;
+    DWORD font = 0;
+    for (size_t i = 0; i < current.seconds.size(); ++i) {
+        const unsigned seconds = current.seconds[i];
+        if (!seconds || !D2COMMON_GetUnitState(player, timedBuffs[i].state)) continue;
+        if (!shown) font = D2WIN_SetTextSize(6);
+        const int x = 119 + (shown % 4) * 32;
+        const int y = int(*p_D2CLIENT_ScreenSizeY) - 63 - (shown / 4) * 30;
+        D2GFX_DrawRectangle(x, y - 26, x + 30, y, 0, 2);
+        wchar_t text[16];
+        if (seconds >= 600) swprintf_s(text, L"%um", (seconds + 59) / 60);
+        else swprintf_s(text, L"%us", seconds);
+        D2WIN_DrawText(timedBuffs[i].label, x + 4, y - 14, 4, 0);
+        D2WIN_DrawText(text, x + 4, y - 3, seconds <= 5 ? 1 : 0, 0);
+        ++shown;
+    }
+    if (shown) D2WIN_SetTextSize(font);
+}
 void SettleRunFrame() {
     RequestAutomaticEntrance();
     PlayAbyssEntryVoice();
@@ -13039,7 +13273,7 @@ void SettleRunFrame() {
     FlushRemainingMonstersChat();
     RequestRunAuraPulse();
     const int level = runStage.load(std::memory_order_acquire);
-    UpdateTownPalette(level);
+    UpdateArenaPalette(level);
     if (runResume.active) {
         RequestServerSettlement();
         return;
@@ -13074,6 +13308,11 @@ void SettleRunFrame() {
 }
 void RestoreRoguelikeZones(bool saveSnapshot) {
     RoguelikeImbuePanel::Invalidate();
+    showBuffTimers.store(false);
+    {
+        std::lock_guard<std::mutex> guard(buffMutex);
+        buffSnapshot = {};
+    }
     void* previousGame = runGame.load(std::memory_order_acquire);
     UnitAny* previousPlayer = runPlayer;
     if (!ClearRunAuraSkill(previousGame, previousPlayer)) {

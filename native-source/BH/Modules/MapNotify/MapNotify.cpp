@@ -6,7 +6,6 @@
 #include "../../BH.h"
 #include "../../Drawing.h"
 #include "../Item/ItemDisplay.h"
-#include "../../AsyncDrawBuffer.h"
 #include "../Item/Item.h"
 #include "../../Modules/GameSettings/GameSettings.h"
 
@@ -14,7 +13,6 @@
 
 using namespace Drawing;
 
-DrawDirective automapDraw(true, 5);
 
 MapNotify::MapNotify() : Module("MapNotify") {
 	ReadConfig();
@@ -48,31 +46,26 @@ void MapNotify::OnUnload() {
 void MapNotify::OnLoop() {
 }
 
-Act* lastAct = NULL;
 
 void MapNotify::OnDraw() {
 	UnitAny* player = D2CLIENT_GetPlayerUnit();
 
-	if (!player || !player->pAct || player->pPath->pRoom1->pRoom2->pLevel->dwLevelNo == 0)
+	if (!player || !player->pAct)
 		return;
 	// We're looping over all items and setting 2 flags:
 	// UNITFLAG_NO_EXPERIENCE - Whether the item has been checked for a drop notification (to prevent checking it again)
 	// UNITFLAG_REVEALED      - Whether the item should be notified and drawn on the automap
 	// To my knowledge these flags arent typically used on items. So we can abuse them for our own use.
 	for (Room1* room1 = player->pAct->pRoom1; room1; room1 = room1->pRoomNext) {
-		for (UnitAny* unit = room1->pUnitFirst; unit; unit = unit->pListNext) {
-			if (unit->dwType == UNIT_ITEM && (unit->dwFlags & UNITFLAG_NO_EXPERIENCE) == 0x0) {
+		for (UnitAny* unit = room1->pUnitFirst; unit; unit = unit->pRoomNext) {
+			if (unit->dwType == UNIT_ITEM && unit->dwMode == ITEM_MODE_ON_GROUND &&
+				unit->pItemData && !(unit->dwFlags & UNITFLAG_NO_EXPERIENCE)) {
 				DWORD dwFlags = unit->pItemData->dwFlags;
-				char* code = D2COMMON_GetItemText(unit->dwTxtFileNo)->szCode;
 				UnitItemInfo uInfo;
-				uInfo.item = unit;
-				uInfo.itemCode[0] = code[0];
-				uInfo.itemCode[1] = code[1] != ' ' ? code[1] : 0;
-				uInfo.itemCode[2] = code[2] != ' ' ? code[2] : 0;
-				uInfo.itemCode[3] = code[3] != ' ' ? code[3] : 0;
-				uInfo.itemCode[4] = 0;
-				if (ItemAttributeMap.find(uInfo.itemCode) != ItemAttributeMap.end()) {
-					uInfo.attrs = ItemAttributeMap[uInfo.itemCode];
+				if (!CreateUnitItemInfo(&uInfo, unit)) {
+					// Also handles drops already present on entry, reload, or a level change.
+					Item::ProcessItemPacketFilterRules(&uInfo, nullptr);
+					unit->dwFlags |= UNITFLAG_NO_EXPERIENCE;
 					for (vector<Rule*>::iterator it = MapRuleList.begin(); it != MapRuleList.end(); it++) {
 						int filterLevel = Item::GetFilterLevel();
 						if (filterLevel != 0 && (*it)->action.pingLevel < filterLevel && (*it)->action.pingLevel != -1) continue;
@@ -110,7 +103,6 @@ void MapNotify::OnDraw() {
 					}
 				}
 			}
-			unit->dwFlags |= UNITFLAG_NO_EXPERIENCE;
 		}
 	}
 }
@@ -118,81 +110,36 @@ void MapNotify::OnDraw() {
 void MapNotify::OnAutomapDraw() {
 	UnitAny* player = D2CLIENT_GetPlayerUnit();
 
-	if (!player || !player->pAct || player->pPath->pRoom1->pRoom2->pLevel->dwLevelNo == 0)
+	if (!player || !player->pAct)
 		return;
 
-	if (lastAct != player->pAct) {
-		lastAct = player->pAct;
-		automapDraw.forceUpdate();
-	}
-
-	automapDraw.draw([=](AsyncDrawBuffer& automapBuffer) -> void {
-		POINT MyPos;
-		Drawing::Hook::ScreenToAutomap(&MyPos,
-			D2CLIENT_GetUnitX(D2CLIENT_GetPlayerUnit()),
-			D2CLIENT_GetUnitY(D2CLIENT_GetPlayerUnit()));
-		for (Room1* room1 = player->pAct->pRoom1; room1; room1 = room1->pRoomNext) {
-			for (UnitAny* unit = room1->pUnitFirst; unit; unit = unit->pListNext) {
-				DWORD xPos, yPos;
-				if (unit->dwType == UNIT_ITEM && (unit->dwFlags & UNITFLAG_REVEALED) == UNITFLAG_REVEALED) {
-					char* code = D2COMMON_GetItemText(unit->dwTxtFileNo)->szCode;
-					UnitItemInfo uInfo;
-					uInfo.item = unit;
-					uInfo.itemCode[0] = code[0];
-					uInfo.itemCode[1] = code[1] != ' ' ? code[1] : 0;
-					uInfo.itemCode[2] = code[2] != ' ' ? code[2] : 0;
-					uInfo.itemCode[3] = code[3] != ' ' ? code[3] : 0;
-					uInfo.itemCode[4] = 0;
-					if (ItemAttributeMap.find(uInfo.itemCode) != ItemAttributeMap.end()) {
-						uInfo.attrs = ItemAttributeMap[uInfo.itemCode];
-						const vector<Action> actions = map_action_cache.Get(&uInfo);
-						for (auto& action : actions) {
-							auto color = action.colorOnMap;
-							auto borderColor = action.borderColor;
-							auto dotColor = action.dotColor;
-							auto pxColor = action.pxColor;
-							auto lineColor = action.lineColor;
-							xPos = unit->pItemPath->dwPosX;
-							yPos = unit->pItemPath->dwPosY;
-							automapBuffer.push_top_layer(
-								[color, unit, xPos, yPos, MyPos, borderColor, dotColor, pxColor, lineColor]()->void {
-									POINT automapLoc;
-									Drawing::Hook::ScreenToAutomap(&automapLoc, xPos, yPos);
-									if (borderColor != UNDEFINED_COLOR)
-										Drawing::Boxhook::Draw(automapLoc.x - 4, automapLoc.y - 4, 8, 8, borderColor, Drawing::BTHighlight);
-									if (color != UNDEFINED_COLOR)
-										Drawing::Boxhook::Draw(automapLoc.x - 3, automapLoc.y - 3, 6, 6, color, Drawing::BTHighlight);
-									if (dotColor != UNDEFINED_COLOR)
-										Drawing::Boxhook::Draw(automapLoc.x - 2, automapLoc.y - 2, 4, 4, dotColor, Drawing::BTHighlight);
-									if (pxColor != UNDEFINED_COLOR)
-										Drawing::Boxhook::Draw(automapLoc.x - 1, automapLoc.y - 1, 2, 2, pxColor, Drawing::BTHighlight);
-								});
-							if (action.stopProcessing) break;
-						}
-					}
-					else {
-						HandleUnknownItemCode(uInfo.itemCode, "on map");
-					}
-				}
-			}
-		}
-		});
+    for (Room1* room = player->pAct->pRoom1; room; room = room->pRoomNext) {
+        for (UnitAny* unit = room->pUnitFirst; unit; unit = unit->pRoomNext) {
+            if (unit->dwType != UNIT_ITEM || unit->dwMode != ITEM_MODE_ON_GROUND ||
+                !(unit->dwFlags & UNITFLAG_REVEALED) || !unit->pItemPath) continue;
+            UnitItemInfo info;
+            if (CreateUnitItemInfo(&info, unit)) continue;
+            POINT point;
+            Drawing::Hook::ScreenToAutomap(&point, unit->pItemPath->dwPosX, unit->pItemPath->dwPosY);
+            for (const auto& action : map_action_cache.Get(&info)) {
+                if (Item::GetFilterLevel() && action.pingLevel != -1 &&
+                    action.pingLevel < static_cast<int>(Item::GetFilterLevel())) continue;
+                auto box = [&](int radius, int color) {
+                    if (color != UNDEFINED_COLOR)
+                        Drawing::Boxhook::Draw(point.x - radius, point.y - radius,
+                            radius * 2, radius * 2, color, Drawing::BTHighlight);
+                };
+                box(4, action.borderColor);
+                box(3, action.colorOnMap);
+                box(2, action.dotColor);
+                box(1, action.pxColor);
+                if (action.stopProcessing) break;
+            }
+        }
+    }
 }
 
 void MapNotify::OnGameJoin() {
-}
-
-void Squelch(DWORD Id, BYTE button) {
-	LPBYTE aPacket = new BYTE[7];	//create packet
-	*(BYTE*)&aPacket[0] = 0x5d;
-	*(BYTE*)&aPacket[1] = button;
-	*(BYTE*)&aPacket[2] = 1;
-	*(DWORD*)&aPacket[3] = Id;
-	D2NET_SendPacket(7, 0, aPacket);
-
-	delete[] aPacket;	//clearing up data
-
-	return;
 }
 
 void MapNotify::OnGamePacketRecv(BYTE* packet, bool* block) {

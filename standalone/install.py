@@ -618,20 +618,21 @@ def install(folder: Path, package: Package) -> dict:
             meta.rmdir()
 
 
-def _prepare_resolution_config(project: Path) -> None:
-    # PD2's resolution module adds missing defaults on startup. A copied
-    # read-only config otherwise makes the game stop with an error dialog.
-    config = project / "SGD2FreeResolution.json"
-    if not config.exists():
-        return
-    if not config.is_file():
-        raise ValueError("The copied SGD2FreeResolution.json is not a regular file")
-    mode = config.stat().st_mode
-    if not mode & stat.S_IWRITE:
-        try:
-            config.chmod(mode | stat.S_IWRITE)
-        except OSError as error:
-            raise ValueError("Cannot make the copied SGD2FreeResolution.json writable") from error
+def _prepare_client_configs(project: Path) -> None:
+    # PD2 adds resolution defaults on startup and replaces BH.json when
+    # settings change. Copied read-only files prevent both writes on Windows.
+    for name in ("SGD2FreeResolution.json", "BH.json"):
+        config = project / name
+        if not config.exists():
+            continue
+        if not config.is_file():
+            raise ValueError(f"The copied {name} is not a regular file")
+        mode = config.stat().st_mode
+        if not mode & stat.S_IWRITE:
+            try:
+                config.chmod(mode | stat.S_IWRITE)
+            except OSError as error:
+                raise ValueError(f"Cannot make the copied {name} writable") from error
 
 
 _WINE_GAME_KEY = r"Software\Wine\AppDefaults\Game.exe"
@@ -700,7 +701,7 @@ def launch(folder: Path, *, wine: bool = False) -> int:
         _require_stopped(project)
         if not (folder / "Save").is_dir():
             raise ValueError("The isolated Save directory for The Abyss is missing")
-        _prepare_resolution_config(project)
+        _prepare_client_configs(project)
         if wine:
             _prepare_wine_game()
         display = "-w" if wine else "-3dfx"

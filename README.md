@@ -41,7 +41,9 @@ Up to three portals open after a clear. [Monster portals](https://abyss.eliplean
 
 ### Save and resume
 
-Use **Save and Exit**. Load the same character in Single Player and choose **Return to the Abyss** in town. You’ll return to the same depth. Unfinished fights start over, cleared fights don’t pay twice and items on the ground are lost.
+Use **Save and Exit**. Load the same character in Single Player and choose **Return to the Abyss** in town. You’ll return to the same depth with the same portal choices, including any rerolls. Cleared fights stay empty. Pick up your drops before leaving.
+
+If you leave after a kill but before the clear, the fight restarts. The rebuilt pack gives no kill XP or drops. Finish the fight to open the exits.
 
 ### Death and item restrictions
 
@@ -52,6 +54,7 @@ Town Portal and Identify scrolls and tomes aren’t available. Monsters have an 
 ### Depth and difficulty
 
 - **Depth 5:** Your first Tome upgrade, if you’re carrying the Tome. Optional encounters and campaign bosses can start appearing here.
+- **Through depth 15:** Monsters don’t passively regenerate life. Map modifiers that add regeneration or flat physical damage reduction are excluded through depth 30.
 - **Depths 31–80:** You lose 2 points of elemental and poison resistance per depth, for a total of −100. The All Resistances inscription offsets part of the penalty.
 - **Depth 80:** Map bosses can appear. Ubers follow at depth 85.
 - **Past depth 99:** Your character caps at level 99, but the run continues. Monsters and bosses gain life and physical attack damage. At depth 199, that’s 80% more life and 37.5% more damage before rounding.
@@ -165,7 +168,7 @@ All Skills starts at +1 at depth 5, then gains another point at 33, 66 and 99. T
 
 Right-click a **Talisman of Transmutation** (`rrl`) or **Edict**, then click an unopened portal. A Talisman rerolls it at random. An Edict targets a particular destination or reward.
 
-If you roll a boss, the other portals disappear. Rerolling a boss always gives another boss encounter.
+If you roll a boss, the other portals disappear. Rerolling that same boss portal gives another boss. The effect ends when you enter: it doesn’t force the next set of exits.
 
 | Item | Code | Rerolls the portal toward |
 | --- | --- | --- |
@@ -179,6 +182,12 @@ If you roll a boss, the other portals disappear. Rerolling a boss always gives a
 | Regalia Edict | `qse` | Set equipment |
 | Jeweler's Edict | `qjw` | Rings and amulets |
 | Charmwright's Edict | `qcm` | Charms |
+
+### Gear and display settings
+
+A bonus marked **based on run depth** previews its current value even in a shop. Equip the item to get the bonus. At depth 3, a ring of Dawn adds 3% Magic Find on top of its other stats. On a crowded Tome, `1% Phys. DR@20` means physical damage reduction starts at depth 20.
+
+In PD2 settings, turn on **Always Show Items** for ground labels, **Experience Meter** for XP progress and **Buff Timers** for timed skill blocks beside Life. A loot filter can still hide items.
 
 ### Loot filters
 
@@ -199,7 +208,7 @@ Still missing an item? Try **Show All Items** or temporarily disable the filter.
 - The entire `Save` folder
 - `ProjectD2\roguelike-route-<name>.json` for each character
 
-Click **Play** to check for updates. If the service is down, you can still play a working installation. If you’re on a version older than v0.8.55, replace the launcher with the [latest download](https://github.com/epleaner/pd2-abyss/releases/latest) first. Older launchers don’t recognize the new inscription recipes.
+For v0.8.67, replace the old launcher with the [latest download](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe) so it can install the updated Harem maps. Select the same copy and click **Play**. Play checks for mod updates but doesn’t replace the launcher itself.
 
 | Problem | What to do |
 | --- | --- |

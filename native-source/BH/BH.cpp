@@ -14,6 +14,17 @@
 #include <cstring>
 #include <cwchar>
 #include <cstdint>
+#include "Modules/Item/Item.h"
+#include "Modules/Item/ItemDisplay.h"
+#include "Modules/MapNotify/MapNotify.h"
+
+void DrawClientDisplay();
+static Item* itemObj;
+static MapNotify* notifications;
+static bool inGame;
+static bool refreshGround;
+static DWORD startTime, startXp;
+static double startProgress;
 
 string BH::path;
 HINSTANCE BH::instance = nullptr;
@@ -62,8 +73,8 @@ namespace {
     // while the D2Win hook bytes were verified in the changed S14 image.
     constexpr BYTE kGameLoopSite[] = { 0x83, 0xEC, 0x20, 0x89, 0x4C, 0x24, 0x0C };
     constexpr BYTE kOogDrawSite[] = { 0x8B, 0x76, 0x3C, 0x85, 0xF6 };
-    // Client inventory-name callsite: mov al,[ebp+12a], after stock name
-    // construction. BH's full Item module is intentionally not initialized.
+    // Share the inventory-name callsite with the Item module so filtered
+    // names are built before adding run-specific lines.
     constexpr BYTE kRunNameSite[] = { 0x8A, 0x85, 0x2A, 0x01, 0x00, 0x00 };
     void __stdcall AppendDepthTooltip(UnitAny* item, wchar_t* out, unsigned capacity);
     void AddDepthNameLines(UnitAny* item, wchar_t* name, unsigned capacity) {
@@ -85,6 +96,7 @@ namespace {
             return;
         const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
         if (!text || !item->pItemData) return;
+        Item::ItemNamePatch(name, item, size);
         const char* code = text->szCode;
         const bool normalTome = RoguelikeDepthMagic::TomeIdentity(
             item->pItemData->dwQuality, code);
@@ -148,6 +160,24 @@ namespace {
             return false;
         for (size_t i = 5; i < length; ++i) if (actual[i] != 0x90) return false;
         return true;
+    }
+
+    // The two absolute ground-label operands relocate with D2Client.
+    // Check every Item::OnLoad site before installing any client hooks.
+    bool ItemSitesMatch() {
+        const DWORD labels = reinterpret_cast<DWORD>(GetModuleHandleA("D2Client.dll")) + 0xFADB4;
+        BYTE show[] = {0x39,0x1D,0,0,0,0}, load[] = {0x8B,0x0D,0,0,0,0};
+        std::memcpy(show + 2, &labels, sizeof(labels));
+        std::memcpy(load + 2, &labels, sizeof(labels));
+        constexpr BYTE inventory[] = {0x8B,0x44,0x24,0x1C,0x85,0xC0};
+        constexpr BYTE click[] = {0x0F,0x8D,0x89,0x03,0,0};
+        constexpr BYTE properties[] = {0x81,0xC4,0x08,0x08,0,0};
+        return MatchesSite("D2Client.dll", 0xC3D4E, show, sizeof(show)) &&
+            MatchesSite("D2Client.dll", 0xC0E9A, show, sizeof(show)) &&
+            MatchesSite("D2Client.dll", 0xA6BA3, load, sizeof(load)) &&
+            MatchesSite("D2Client.dll", 0x59483, inventory, sizeof(inventory)) &&
+            MatchesSite("D2Client.dll", 0x5908A, click, sizeof(click)) &&
+            MatchesSite("D2Client.dll", 0x5612C, properties, sizeof(properties));
     }
 
     bool IsBankedTomeTooltipItem(const ItemData* item, const ItemsTxt* base) {
@@ -255,7 +285,12 @@ bool BH::Startup(HINSTANCE module, VOID* reserved) {
         return false;
     }
 
-    // Hashes and both executable sites have passed. Pin this DLL for the
+    if (!ItemSitesMatch()) {
+        OutputDebugStringA("Native lab refused unrecognized item display hooks\n");
+        return false;
+    }
+
+    // Hashes and executable sites have passed. Pin this DLL for the
     // process lifetime: an external FreeLibrary must not unload active hooks.
     HMODULE pinned = nullptr;
     if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN |
@@ -271,6 +306,16 @@ void BH::Initialize() {
     // Patch::Install selects offsets using this ID; the checked game is 1.13c.
     // Avoid D2Version::Init's relative Game.exe lookup and exit(0) fallback.
     D2Version::versionID = VERSION_113c;
+    moduleManager = new ModuleManager();
+    App.jsonFile = path + "BH.json";
+    App.config = new Config("BH.json");
+    App.config->LoadConfig();
+    lootFilter = new Config("loot.filter");
+    LoadLootFilter();
+    CheckForD2GL();
+    CheckForPD2();
+    itemObj = new Item();
+    notifications = new MapNotify();
     gameLoop = new Patch(Call, D2CLIENT, { 0x44230, 0x45280 },
                          reinterpret_cast<int>(GameLoop_Interception), sizeof(kGameLoopSite));
     oogDraw = new Patch(Call, D2WIN, { 0x18911, 0xEC61 },
@@ -306,12 +351,14 @@ void BH::Initialize() {
         OutputDebugStringA("Native lab could not install checked engine hooks\n");
         return;
     }
+    itemObj->OnLoad();
     initialized = true;
 }
 
 bool BH::Shutdown() {
     if (!initialized) return true;
     // Only an explicit call outside loader lock may perform this shutdown.
+    itemObj->OnUnload();
     CombatTelemetry::Shutdown();
     ObservationTelemetry::Invalidate();
     GameCallQueue::Shutdown();
@@ -326,6 +373,302 @@ bool BH::Shutdown() {
     return true;
 }
 
-extern "C" __declspec(dllexport) int __cdecl BHIsReady() {
-    return BH::initialized;
+namespace {
+    // Live Experience.txt: one row for level caps, then one row per level;
+    // seven class thresholds followed by the experience ratio.
+    double LevelProgress(UnitAny* player, DWORD xp) {
+        const auto* table = **Var_D2COMMON_sgptDataTable();
+        const auto* levels = reinterpret_cast<const DWORD (*)[8]>(table->pExperience);
+        const DWORD cls = player->dwTxtFileNo;
+        const DWORD level = D2COMMON_GetUnitStat(player, STAT_LEVEL, 0);
+        if (!levels || cls >= 7 || !level || level > 99) return 0;
+        if (level >= levels[0][cls]) return double(level);
+        const DWORD low = levels[level][cls], high = levels[level + 1][cls];
+        return level - 1.0 + (high > low ? (double(xp) - low) / (high - low) : 0.0);
+    }
+
+    void InitializeFilter() {
+        try {
+            ItemDisplay::InitializeItemRules();
+            return;
+        } catch (const std::logic_error& error) {
+            OutputDebugStringA(error.what());
+        } catch (const std::regex_error& error) {
+            OutputDebugStringA(error.what());
+        }
+        ItemDisplay::UninitializeItemRules();
+        itemObj->ItemFilterNames.clear();
+        PrintText(Red, "Invalid loot filter; showing all items. Fix the file and reload.");
+    }
+
+    void DrawExperience(UnitAny* player) {
+        const DWORD xp = D2COMMON_GetUnitStat(player, STAT_EXP, 0);
+        const double progress = LevelProgress(player, xp);
+        const DWORD elapsed = GetTickCount() - startTime;
+        const double rate = elapsed ? (double(xp) - startXp) * 1000 / elapsed : 0;
+        const double fraction = progress >= 99 ? 1.0 : progress - int(progress);
+        wchar_t meter[96];
+        swprintf_s(meter, L"%.2f%% (%+.2f%%) [%+.2f/s]", fraction * 100,
+            (progress - startProgress) * 100, rate);
+        DWORD width = 0, file = 0;
+        const DWORD font = D2WIN_SetTextSize(6);
+        D2WIN_GetTextWidthFileNo(meter, &width, &file);
+        D2WIN_DrawText(meter, (**Var_D2CLIENT_ScreenSizeX() - width) / 2 - 100,
+                       **Var_D2CLIENT_ScreenSizeY() - 60, White, 0);
+        D2WIN_SetTextSize(font);
+    }
 }
+
+void ClientDisplaySession(bool active) {
+    if (!BH::initialized) return;
+    inGame = active;
+    if (!active) return;
+    UnitAny* player = D2CLIENT_GetPlayerUnit();
+    startTime = GetTickCount();
+    startXp = D2COMMON_GetUnitStat(player, STAT_EXP, 0);
+    startProgress = LevelProgress(player, startXp);
+    itemObj->OnGameJoin();
+    if (!BH::statsDisplay) BH::statsDisplay = new Drawing::StatsDisplay("Stats");
+    InitializeFilter();
+}
+
+void DrawClientDisplay() {
+    if (!inGame || !BH::initialized) return;
+    UnitAny* player = D2CLIENT_GetPlayerUnit();
+    if (!player || !player->pAct || !player->pPath || !player->pPath->pRoom1) return;
+    if (App.game.experienceMeter.value && !D2CLIENT_GetUIState(UI_HELP_MENU))
+        DrawExperience(player);
+    if (refreshGround) {
+        for (Room1* room = player->pAct->pRoom1; room; room = room->pRoomNext) {
+            for (UnitAny* item = room->pUnitFirst; item; item = item->pRoomNext) {
+                if (item->dwType != UNIT_ITEM || !(item->dwFlags & UNITFLAG_NO_EXPERIENCE)) continue;
+                item->dwFlags &= ~(UNITFLAG_NO_EXPERIENCE | UNITFLAG_REVEALED);
+                item->dwFlags2 &= ~UNITFLAGEX_INVISIBLE;
+            }
+        }
+        refreshGround = false;
+    }
+    if (BH::statsDisplay && !BH::statsDisplay->IsMinimized()) Drawing::StatsDisplay::Draw();
+    if (!App.lootfilter.enableFilter.value || RuleList.empty()) return;
+    notifications->OnDraw();
+    if (**Var_D2CLIENT_AutomapOn()) notifications->OnAutomapDraw();
+}
+
+bool BH::ReloadConfig() {
+    if (!initialized) return false;
+    App.config->LoadConfig();
+    LoadLootFilter();
+    itemObj->LoadConfig();
+    if (inGame) {
+        InitializeFilter();
+        refreshGround = true;
+        PrintText(Gold, "Reloaded filter: %s", lootFilter->GetConfigName().c_str());
+    }
+    return true;
+}
+
+void BH::LoadLootFilter() {
+    std::ifstream settings(path + "AppData\\launcherSettings.json");
+    if (settings) {
+        const auto launcher = json::parse(settings, nullptr, false);
+        const json::json_pointer author("/SelectedAuthorAndFilter/selectedAuthor/author");
+        const json::json_pointer name("/SelectedAuthorAndFilter/selectedFilter/name");
+        if (launcher.contains(author) && launcher[author].is_string() &&
+            launcher.contains(name) && launcher[name].is_string()) {
+            const auto& file = launcher[name].get_ref<const std::string&>();
+            if (!file.empty() && file != "." && file != ".." &&
+                file.find_first_of("/\\:\0", 0, 4) == std::string::npos) {
+                lootFilter->SetConfigName((launcher[author] == "Local Filter" ?
+                    "filters\\local\\" : "filters\\online\\") + file);
+                if (lootFilter->Parse()) return;
+            }
+        }
+    }
+    lootFilter->SetConfigName("loot.filter");
+    if (lootFilter->Parse()) return;
+    lootFilter->SetConfigName("default.filter");
+    lootFilter->Parse();
+}
+
+void BH::CheckForD2GL()
+{
+	typedef int(__cdecl* d2glIsReady_t)();
+	static d2glIsReady_t d2glIsReadyImpl = NULL;
+
+	typedef BOOL(__stdcall* d2glConfigQueryImpl_t)(D2GLConfigId);
+	static d2glConfigQueryImpl_t d2glConfigQueryImpl = NULL;
+
+	HMODULE d2glHandle = GetModuleHandleA("glide3x.dll");
+	d2glHandle = !d2glHandle ? GetModuleHandleA("ddraw.dll") : d2glHandle;
+
+	if (d2glHandle)
+	{
+		FARPROC proc = GetProcAddress(d2glHandle, "d2glIsReady");
+		d2glIsReadyImpl = proc ? (d2glIsReady_t)proc : NULL;
+
+		proc = GetProcAddress(d2glHandle, "_d2glConfigQueryImpl@4");
+		d2glConfigQueryImpl = proc ? (d2glConfigQueryImpl_t)proc : NULL;
+
+	}
+
+	if (d2glIsReadyImpl && d2glConfigQueryImpl)
+	{
+		App.d2gl.usingD2GL.value = true;
+		App.d2gl.usingHDText.value = d2glConfigQueryImpl(D2GL_CONFIG_HD_TEXT);
+	}
+}
+
+void BH::CheckForPD2()
+{
+	typedef BOOL(__stdcall* pd2PlaySoundImpl_t)(UnitAny*, int, int, int, BOOL);
+
+	HMODULE pd2Handle = GetModuleHandleA("ProjectDiablo.dll");
+
+	if (pd2Handle)
+	{
+		FARPROC proc = GetProcAddress(pd2Handle, "_D2Client_PlaySoundWithCustomVolumeOrPriority@20");
+		App.pd2.pd2PlaySoundImpl = proc ? (pd2PlaySoundImpl_t)proc : NULL;
+	}
+}
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+	__declspec(dllexport) int __cdecl BHIsReady()
+	{
+		return BH::initialized;
+	}
+
+	__declspec(dllexport) int __stdcall BHGetConfig(BHConfigId configId)
+	{
+		if (!BH::initialized) return 0;
+		switch (configId)
+		{
+		case BH_CONFIG_EXPERIENCEMETER:
+			return App.game.experienceMeter.value;
+		case BH_CONFIG_ADVANCEDSTATS:
+			return App.general.statsOnRight.value;
+		case BH_CONFIG_LOOTFILTER:
+			return App.lootfilter.enableFilter.value;
+		case BH_CONFIG_FILTERLEVEL:
+			return App.lootfilter.filterLevel.value;
+		case BH_CONFIG_NUMFILTERLEVELS:
+			return itemObj->ItemFilterNames.size();
+		case BH_CONFIG_LOOTNOTIFY:
+			return App.lootfilter.detailedNotifications.value;
+		case BH_CONFIG_SHOWITEMLEVEL:
+			return App.lootfilter.showIlvl.value;
+		case BH_CONFIG_ALWAYSSHOWSTATRANGE:
+			return App.lootfilter.alwaysShowStatRanges.value;
+		case BH_CONFIG_ALWAYSSHOWITEMS:
+			return App.game.alwaysShowItems.value;
+		case BH_CONFIG_DROPSOUNDS:
+			return App.lootfilter.dropSounds.value;
+		case BH_CONFIG_ADVANCEDSTATS_OPEN:
+			return BH::statsDisplay && !BH::statsDisplay->IsMinimized();
+		case BH_CONFIG_HIDE_GAME_PASSWORD:
+			return App.screen.hideGamePassword.value;
+		}
+
+		return 0;
+	}
+
+	__declspec(dllexport) int __stdcall BHSetConfig(BHConfigId configId, int configVal)
+	{
+		BOOL bSave = FALSE;
+		if (!BH::initialized) return 0;
+		switch (configId)
+		{
+		case BH_CONFIG_EXPERIENCEMETER:
+			App.game.experienceMeter.value = configVal;
+			bSave = TRUE;
+			break;
+		case BH_CONFIG_ADVANCEDSTATS:
+			App.general.statsOnRight.value = configVal;
+			bSave = TRUE;
+			break;
+
+		case BH_CONFIG_LOOTFILTER:
+			App.lootfilter.enableFilter.value = configVal;
+			ResetCaches();
+			refreshGround = true;
+			bSave = TRUE;
+			break;
+		case BH_CONFIG_FILTERLEVEL:
+			if (App.lootfilter.filterLevel.value != configVal)
+			{
+				if (configVal < 0 || static_cast<size_t>(configVal) >= itemObj->ItemFilterNames.size()) return 0;
+				itemObj->ChangeFilterLevels(configVal);
+				refreshGround = true;
+			}
+			return 1;
+		case BH_CONFIG_LOOTNOTIFY:
+			App.lootfilter.detailedNotifications.value = configVal;
+			bSave = TRUE;
+			break;
+		case BH_CONFIG_SHOWITEMLEVEL:
+			App.lootfilter.showIlvl.value = configVal;
+			bSave = TRUE;
+			break;
+		case BH_CONFIG_ALWAYSSHOWSTATRANGE:
+			App.lootfilter.alwaysShowStatRanges.value = configVal;
+			bSave = TRUE;
+			break;
+		case BH_CONFIG_ALWAYSSHOWITEMS:
+			App.game.alwaysShowItems.value = configVal;
+			bSave = TRUE;
+			break;
+		case BH_CONFIG_SHOWSTATRANGEPRIMARY:
+			App.lootfilter.showStatRangesPrimary.value = configVal;
+			bSave = TRUE;
+			break;
+		case BH_CONFIG_SHOWSTATRANGESECONDARY:
+			App.lootfilter.showStatRangesSecondary.value = configVal;
+			bSave = TRUE;
+			break;
+		case BH_CONFIG_USINGHDTEXT:
+			App.d2gl.usingHDText.value = configVal;
+			return 1;
+		case BH_CONFIG_DROPSOUNDS:
+			App.lootfilter.dropSounds.value = configVal;
+			bSave = TRUE;
+			break;
+		case BH_CONFIG_HIDE_GAME_PASSWORD:
+			App.screen.hideGamePassword.value = configVal;
+			bSave = TRUE;
+		}
+
+		if (bSave)
+		{
+			App.config->SaveConfig();
+			return 1;
+		}
+		return 0;
+	}
+
+	__declspec(dllexport) int __stdcall BHInteract(BHConfigId configId)
+	{
+		if (!BH::initialized) return 0;
+		switch (configId)
+		{
+		case BH_CONFIG_EXPERIENCEMETER:
+			return BHSetConfig(configId, !App.game.experienceMeter.value);
+		case BH_CONFIG_ADVANCEDSTATS:
+			if (!BH::statsDisplay) return 0;
+			BH::statsDisplay->SetMinimized(!BH::statsDisplay->IsMinimized());
+			return 1;
+		case BH_CONFIG_RELOAD:
+			return BH::ReloadConfig();
+		case BH_CONFIG_INCREASEFILTER:
+			return BHSetConfig(BH_CONFIG_FILTERLEVEL, App.lootfilter.filterLevel.value + 1);
+		case BH_CONFIG_DECREASEFILTER:
+			return BHSetConfig(BH_CONFIG_FILTERLEVEL, App.lootfilter.filterLevel.value - 1);
+		case BH_CONFIG_RESTOREFILTER:
+			return BHSetConfig(BH_CONFIG_FILTERLEVEL, App.lootfilter.lastFilterLevel.value);
+		default:
+			return 0;
+		}
+	}
+#ifdef __cplusplus
+}
+#endif

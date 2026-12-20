@@ -186,6 +186,20 @@
     <ClCompile Include="D2Stubs.cpp" />
     <ClCompile Include="D2Version.cpp" />
     <ClCompile Include="DllMain.cpp" />
+    <ClCompile Include="Drawing\Basic\Crosshook\Crosshook.cpp" />
+    <ClCompile Include="Config.cpp" />
+    <ClCompile Include="Modules\Module.cpp" />
+    <ClCompile Include="Modules\ModuleManager.cpp" />
+    <ClCompile Include="Modules\Item\Item.cpp" />
+    <ClCompile Include="Modules\Item\ItemDisplay.cpp" />
+    <ClCompile Include="Modules\MapNotify\MapNotify.cpp" />
+    <ClCompile Include="Drawing\Hook.cpp" />
+    <ClCompile Include="Drawing\Advanced\Colorhook\Colorhook.cpp" />
+    <ClCompile Include="Drawing\Advanced\Combohook\Combohook.cpp" />
+    <ClCompile Include="Drawing\Basic\Boxhook\Boxhook.cpp" />
+    <ClCompile Include="Drawing\Basic\Texthook\Texthook.cpp" />
+    <ClCompile Include="Drawing\Basic\Framehook\Framehook.cpp" />
+    <ClCompile Include="Drawing\Stats\StatsDisplay.cpp" />
     <ClCompile Include="Patch.cpp" />
   </ItemGroup>
   <ItemGroup>

@@ -1587,7 +1587,7 @@ void GetItemName(UnitItemInfo* uInfo,
 	string& name)
 {
 	string new_name = item_name_cache.Get(uInfo, name);
-	if (new_name == "" && Item::GetFilterLevel() == 0) {
+	if (new_name.empty() && (Item::GetFilterLevel() == 0 || uInfo->item->dwMode != ITEM_MODE_ON_GROUND)) {
 		return;
 	}
 	name.assign(new_name);
@@ -1939,12 +1939,20 @@ namespace ItemDisplay
 				if (alias.first.empty())
 					continue;
 
-				while (rules[i].first.find(alias.first) != string::npos)
-					rules[i].first.replace(rules[i].first.find(alias.first), alias.first.length(), alias.second);
-
+				// Advance past inserted text: self-referential aliases must not
+				// hang the game loop on reload.
+				auto expand = [&](string& text, const string& token) {
+					size_t pos = 0;
+					while ((pos = text.find(token, pos)) != string::npos) {
+						if (text.size() - token.size() + alias.second.size() > 65535)
+							throw std::length_error("Loot filter alias expansion exceeds limit");
+						text.replace(pos, token.size(), alias.second);
+						pos += alias.second.size();
+					}
+				};
+				expand(rules[i].first, alias.first);
 				transform(alias.first.begin(), alias.first.end(), alias.first.begin(), toupper);
-				while (rules[i].second.find("%" + alias.first + "%") != string::npos)
-					rules[i].second.replace(rules[i].second.find("%" + alias.first + "%"), alias.first.length() + 2, alias.second);
+				expand(rules[i].second, "%" + alias.first + "%");
 			}
 
 			string         buf;

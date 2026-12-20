@@ -113,6 +113,12 @@ inline void ApplyRewardFocus(Roll& roll, RoguelikeLoot::RewardFocus focus,
                 return true;
             }
             break;
+        case 400: // Flat physical reduction can absorb every hit, including pets'.
+        case 402: // Flat regeneration is tuned for geared map characters.
+            // Convert through the first two tiers, including restored offers.
+            // A zero-valued native map entry would still apply +1.
+            if (depth > 30 || stat.value < 0) return true;
+            break;
         case 375: // Legacy Champion's offers.
             divisor = 5;
             break;

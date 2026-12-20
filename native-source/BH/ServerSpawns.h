@@ -19,12 +19,14 @@ namespace ServerSpawns {
     void ScaleRoguelikeDamage(void* game, UnitAny* attacker, UnitAny* defender,
         int bMissile, void* damage);
     void ApplyStockMapMonster(void* game, UnitAny* monster, int area);
+    bool ReplayingCombat(void* game, int area);
     int CombatRunDepth(void* game, int area);
     bool PreserveNativeMonsterClass(void* game, int area, int monsterClass);
     void OnPopulationCompleted(int level);
     void OnWorldPopulationCompleted();
     unsigned TooltipRunDepth();
     void SettleRunFrame();
+    void DrawBuffTimers(const std::string& directory);
     nlohmann::json CreateRoguelikePortal(const nlohmann::json& args);
     nlohmann::json CreateRoguelikeTrigger(const nlohmann::json& args);
     nlohmann::json InteractRoguelikePortal(const nlohmann::json& args);

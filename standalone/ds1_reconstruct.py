@@ -126,16 +126,65 @@ def seal_town(source: bytes) -> bytes:
     return bytes(output)
 
 
+def _harem_gallery(output, width, height, walls, count_offset):
+    """Keep the palace's three chambers, using its own wall ends and paving."""
+    cells = width * height
+    if (width, height, len(walls)) != (17, 20, 2) or count_offset != walls[-1][1] + 12 * cells:
+        raise ValueError("Unsupported Harem collision layout")
+    floor = walls[-1][1] + 4 * cells
+
+    def place(layers, x, y, source=None):
+        index = 4 * (y * width + x)
+        for layer in layers:
+            value = _EMPTY
+            if source is not None:
+                start = layer + 4 * (source[1] * width + source[0])
+                value = output[start:start + 4]
+            output[layer + index:layer + index + 4] = value
+
+    # Tile the two stairwells and close the detached Lut Gholein entrance.
+    # The old warp-only edit left the collision and art of all three exits.
+    for y in (2, 3, 16, 17):
+        for x in (8, 9):
+            place((floor,), x, y, (14 + x % 2, 8 + y % 2))
+    for y in range(6, 11):
+        for x in (0, 1):
+            place((*walls[0], floor), x, y)
+        if y >= 7:
+            place(walls[0], 2, y, (2, 12))
+        if y >= 8:
+            place((floor,), 2, y, (14, 8 + y % 2))
+
+    # The campaign arches have just three open subtiles. End the walls
+    # either side of a two-tile passage instead, including for large units.
+    for y in (6, 13):
+        place(walls[0], 6, y, (16, 13))
+        place(walls[0], 7, y)
+        place(walls[0], 8, y)
+        place(walls[0], 9, y, (2, 13))
+
+    # Keep the outer wall inside the playable 16x19 grid, not on the DS1
+    # seam. FillBlanks supplies blocking terrain beneath the moved wall.
+    for y in range(6, 14):
+        place(walls[0], 15, y, (16, y))
+        place(walls[0], 16, y)
+        place((floor,), 15, y)
+    for x in range(4, 13):
+        place(walls[0], x, 18, (x, 19))
+        place(walls[0], x, 19)
+        place((floor,), x, 18)
+
+
 def reconstruct(source: bytes, operation: str, wall_cells: list[list[int]]) -> bytes:
-    """Apply only object filtering and complete wall-cell removal, never binary deltas."""
+    """Apply the selected semantic map edit, never binary deltas."""
     if operation == "copy":
         if wall_cells:
             raise ValueError("Copied DS1 cannot have edits")
         return source
     (width, height, wall_offsets, count_offset, objects, end_objects,
      path_count_offset, path_owners) = _layout(source)
-    if operation == "clear" or operation == "clear_walls":
-        kept = [] if operation == "clear" else objects
+    if operation in ("clear", "harem"):
+        kept = []
     elif operation == "town":
         kept = [row for row in objects if row[0] != 1 and
                 not (row[0] == 2 and row[1] in _TOWN_OBJECTS)]
@@ -165,4 +214,6 @@ def reconstruct(source: bytes, operation: str, wall_cells: list[list[int]]) -> b
             raise ValueError("Authenticated DS1 wall marker differs")
         output[tile + index:tile + index + 4] = _EMPTY
         output[orientation + index:orientation + index + 4] = _EMPTY
+    if operation == "harem":
+        _harem_gallery(output, width, height, wall_offsets, count_offset)
     return bytes(output)

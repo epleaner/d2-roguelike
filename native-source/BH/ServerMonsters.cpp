@@ -607,10 +607,19 @@ bool ScalePhysicalAttacks(UnitAny* unit, int runDepth) {
     }
     return true;
 }
+bool ScaleMonsterRegeneration(UnitAny* unit, int runDepth) {
+    // Native regeneration is per frame, not proportional to the rescaled HP.
+    // In tier one keep damage taken between starter attacks, even on extras.
+    constexpr int hpRegen = 74;
+    if (runDepth < 1 || runDepth > 15 ||
+        static_cast<int>(gGetter(unit, hpRegen, 0)) <= 0) return true;
+    return SetEffective(unit, hpRegen, 0) && !gGetter(unit, hpRegen, 0);
+}
 bool ScaleMonsterForZone(UnitAny* unit, int level, int runDepth) {
     return ScaleMonsterLevel(unit, level, runDepth) &&
         ScaleMonsterResistances(unit, (std::min)(runDepth, 99)) &&
-        ScalePhysicalAttacks(unit, runDepth);
+        ScalePhysicalAttacks(unit, runDepth) &&
+        ScaleMonsterRegeneration(unit, runDepth);
 }
 bool ScaleEncounterStat(UnitAny* unit, int stat, int level, int nativeLevel) {
     const int original = static_cast<int>(gGetter(unit, stat, 0));
@@ -1019,6 +1028,8 @@ bool PopulateLevelRooms(void* game, UnitAny* player, int expectedLevel,
     if (!count) { error = "empty native room catalog"; return false; }
     gPopulationSweep = true;
     struct ResetSweep { ~ResetSweep() { gPopulationSweep = false; } } reset;
+    const int depth = ServerSpawns::CombatRunDepth(game, expectedLevel);
+    const bool replay = ServerSpawns::ReplayingCombat(game, expectedLevel);
     for (size_t i = 0; i < count; ++i) {
         Room2* room = rooms[i];
         if (!Valid(room) || room->pLevel != level) {
@@ -1043,6 +1054,24 @@ bool PopulateLevelRooms(void* game, UnitAny* player, int expectedLevel,
             }
             ready = Valid(active) && active->pRoom2 == room &&
                 Readable(flags, sizeof(*flags)) && (*flags & 1);
+        }
+        // Unique packs assign rank bonuses *after* the constructor, including
+        // regeneration on minions. Finalize before unpinning distant rooms.
+        if (ready && (replay || (depth >= 1 && depth <= 15))) {
+            unsigned visited = 0;
+            for (UnitAny* unit = active->pUnitFirst; unit; unit = unit->pRoomNext) {
+                if (++visited > 8192 || !Valid(unit)) { ready = false; break; }
+                if (unit->dwType != UNIT_MONSTER || !Valid(unit->pStats) ||
+                    !Valid(unit->pMonsterData) || !Valid(unit->pMonsterData->pMonStatsTxt) ||
+                    !unit->pMonsterData->pMonStatsTxt->dwFlags.bKillable ||
+                    gGetter(unit, STAT_ALIGNMENT, 0) != 0) continue;
+                if (!ScaleMonsterRegeneration(unit, depth) ||
+                    (replay && gGetter(unit, STAT_EXP, 0) &&
+                     (!SetEffective(unit, STAT_EXP, 0) || gGetter(unit, STAT_EXP, 0)))) {
+                    ready = false;
+                    break;
+                }
+            }
         }
         if (pin) D2COMMON_RemoveRoomData(player->pAct, expectedLevel,
             room->dwPosX, room->dwPosY, nullptr);

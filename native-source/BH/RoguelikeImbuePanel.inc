@@ -284,6 +284,7 @@ void Tick() {
     if (click.button != Button::None) Activate(token, altar, click);
 }
 void Draw() {
+    ServerSpawns::DrawBuffTimers(BH::path);
     if (!needsFrame.load(std::memory_order_acquire) || !presented) return;
     const int mx = **Var_D2CLIENT_MouseX(), my = **Var_D2CLIENT_MouseY();
     const auto* hovered = **Var_D2CLIENT_SelectedInvItem();
@@ -321,6 +322,7 @@ void __declspec(naked) DrawIntercept() {
     __asm {
         pushfd
         pushad
+        call DrawClientDisplay
         call Draw
         popad
         popfd

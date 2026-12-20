@@ -219,7 +219,11 @@ constexpr DepthValues ScaleBonuses(const DepthCoefficients& counts, unsigned dep
 // name buffer with the bonuses, so retry the entire list rather than omit stats.
 inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth,
     const Inscriptions& active) {
-    struct Label { const wchar_t* full; const wchar_t* shortForm; };
+    struct Label {
+        const wchar_t* full;
+        const wchar_t* shortForm;
+        const wchar_t* preview = full;
+    };
     static constexpr Label labels[] = {
         {L"%u%% Better Chance of Getting Magic Items", L"%u%% Magic Find"},
         {L"+%u%% to Experience Gained", L"+%u%% XP"},
@@ -236,11 +240,9 @@ inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth
         {L"%u%% Mana Stolen per Hit", L"%u%% Mana Steal"},
         {L"All Resistances +%u", L"+%u All Res"},
         {L"+%u Life and +%u Mana After Each Kill", L"+%u Life/+%u Mana per Kill"},
-        {L"+%u to All Skills (depths 5, 33, 66, 99)", L"+%u All Skills"},
+        {L"+%u to All Skills (depths 5, 33, 66, 99)", L"+%u All Skills", L"+%u to All Skills"},
     };
     static_assert(sizeof(labels) / sizeof(labels[0]) == kEffects.size());
-    constexpr wchar_t heading[] = L"\u00ffc8Based on run depth\u00ffc0\n";
-    constexpr std::size_t start = sizeof(heading) / sizeof(wchar_t) - 1;
     if (!capacity) return false;
     *out = 0;
     if (active == Inscriptions{}) {
@@ -250,19 +252,34 @@ inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth
         std::wmemcpy(out, empty, size);
         return true;
     }
-    if (capacity <= start) return false;
-    std::wmemcpy(out, heading, start);
     for (bool compact : {false, true}) {
-        std::size_t used = start;
+        const wchar_t* heading = compact ? L"Run depth\n" : L"\u00ffc8Based on run depth\u00ffc0\n";
+        std::size_t used = std::wcslen(heading);
+        if (capacity <= used) continue;
+        std::wmemcpy(out, heading, used);
         std::size_t i = 0;
         for (; i < active.size(); ++i) {
             if (!active[i]) continue;
-            const auto format = compact ? labels[i].shortForm : labels[i].full;
-            const auto values = Bonuses(kEffects[i], 1, depth);
+            const auto& effect = kEffects[i];
+            // Integer bonuses can be dormant for several depths. Preview the
+            // first earned amount without granting it early on the server.
+            const unsigned firstPoint = effect.base ? 0 :
+                (effect.divisor + effect.perDepth - 1) / effect.perDepth;
+            const unsigned unlock = firstPoint > effect.startsAt ? firstPoint : effect.startsAt;
+            const bool pending = depth < unlock;
+            const auto values = Bonuses(effect, 1, pending ? unlock : depth);
+            const auto format = compact ? labels[i].shortForm :
+                pending ? labels[i].preview : labels[i].full;
             const int n = std::swprintf(out + used, capacity - used, format,
                 static_cast<unsigned>(values[0]), static_cast<unsigned>(values[1]));
             if (n < 0 || static_cast<std::size_t>(n) + 2 > capacity - used) break;
             used += n;
+            if (pending) {
+                const int suffix = std::swprintf(out + used, capacity - used,
+                    compact ? L"@%u" : L" at depth %u", unlock);
+                if (suffix < 0 || static_cast<std::size_t>(suffix) + 2 > capacity - used) break;
+                used += suffix;
+            }
             out[used++] = L'\n';
         }
         if (i == active.size()) {

@@ -288,6 +288,8 @@ namespace {
     }
 }
 
+void ClientDisplaySession(bool active);
+
 namespace GameState {
     void EndSession() {
         if (g_sessionInvalidated) return;
@@ -300,6 +302,7 @@ namespace GameState {
         bool wasReady = g_ready;
         g_ready = IsGameReady();
         if (wasReady && !g_ready) EndSession();
+        if (wasReady != g_ready) ClientDisplaySession(g_ready);
         if (g_ready && !wasReady) {
             g_sessionStats.gamesEntered++;
             g_wasAlive = true; // reset death edge detection for new game

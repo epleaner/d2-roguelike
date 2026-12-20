@@ -352,11 +352,11 @@ DATA = json.loads(r'''
       "sourceSha": "a4104e7ccb81d4fccf7d9c864993e1e6fe317e9905d597f898da254e9b41dfa7",
       "sourceBytes": 8692,
       "output": {
-        "bytes": 8692,
+        "bytes": 8432,
         "path": "data/global/tiles/Act2/Palace/RogHrm.ds1",
-        "sha256": "d61c2a28788440dbfb317ba7db863a9e76cb6dad5530e178aaf87d02001796d2"
+        "sha256": "7052b8aae1ca8f21a7ac140b765df3c20a09b026693122568002720df0befec3"
       },
-      "operation": "clear_walls",
+      "operation": "harem",
       "walls": [
         [
           0,

@@ -106,58 +106,26 @@ std::map<int, int> weponSpeedToTblIndex = {
 
 UnitAny* Item::viewingUnit;
 
-Patch* itemNamePatch = new Patch(Call, D2CLIENT, { 0x92366, 0x96736 }, (int)ItemName_Interception, 6);
-Patch* itemPropertiesPatch = new Patch(Jump, D2CLIENT, { 0x5612C, 0x2E3FC }, (int)GetProperties_Interception, 6);
-Patch* itemPropertyStringDamagePatch = new Patch(Call, D2CLIENT, { 0x55D7B, 0x2E04B }, (int)GetItemPropertyStringDamage_Interception, 5);
-Patch* itemPropertyStringPatch = new Patch(Call, D2CLIENT, { 0x55D9D, 0x2E06D }, (int)GetItemPropertyString_Interception, 5);
-Patch* viewInvPatch1 = new Patch(Call, D2CLIENT, { 0x953E2, 0x997B2 }, (int)ViewInventoryPatch1_ASM, 6);
-Patch* viewInvPatch2 = new Patch(Call, D2CLIENT, { 0x94AB4, 0x98E84 }, (int)ViewInventoryPatch2_ASM, 6);
-Patch* viewInvPatch3 = new Patch(Call, D2CLIENT, { 0x93A6F, 0x97E3F }, (int)ViewInventoryPatch3_ASM, 5);
-
-//ported to 1.13c/d from https://github.com/jieaido/d2hackmap/blob/master/PermShowItem.cpp
-Patch* permShowItems1 = new Patch(Call, D2CLIENT, { 0xC3D4E, 0x1D74E }, (int)PermShowItemsPatch1_ASM, 6);
-Patch* permShowItems2 = new Patch(Call, D2CLIENT, { 0xC0E9A, 0x1A89A }, (int)PermShowItemsPatch1_ASM, 6);
-Patch* permShowItems3 = new Patch(Call, D2CLIENT, { 0x59483, 0x4EA13 }, (int)PermShowItemsPatch2_ASM, 6);
-Patch* permShowItems4 = new Patch(Call, D2CLIENT, { 0x5908A, 0x4E61A }, (int)PermShowItemsPatch3_ASM, 6);
-Patch* permShowItems5 = new Patch(Call, D2CLIENT, { 0xA6BA3, 0x63443 }, (int)PermShowItemsPatch4_ASM, 6);
-
-// Don't play item drop sounds for new items. We'll play them later, if necessary
-Patch* itemDropSoundIntercept1 = new Patch(NOP, D2CLIENT, { 0x84C38 }, 0, 5);
-
-Patch* newGroundIntercept = new Patch(Call, D2CLIENT, { 0xAE0DA }, (int)D2CLIENT_GetItemFromPacketIntercept_NewGround_STUB, 5);
-Patch* dropToGroundIntercept = new Patch(Call, D2CLIENT, { 0xAE0F8 }, (int)D2CLIENT_ItemPacketBuildAction2_DropToGround_INTERCEPT_STUB, 5);
-Patch* oldGroundIntercept = new Patch(Call, D2CLIENT, { 0xAE108 }, (int)GetItemFromPacket_OldGround, 5);
-Patch* putInContainerIntercept = new Patch(Call, D2CLIENT, { 0xAE117 }, (int)D2CLIENT_ItemPacketBuildAction4_PutInContainer_INTERCEPT_STUB, 5);
-
 using namespace Drawing;
 
+// Construct only the checked S14 display patches, after client verification.
+// The shared Abyss name interceptor already calls ItemNamePatch.
+static void SetDisplayPatches(bool install) {
+	static Patch itemPropertiesPatch(Jump, D2CLIENT, { 0x5612C, 0x2E3FC }, (int)GetProperties_Interception, 6);
+	static Patch permShowItems1(Call, D2CLIENT, { 0xC3D4E, 0x1D74E }, (int)PermShowItemsPatch1_ASM, 6);
+	static Patch permShowItems2(Call, D2CLIENT, { 0xC0E9A, 0x1A89A }, (int)PermShowItemsPatch1_ASM, 6);
+	static Patch permShowItems3(Call, D2CLIENT, { 0x59483, 0x4EA13 }, (int)PermShowItemsPatch2_ASM, 6);
+	static Patch permShowItems4(Call, D2CLIENT, { 0x5908A, 0x4E61A }, (int)PermShowItemsPatch3_ASM, 6);
+	static Patch permShowItems5(Call, D2CLIENT, { 0xA6BA3, 0x63443 }, (int)PermShowItemsPatch4_ASM, 6);
+	for (auto* patch : {&itemPropertiesPatch,
+		&permShowItems1, &permShowItems2, &permShowItems3, &permShowItems4, &permShowItems5}) {
+		if (install) patch->Install();
+		else patch->Remove();
+	}
+}
+
 void Item::OnLoad() {
-	LoadConfig();
-
-	viewInvPatch1->Install();
-	viewInvPatch2->Install();
-	viewInvPatch3->Install();
-
-	permShowItems1->Install();
-	permShowItems2->Install();
-	permShowItems3->Install();
-	permShowItems4->Install();
-	permShowItems5->Install();
-
-	itemDropSoundIntercept1->Install();
-
-	newGroundIntercept->Install();
-	oldGroundIntercept->Install();
-	dropToGroundIntercept->Install();
-	putInContainerIntercept->Install();
-
-	itemPropertiesPatch->Install();
-	itemPropertyStringDamagePatch->Install();
-	itemPropertyStringPatch->Install();
-
-	itemNamePatch->Install();
-
-	DrawSettings();
+	SetDisplayPatches(true);
 }
 
 void ResetCaches() {
@@ -193,8 +161,12 @@ void GetItemStats()
 		StatProperties* bits = new StatProperties();
 		bits->pItemStatCostTxt = &(*p_D2COMMON_sgptDataTable)->pItemStatCostTxt[id];
 		bits->statId = id;
-		char* statString = UnicodeToAnsi(GetTblEntryByIndex(bits->pItemStatCostTxt->wDescStrPos, TBLOFFSET_STRING));
-		bits->name = statString;
+		const wchar_t* label = GetTblEntryByIndex(bits->pItemStatCostTxt->wDescStrPos, TBLOFFSET_STRING);
+		if (label) {
+			char* statString = UnicodeToAnsi(label);
+			bits->name = statString;
+			delete[] statString;
+		}
 		AllStatList.push_back(bits);
 	}
 }
@@ -223,7 +195,7 @@ void GetItemTypeMaps()
 
 void FindAncestorTypes(WORD type, std::set<WORD>& ancestors, std::map<WORD, WORD>& map1, std::map<WORD, WORD>& map2)
 {
-	ancestors.insert(type);
+	if (!ancestors.insert(type).second) return;
 	std::map<WORD, WORD>::iterator it1 = map1.find(type);
 	if (it1 != map1.end())
 	{
@@ -293,7 +265,7 @@ void GetWeaponAttributes()
 	{
 		ItemsTxt* pWeapons = &pItemDataTables->pWeapons[d];
 		D2ItemTypesTxt* pItemTypesTxtRecord = NULL;
-		if (pWeapons->nType >= 0 && pWeapons->nType < pItemDataTables->nItemsTxtRecordCount)
+		if (pWeapons->nType >= 0 && pWeapons->nType < (*p_D2COMMON_sgptDataTable)->dwItemsTypeRecs)
 		{
 			pItemTypesTxtRecord = &(*p_D2COMMON_sgptDataTable)->pItemsTypeTxt[pWeapons->nType];
 		}
@@ -389,7 +361,11 @@ void GetWeaponAttributes()
 		}
 
 		ItemAttributes* attrs = new ItemAttributes();
-		attrs->name = UnicodeToAnsi(GetTblEntryByIndex(pWeapons->wnamestr, TBLOFFSET_STRING));
+		if (const wchar_t* label = GetTblEntryByIndex(pWeapons->wnamestr, TBLOFFSET_STRING)) {
+			char* name = UnicodeToAnsi(label);
+			attrs->name = name;
+			delete[] name;
+		}
 		attrs->category = pWeapons->nType;
 		attrs->width = pWeapons->binvwidth;
 		attrs->height = pWeapons->binvheight;
@@ -414,7 +390,7 @@ void GetArmorAttributes()
 	{
 		ItemsTxt* pArmor = &pItemDataTables->pArmor[d];
 		D2ItemTypesTxt* pItemTypesTxtRecord = NULL;
-		if (pArmor->nType >= 0 && pArmor->nType < pItemDataTables->nItemsTxtRecordCount)
+		if (pArmor->nType >= 0 && pArmor->nType < (*p_D2COMMON_sgptDataTable)->dwItemsTypeRecs)
 		{
 			pItemTypesTxtRecord = &(*p_D2COMMON_sgptDataTable)->pItemsTypeTxt[pArmor->nType];
 		}
@@ -475,7 +451,11 @@ void GetArmorAttributes()
 		}
 
 		ItemAttributes* attrs = new ItemAttributes();
-		attrs->name = UnicodeToAnsi(GetTblEntryByIndex(pArmor->wnamestr, TBLOFFSET_STRING));
+		if (const wchar_t* label = GetTblEntryByIndex(pArmor->wnamestr, TBLOFFSET_STRING)) {
+			char* name = UnicodeToAnsi(label);
+			attrs->name = name;
+			delete[] name;
+		}
 		attrs->category = pArmor->nType;
 		attrs->width = pArmor->binvwidth;
 		attrs->height = pArmor->binvheight;
@@ -500,7 +480,7 @@ void GetMiscAttributes()
 	{
 		ItemsTxt* pMisc = &pItemDataTables->pMisc[d];
 		D2ItemTypesTxt* pItemTypesTxtRecord = NULL;
-		if (pMisc->nType >= 0 && pMisc->nType < pItemDataTables->nItemsTxtRecordCount)
+		if (pMisc->nType >= 0 && pMisc->nType < (*p_D2COMMON_sgptDataTable)->dwItemsTypeRecs)
 		{
 			pItemTypesTxtRecord = &(*p_D2COMMON_sgptDataTable)->pItemsTypeTxt[pMisc->nType];
 		}
@@ -586,7 +566,11 @@ void GetMiscAttributes()
 		}
 
 		ItemAttributes* attrs = new ItemAttributes();
-		attrs->name = UnicodeToAnsi(GetTblEntryByIndex(pMisc->wnamestr, TBLOFFSET_STRING));
+		if (const wchar_t* label = GetTblEntryByIndex(pMisc->wnamestr, TBLOFFSET_STRING)) {
+			char* name = UnicodeToAnsi(label);
+			attrs->name = name;
+			delete[] name;
+		}
 		attrs->category = pMisc->nType;
 		attrs->width = pMisc->binvwidth;
 		attrs->height = pMisc->binvheight;
@@ -767,7 +751,7 @@ void Item::ReplaceItemFilters(vector<string> itemFilterNames) {
 }
 
 void Item::ChangeFilterLevels(int newLevel) {
-	if (newLevel > ItemFilterNames.size())
+	if (newLevel < 0 || static_cast<size_t>(newLevel) >= ItemFilterNames.size())
 		return;
 
 	App.lootfilter.lastFilterLevel.uValue = App.lootfilter.filterLevel.uValue;
@@ -783,23 +767,7 @@ void Item::ChangeFilterLevels(int newLevel) {
 }
 
 void Item::OnUnload() {
-	itemNamePatch->Remove();
-	itemPropertiesPatch->Remove();
-	itemPropertyStringDamagePatch->Remove();
-	itemPropertyStringPatch->Remove();
-	viewInvPatch1->Remove();
-	viewInvPatch2->Remove();
-	viewInvPatch3->Remove();
-	permShowItems1->Remove();
-	permShowItems2->Remove();
-	permShowItems3->Remove();
-	permShowItems4->Remove();
-	permShowItems5->Remove();
-	itemDropSoundIntercept1->Remove();
-	newGroundIntercept->Remove();
-	oldGroundIntercept->Remove();
-	dropToGroundIntercept->Remove();
-	putInContainerIntercept->Remove();
+	SetDisplayPatches(false);
 	ItemDisplay::UninitializeItemRules();
 }
 
@@ -892,7 +860,10 @@ int CreateUnitItemInfo(UnitItemInfo* uInfo, UnitAny* item) {
 
 void __fastcall Item::ItemNamePatch(wchar_t* name, UnitAny* pItem, int nameSize)
 {
+	if (!initialized || !pItem->pItemData || nameSize < 8) return;
+	const int capacity = nameSize;
 	ItemsTxt* itemTxt = D2COMMON_GetItemText(pItem->dwTxtFileNo);
+	if (!itemTxt) return;
 	switch (nameSize)
 	{
 	case 127:
@@ -916,6 +887,7 @@ void __fastcall Item::ItemNamePatch(wchar_t* name, UnitAny* pItem, int nameSize)
 		break;
 	}
 
+	if (nameSize > capacity) nameSize = capacity;
 	char* szName = UnicodeToAnsi(name);
 	string itemName = szName;
 	char* code = D2COMMON_GetItemText(pItem->dwTxtFileNo)->szCode;
@@ -1463,7 +1435,7 @@ void __stdcall Item::OnProperties(wchar_t* wTxt)
 		}
 		else
 		{
-			if (previousFlags != pItem->dwFlags)
+			if (previousFlags != pItem->pItemData->dwFlags)
 			{
 				previousFlags = uInfo.item->pItemData->dwFlags;
 				item_desc_cache.Clear(&uInfo);
