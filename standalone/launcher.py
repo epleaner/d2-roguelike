@@ -50,10 +50,15 @@ class Launcher(tk.Tk):
         buttons.grid(row=4, column=0, columnspan=2, sticky="w")
         self.play_button = ttk.Button(buttons, text="Play", command=self.play)
         self.play_button.grid(row=0, column=0, padx=(0, 8))
-        ttk.Button(buttons, text="Licenses", command=self.show_licenses).grid(row=0, column=1)
+        self.controls = (self.folder_entry, self.folder_button, self.play_button)
+        if install.is_wine():
+            wine_button = ttk.Button(buttons, text="Play in Wine", command=lambda: self.play(wine=True))
+            wine_button.grid(row=0, column=1, padx=(0, 8))
+            self.controls += (wine_button,)
+            self.status.set("Play in Wine starts the game in a window without sound.")
+        ttk.Button(buttons, text="Licenses", command=self.show_licenses).grid(row=0, column=2)
         ttk.Label(frame, textvariable=self.status, wraplength=540, justify="left").grid(
             row=5, column=0, columnspan=2, sticky="ew", pady=(14, 0))
-        self.controls = (self.folder_entry, self.folder_button, self.play_button)
         self._initial_paths()
         self.after(100, self._deliver)
 
@@ -141,9 +146,21 @@ class Launcher(tk.Tk):
             pass
         self.after(100, self._deliver)
 
-    def play(self):
+    def play(self, *, wine=False):
+        if wine:
+            try:
+                configured = install.wine_game_is_win7()
+            except OSError as error:
+                messagebox.showerror(_TITLE, f"Cannot read Wine settings: {error}", parent=self)
+                return
+            if not configured and not messagebox.askyesno(
+                    _TITLE, "Set Game.exe to Windows 7 mode in this Wine prefix?\n\n"
+                    "This replaces the Windows version setting for every Game.exe in this prefix. "
+                    "It stays in effect until you change it in winecfg. Other programs are unaffected.\n\n"
+                    "The Abyss will open in a window without sound.", parent=self, default="no"):
+                return
         self._run(f"Checking for updates and starting {_TITLE}…",
-                  install.play,
+                  lambda folder: install.play(folder, wine=wine),
                   lambda result: "Choose Single Player. Online play is not blocked and may risk your account."
                   if result[1] else
                   "Update unavailable; started the installed version. Choose Single Player.")

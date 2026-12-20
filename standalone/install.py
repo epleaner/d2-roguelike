@@ -227,7 +227,11 @@ def _game_process_paths() -> list[str]:
             if entry.szExeFile.casefold() == "game.exe":
                 process = open_process(0x1000, False, entry.th32ProcessID)  # PROCESS_QUERY_LIMITED_INFORMATION
                 if not process:
-                    raise ct.WinError(ct.get_last_error())
+                    error = ct.get_last_error()
+                    if error == 5:  # PD2 can restrict access after startup under Wine.
+                        raise RuntimeError("Close all running copies of Game.exe and try again. "
+                                           "The launcher cannot identify one of them.")
+                    raise ct.WinError(error)
                 try:
                     buffer = ct.create_unicode_buffer(32768)
                     size = DWORD(len(buffer))
@@ -630,7 +634,36 @@ def _prepare_resolution_config(project: Path) -> None:
             raise ValueError("Cannot make the copied SGD2FreeResolution.json writable") from error
 
 
-def launch(folder: Path) -> int:
+_WINE_GAME_KEY = r"Software\Wine\AppDefaults\Game.exe"
+
+
+def is_wine() -> bool:
+    if os.name != "nt":
+        return False
+    import ctypes
+    return hasattr(ctypes.windll.ntdll, "wine_get_version")
+
+
+def wine_game_is_win7() -> bool:
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _WINE_GAME_KEY) as key:
+            return winreg.QueryValueEx(key, "Version")[0] == "win7"
+    except FileNotFoundError:
+        return False
+
+
+def _prepare_wine_game() -> None:
+    if not is_wine():
+        raise RuntimeError("Wine mode requires running the launcher under Wine.")
+    if not wine_game_is_win7():
+        import winreg
+        # Wine applies this setting by executable name, not by installation path.
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _WINE_GAME_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, "Version", 0, winreg.REG_SZ, "win7")
+
+
+def launch(folder: Path, *, wine: bool = False) -> int:
     """Start the installed game; the player chooses Single Player."""
     folder = _selected_root(folder)
     if not (folder / _METADATA / _RECEIPT).is_file():
@@ -644,12 +677,15 @@ def launch(folder: Path) -> int:
         if not (folder / "Save").is_dir():
             raise ValueError("The isolated Save directory for The Abyss is missing")
         _prepare_resolution_config(project)
-        process = subprocess.Popen([str(project / "Game.exe"), "-3dfx", "-direct", "-txt"],
+        if wine:
+            _prepare_wine_game()
+        options = ["-w", "-ns"] if wine else ["-3dfx"]
+        process = subprocess.Popen([str(project / "Game.exe"), *options, "-direct", "-txt"],
                                    cwd=project, close_fds=True)
         return process.pid
 
 
-def play(folder: Path) -> tuple[int, bool]:
+def play(folder: Path, *, wine: bool = False) -> tuple[int, bool]:
     """Recover, update and launch; preserve offline play for an existing install."""
     recover(folder)
     state = inspect(folder)
@@ -658,6 +694,6 @@ def play(folder: Path) -> tuple[int, bool]:
     except (URLError, TimeoutError, ConnectionError):
         if not state.get("installed"):
             raise
-        return launch(folder), False
+        return launch(folder, wine=wine), False
     install(folder, package)
-    return launch(folder), True
+    return launch(folder, wine=wine), True
