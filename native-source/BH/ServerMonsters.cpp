@@ -148,6 +148,7 @@ RoomInitializer gRoomInitialize = nullptr, gLevelInitialize = nullptr;
 thread_local unsigned gPopulationDepth = 0;
 thread_local int gPopulationArea = 0;
 thread_local bool gPopulationSweep = false;
+thread_local bool gRetiringRoom = false;
 std::atomic<uint32_t> gPopulationCalls{0};
 void __cdecl EnterPopulation() { ++gPopulationDepth; }
 void __cdecl ExitPopulation(bool world) {
@@ -623,7 +624,7 @@ UnitAny* __fastcall NaturalHook(ConstructorRecord* record) {
     // restore it immediately so upstream population logic sees its own input.
     std::array<uint32_t, 4> configuredRoster{};
     int configuredArea = 0;
-    if (gPopulationDepth && readableRecord && originalClass >= 0 &&
+    if (gPopulationDepth && !gRetiringRoom && readableRecord && originalClass >= 0 &&
         record->game == gNaturalGame.load(std::memory_order_acquire) &&
         Valid(record->room) && Valid(record->room->pRoom2) &&
         Valid(record->room->pRoom2->pLevel)) {
@@ -931,6 +932,31 @@ Room1* ReserveSpawnRoom(Room1* room, UnitAny* player, UnitAny* urn,
 }
 
 namespace ServerMonsters {
+void RetireNaturalZone(void* game, int level) {
+    if (gNaturalGame.load(std::memory_order_acquire) != game) return;
+    for (auto& target : gNaturalTargets[level]) target.store(0, std::memory_order_release);
+}
+bool ActivateRoomForRetirement(void* game, Room1* active, std::string& error) {
+    if (!game || !Valid(active) || gPopulationDepth || gPopulationSweep ||
+        !Readable(reinterpret_cast<const BYTE*>(active) + 0x34, sizeof(DWORD))) {
+        error = "retirement room context unavailable"; return false;
+    }
+    auto* flags = reinterpret_cast<const DWORD*>(reinterpret_cast<const BYTE*>(active) + 0x34);
+    if (!InstallNaturalHook(error) || !gRoomInitialize) {
+        error = "retirement room initializer unavailable"; return false;
+    }
+    gRetiringRoom = gPopulationSweep = true;
+    __asm {
+        push edi
+        mov edi, game
+        mov eax, active
+        call RoomPopulationHook
+        pop edi
+    }
+    gRetiringRoom = gPopulationSweep = false;
+    if (Valid(active) && Readable(flags, sizeof(*flags)) && (*flags & 1)) return true;
+    error = "retirement room activation failed"; return false;
+}
 // Called only from the server population hook; every room pin is released
 // before returning to the native world update.
 bool PopulateLevelRooms(void* game, UnitAny* player, int expectedLevel,

@@ -13,6 +13,7 @@ The [release tables](https://abyss.elipleaner.com/tables) show portal odds, mons
 - The Rogue Encampment is a hub with no wilderness exit. Use the Abyss entrance to start or resume a run. Your character plays their original Den of Evil entry line when they arrive.
 - The first Zombie drops a Tome of Rememberance, a Horadric Cube, and a Horadric Almanac. Other monsters have an extra chance to drop a Minor Mana Potion through depth 10, highest at depth 1. You do not start with an Almanac, including after death.
 - After a combat clear, pick from up to three one-way portals, arranged together when space permits. Monster labels show the map size, density (when not normal), area level, modifiers, and reward.
+- **Depth continues past 99 in the same game.** Character level and depth-based scaling stop at 99. A familiar map can return with a new encounter. Pick up what you want before leaving: old drops won’t be there when the map returns.
 - Campaign bosses and minibosses can appear from depth 5 when their native level allows it. Map bosses enter the pool at depth 80 and Ubers at depth 85. The main boss drops 1–3 corrupted items. Each rolls separately (75% rare, 25% unique before Magic Find and eligibility). The main boss also drops 2–4 Worldstone Shards and has a 40% chance to drop a Talisman of Transmutation.
 - Unique zones and corrupted boss rewards can roll unique throwing weapons, javelins, quivers and Embersworn when their levels allow.
 - Diablo Clone has a 1 in 200 chance to drop one of Overlord’s Helm, Dark Abyss, Itherael’s Path, Hadriel’s Hand or Aidan’s Scar. Defeating both Rathma and Mendeln gives one 1 in 200 roll for The Third Eye, Band of Skulls or Cage of the Unsullied. Each item in its pool is equally likely. These drops are in addition to the usual trophy and corrupted rewards.
@@ -54,7 +55,7 @@ From depth 5, look for the Armory at Harrogath’s smithy, Evil Urns in the Hall
 
 ### Death and item restrictions
 
-Softcore death ends the run and resets the character to level one with its starting attributes and no invested or unspent stat or skill points. Run equipment and inventory are lost; the character receives and equips its class starting gear again. The current pool of areas is finite.
+Softcore death ends the run and resets the character to level one with its starting attributes and no invested or unspent stat or skill points. Run equipment and inventory are lost; the character receives and equips its class starting gear again.
 
 Town Portal and Identify scrolls and tomes do not drop and are not sold by merchants. Only the new Tome of Rememberance base can receive depth upgrades; previous unique Tomes are not supported by these recipes.
 
@@ -123,7 +124,9 @@ Windows may warn because the launcher is unsigned. **Updating from before v0.8.5
 
 ## Save and resume
 
-Use **Save and Exit** to pause a run. Load the same character in a new Single Player game and click **Return to the Abyss**. An interrupted area starts over, and items left on the ground are not saved.
+Use **Save and Exit** to pause a run. Load the same character in a new Single Player game and click **Return to the Abyss** to go directly to your saved depth. An interrupted fight starts over. Cleared fights don’t pay twice, and items left on the ground are not saved.
+
+Before updating, back up your Save folder and the matching `ProjectD2/roguelike-route-<name>.json`. Version 0.8.58 reads older routes, but earlier releases cannot resume a run saved in the new format.
 
 **Stuck on resume or unable to target monsters?** Update to v0.8.57 or later, then choose **Return to the Abyss**. The Abyss skips map slot 15 and the five Guild Halls. Affected runs resume at the same depth on a replacement map.
 

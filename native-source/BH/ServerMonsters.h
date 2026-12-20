@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 struct UnitAny;
+struct Room1;
 
 namespace ServerMonsters {
 constexpr size_t kAttributeCount = 13;
@@ -47,6 +48,8 @@ nlohmann::json Execute(void* game, UnitAny* serverPlayer, const Request& request
 nlohmann::json ObserveSnapshot(void* game, UnitAny* serverPlayer, const Request& request,
     bool includeRuntimeIdentity);
 nlohmann::json NaturalCounters();
+void RetireNaturalZone(void* game, int level);
+bool ActivateRoomForRetirement(void* game, Room1* active, std::string& error);
 bool EnableNaturalZone(void* game, const std::string& epoch, int level,
     const std::array<int, 4>& monsterClasses, unsigned monsterClassCount,
     int monsterLevel, std::string& error);

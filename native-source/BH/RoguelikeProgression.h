@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <random>
 
+namespace RoguelikeSummitGeometry { struct EventPreset; }
+
 namespace RoguelikeProgression {
 struct VanillaArea {
     unsigned id = 0;
@@ -52,6 +54,7 @@ inline int ReplacementArena(int original, const std::array<bool, 255>& occupied,
 }
 
 enum class ArenaUsage { Combat, TinyEvent, Summit, SpaciousCombat, TinyEncounter };
+enum class ArenaVisit { Fresh, Retired, Previous };
 
 struct ArenaSlot {
     int level = 0;
@@ -61,51 +64,77 @@ struct ArenaSlot {
     bool tiny = false;
     bool summit = false;
     bool tinyEncounter = false;
+    ArenaVisit visit = ArenaVisit::Fresh;
+    const RoguelikeSummitGeometry::EventPreset* preset = nullptr;
 
-    bool Supports(ArenaUsage usage) const {
+    bool Supports(ArenaUsage usage,
+        const RoguelikeSummitGeometry::EventPreset* requested = nullptr) const {
+        if (preset || requested) return preset == requested;
         if (summit || usage == ArenaUsage::Summit) return summit && usage == ArenaUsage::Summit;
         if (usage == ArenaUsage::TinyEncounter) return tiny && tinyEncounter;
-        // Act I preallocates caves 13–16 with their original 8x8 bounds.
-        return usage != ArenaUsage::TinyEvent || (level >= 138 && tiny);
+        // A preset can replace only an ungenerated extended slot, never a live DS1.
+        return usage != ArenaUsage::TinyEvent ||
+            (visit == ArenaVisit::Fresh && level >= 138 && tiny);
     }
 };
 
-// Callers shuffle the slots once. Reserving a slot cannot consume any of the
-// other slots with the same layout or accidentally offer one destination twice.
-class FreshArenas {
+class OfferArenas {
 public:
-    void Add(ArenaSlot arena) {
+    void Add(ArenaSlot arena, bool available = true) {
         if (!IsRunArenaLevel(arena.level)) return;
         if (arena.layout < 0) arena.layout = static_cast<int>(count_);
+        // Even an occupied preset owns its role; don't bind a second copy.
+        if (!available) arena.level = 0;
         slots_[count_++] = arena;
     }
     template <class Random>
     void Shuffle(Random& random) {
         std::shuffle(slots_.begin(), slots_.begin() + count_, random);
     }
+    // Reserve one host per missing preset after shuffling. This is only a
+    // planning reservation: an unchosen row stays untouched. Otherwise taking
+    // combat every time could permanently exhaust the tiny event layouts.
+    void ReserveEventHost(const RoguelikeSummitGeometry::EventPreset& preset, bool rigid) {
+        ArenaSlot* host = nullptr;
+        for (std::size_t i = 0; i < count_; ++i) {
+            auto& slot = slots_[i];
+            if (slot.preset == &preset) return;
+            if (!host && slot.tinyEncounter == rigid && slot.Supports(ArenaUsage::TinyEvent))
+                host = &slot;
+        }
+        if (host) host->preset = &preset;
+    }
     unsigned AvailableActs() const {
         unsigned acts = 0;
         for (std::size_t i = 0; i < count_; ++i)
-            if (slots_[i].level && !slots_[i].summit) acts |= ActBit(slots_[i].act);
+            if (slots_[i].level && slots_[i].Supports(ArenaUsage::Combat)) acts |= ActBit(slots_[i].act);
         return acts;
     }
     bool HasForwardArenas(unsigned required) const {
         for (std::size_t i = 0; i < count_ && required; ++i)
-            if (slots_[i].level && !slots_[i].summit) --required;
+            if (slots_[i].level && slots_[i].Supports(ArenaUsage::Combat)) --required;
         return required == 0;
     }
     // The first slot for a chosen layout in the shuffled list is itself uniform.
     template <class Random>
     int TakeLayout(unsigned act, Random& random, bool preferNonLarge = false,
-        ArenaUsage usage = ArenaUsage::Combat) {
+        ArenaUsage usage = ArenaUsage::Combat,
+        const RoguelikeSummitGeometry::EventPreset* preset = nullptr) {
         std::array<bool, 121> seen{};
         ArenaSlot* selected = nullptr;
         unsigned totalWeight = 0;
         for (std::size_t i = 0; i < count_; ++i) {
             auto& slot = slots_[i];
-            if (!slot.level || (act < 5 && slot.act != act) || seen[slot.layout] ||
-                !slot.Supports(usage))
+            if (!slot.level || (act < 5 && slot.act != act) ||
+                !slot.Supports(usage, preset) || (selected && slot.visit > selected->visit))
                 continue;
+            // Compare visits before deduplicating layouts. A recycled copy
+            // must not hide a fresh slot with the same file later in the list.
+            if (selected && slot.visit < selected->visit) {
+                seen.fill(false);
+                totalWeight = 0;
+            }
+            if (seen[slot.layout]) continue;
             seen[slot.layout] = true;
             const bool preferred = usage == ArenaUsage::SpaciousCombat ?
                 !slot.nonLarge : preferNonLarge && slot.nonLarge;
@@ -122,7 +151,7 @@ public:
     int Take(unsigned act) {
         for (std::size_t i = 0; i < count_; ++i) {
             auto& slot = slots_[i];
-            if (slot.level && slot.act == act) {
+            if (slot.level && slot.act == act && slot.Supports(ArenaUsage::Combat)) {
                 const int level = slot.level;
                 slot.level = 0;
                 return level;
