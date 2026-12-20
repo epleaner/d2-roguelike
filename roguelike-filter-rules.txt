@@ -1,4 +1,4 @@
-// PD2 Roguelike: paste these rules near the TOP of your existing filter,
+// The Abyss: paste these rules near the TOP of your existing filter,
 // before any hide, rename, or catch-all rules that could match these items.
 // Do not use this snippet as a standalone filter: it would not retain your other rules.
 // %NAME% keeps each item's normal name; no %CONTINUE% means later hide rules cannot override it.

@@ -1,4 +1,4 @@
-"""Windows launcher for a player-selected, offline Roguelike installation."""
+"""Windows launcher for The Abyss in a player-selected offline PD2 installation."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -10,11 +10,13 @@ from tkinter import filedialog, messagebox, ttk
 
 from standalone import install
 
+_TITLE = "The Abyss"
+
 
 class Launcher(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("PD2 Roguelike")
+        self.title(_TITLE)
         self.minsize(600, 420)
         self.columnconfigure(0, weight=1)
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -32,7 +34,7 @@ class Launcher(tk.Tk):
         heading = ttk.Frame(frame)
         heading.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
         ttk.Label(heading, image=self.portal_image).grid(row=0, column=0, padx=(0, 12))
-        ttk.Label(heading, text="PD2 Roguelike", font=("TkDefaultFont", 18, "bold")).grid(
+        ttk.Label(heading, text=_TITLE, font=("TkDefaultFont", 18, "bold")).grid(
             row=0, column=1, sticky="w")
         ttk.Label(frame, text="Single Player only • PD2 Season 14 patch 2\n"
                               "The selected folder will be modified. Copy PD2 first to protect your original.\n"
@@ -62,7 +64,7 @@ class Launcher(tk.Tk):
 
     def _close(self):
         if self.busy:
-            messagebox.showinfo("PD2 Roguelike", "Wait for the current action to finish.", parent=self)
+            messagebox.showinfo(_TITLE, "Wait for the current action to finish.", parent=self)
         else:
             self.destroy()
 
@@ -74,10 +76,10 @@ class Launcher(tk.Tk):
                      "Native-components.txt", "Portal-art.txt", "DS1-Studio.txt")
             notices = [(name, (directory / name).read_text(encoding="utf-8")) for name in names]
         except (OSError, UnicodeError, ValueError) as error:
-            messagebox.showerror("PD2 Roguelike", str(error), parent=self)
+            messagebox.showerror(_TITLE, str(error), parent=self)
             return
         window = tk.Toplevel(self)
-        window.title("PD2 Roguelike — licenses")
+        window.title(f"{_TITLE} — licenses")
         window.geometry("780x600")
         window.columnconfigure(0, weight=1)
         window.rowconfigure(0, weight=1)
@@ -86,7 +88,7 @@ class Launcher(tk.Tk):
         text.configure(yscrollcommand=scroll.set)
         text.grid(row=0, column=0, sticky="nsew")
         scroll.grid(row=0, column=1, sticky="ns")
-        text.insert("end", "The native Roguelike BH source and its notices are provided with each release.\n\n")
+        text.insert("end", "The native BH source and its notices are provided with each release.\n\n")
         for name, content in notices:
             text.insert("end", f"--- {name} ---\n\n{content}\n\n")
         text.configure(state="disabled")
@@ -109,7 +111,7 @@ class Launcher(tk.Tk):
         try:
             folder = self._path()
         except ValueError as error:
-            messagebox.showerror("PD2 Roguelike", str(error), parent=self)
+            messagebox.showerror(_TITLE, str(error), parent=self)
             return
         self.busy = True
         for control in self.controls:
@@ -132,7 +134,7 @@ class Launcher(tk.Tk):
                     control.state(["!disabled"])
                 if error:
                     self.status.set("Action failed. No automatic retry was attempted.")
-                    messagebox.showerror("PD2 Roguelike", str(error), parent=self)
+                    messagebox.showerror(_TITLE, str(error), parent=self)
                 else:
                     self.status.set(success(result))
         except queue.Empty:
@@ -140,7 +142,7 @@ class Launcher(tk.Tk):
         self.after(100, self._deliver)
 
     def play(self):
-        self._run("Checking for updates and starting your Roguelike installation…",
+        self._run(f"Checking for updates and starting {_TITLE}…",
                   install.play,
                   lambda result: "Choose Single Player. Online play is not blocked and may risk your account."
                   if result[1] else

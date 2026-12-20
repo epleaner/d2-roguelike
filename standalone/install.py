@@ -1,4 +1,4 @@
-"""Install a verified Roguelike release into the player-selected PD2 folder."""
+"""Install a verified release of The Abyss into the player-selected PD2 folder."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -183,7 +183,7 @@ def _verify_images(project: Path) -> None:
 
 def _game_process_paths() -> list[str]:
     if os.name != "nt":
-        raise RuntimeError("The Roguelike launcher requires Windows")
+        raise RuntimeError("The Abyss launcher requires Windows")
     # Wine's powershell.exe can return success without running any command.
     # Toolhelp lists both 32- and 64-bit processes without loading their modules.
     import ctypes as ct
@@ -251,7 +251,7 @@ def _require_stopped(project: Path) -> None:
     executable = project / "Game.exe"
     # Different drive mappings in one Wine prefix can refer to the same file.
     if any(_same_path(path, executable) or executable.samefile(path) for path in _game_process_paths()):
-        raise ValueError("Close the Roguelike game normally before installing or updating")
+        raise ValueError("Close The Abyss normally before installing or updating")
 
 
 def _check_data(root: Path, records: list[dict]) -> None:
@@ -424,13 +424,13 @@ def _lock(meta: Path):
             try:
                 msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as error:
-                raise RuntimeError("Another Roguelike launcher is updating this folder") from error
+                raise RuntimeError("Another launcher is updating this folder") from error
         else:
             import fcntl
             try:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
-                raise RuntimeError("Another Roguelike launcher is updating this folder") from error
+                raise RuntimeError("Another launcher is updating this folder") from error
         try:
             yield
         finally:
@@ -634,15 +634,15 @@ def launch(folder: Path) -> int:
     """Start the installed game; the player chooses Single Player."""
     folder = _selected_root(folder)
     if not (folder / _METADATA / _RECEIPT).is_file():
-        raise ValueError("Install Roguelike before launching")
+        raise ValueError("Install The Abyss before launching")
     with _lock(folder / _METADATA):
         state = inspect(folder)
         if not state.get("installed"):
-            raise ValueError("Install Roguelike before launching")
+            raise ValueError("Install The Abyss before launching")
         project = folder / "ProjectD2"
         _require_stopped(project)
         if not (folder / "Save").is_dir():
-            raise ValueError("The isolated Roguelike Save directory is missing")
+            raise ValueError("The isolated Save directory for The Abyss is missing")
         _prepare_resolution_config(project)
         process = subprocess.Popen([str(project / "Game.exe"), "-3dfx", "-direct", "-txt"],
                                    cwd=project, close_fds=True)

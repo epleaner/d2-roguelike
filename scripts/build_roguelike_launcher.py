@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Windows one-file Roguelike launcher using task-local build tools."""
+"""Build the Windows one-file launcher for The Abyss using task-local build tools."""
 from __future__ import annotations
 
 import argparse
@@ -15,6 +15,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+LAUNCHER_NAME = "The-Abyss"
 STORMLIB_SHA256 = "88eac929abe2c16503778f3fd44aa567670e9025349925ded8153682e0eb0167"
 ARTWORK_SHA256 = {
     "red-portal.png": "0b1ba7a4ef6997df642266a0d411c8bb94cca595c57d5939ba36c593586d4991",
@@ -82,7 +83,7 @@ def build(stormlib: Path, artwork: Path, output: Path) -> dict:
             env["PYINSTALLER_CONFIG_DIR"] = str(temporary / "config")
             # PyInstaller places the entry-point module at the bundle root.
             command = [sys.executable, "-m", "PyInstaller", "--onefile", "--windowed",
-                       "--name", "PD2-Roguelike", "--icon", str(assets / "red-portal.ico"),
+                       "--name", LAUNCHER_NAME, "--icon", str(assets / "red-portal.ico"),
                        "--paths", str(ROOT), "--paths", str(ROOT / "scripts"),
                        "--add-binary", str(stormlib) + ";.",
                        "--add-data", str(licenses) + ";licenses",
@@ -92,7 +93,7 @@ def build(stormlib: Path, artwork: Path, output: Path) -> dict:
                        "--workpath", str(temporary / "build"), "--distpath", str(output),
                        "--specpath", str(temporary), str(ROOT / "standalone/launcher.py")]
             subprocess.run(command, env=env, check=True)
-        executable = output / "PD2-Roguelike.exe"
+        executable = output / f"{LAUNCHER_NAME}.exe"
         with executable.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if source_hashes() != sources:

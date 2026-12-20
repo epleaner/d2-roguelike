@@ -1,4 +1,4 @@
-module d2-roguelike-portal-art
+module pd2-abyss-portal-art
 
 go 1.22
 

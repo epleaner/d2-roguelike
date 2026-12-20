@@ -1,4 +1,4 @@
-"""Fetch the published Roguelike release without executing downloaded code."""
+"""Fetch the published release of The Abyss without executing downloaded code."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
 
-_REPOSITORY = "epleaner/d2-roguelike"
+_REPOSITORY = "epleaner/pd2-abyss"
 _LATEST = f"https://api.github.com/repos/{_REPOSITORY}/releases/latest"
 _ASSET_NAME = "roguelike-mod.zip"
 _ALLOWED_HOSTS = frozenset({"api.github.com", "github.com", "release-assets.githubusercontent.com",
@@ -23,7 +23,7 @@ _MAX_API = 1024 * 1024
 _MAX_PACKAGE = 64 * 1024 * 1024
 _MAX_PLAN = 8 * 1024 * 1024
 _MAX_DLL = 32 * 1024 * 1024
-_HEADERS = {"Accept": "application/vnd.github+json", "User-Agent": "D2-Roguelike-Launcher",
+_HEADERS = {"Accept": "application/vnd.github+json", "User-Agent": "The-Abyss-Launcher",
             "X-GitHub-Api-Version": "2022-11-28"}
 
 
@@ -78,7 +78,7 @@ def latest() -> Release:
     except (json.JSONDecodeError, UnicodeDecodeError) as error:
         raise ValueError("GitHub returned invalid release information. Check your connection.") from error
     if not isinstance(payload, dict) or payload.get("draft") is not False or payload.get("prerelease") is not False:
-        raise ValueError("No stable Roguelike release is available")
+        raise ValueError("No stable release of The Abyss is available")
     version = payload.get("tag_name")
     if not isinstance(version, str) or not _TAG.fullmatch(version):
         raise ValueError("Release version is invalid")

@@ -19,7 +19,7 @@ Requires Windows, classic Diablo II: Lord of Destruction and [Project Diablo 2](
 **Use a separate copy for Single Player.** The mod still lets you connect to PD2 Online. Doing so puts your account at risk.
 
 1. Close Diablo II. Copy the entire game folder, including `ProjectD2`.
-2. Download [PD2-Roguelike.exe](https://github.com/epleaner/d2-roguelike/releases/latest) and put it next to `ProjectD2` in the copy.
+2. Download [The-Abyss.exe](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe) and put it next to `ProjectD2` in the copy.
 3. Run the launcher, select the copied Diablo II folder and click **Play**. The first install requires internet access.
 4. Choose **Single Player**. In the Rogue Encampment, click **Enter the Abyss**.
 
@@ -70,7 +70,7 @@ Unique, Set, Jewelry and Charm zones can drop nothing, even on a full clear. The
 
 Socketables and Treasure Fallen favor higher runes. Bases can roll up to three sockets early and more after item level 25, subject to the base’s limit.
 
-[Game tables](https://abyss.elipleaner.com/tables) list the odds by depth and monster count. Check whether a roll is per kill, per clear or per chest slot. For an offline copy, download `abyss-tables.json` from the [latest release](https://github.com/epleaner/d2-roguelike/releases/latest).
+[Game tables](https://abyss.elipleaner.com/tables) list the odds by depth and monster count. Check whether a roll is per kill, per clear or per chest slot. For an offline copy, download `abyss-tables.json` from the [latest release](https://github.com/epleaner/pd2-abyss/releases/latest).
 
 ### Modifiers
 
@@ -197,12 +197,12 @@ Still missing an item? Try **Show All Items** or temporarily disable the filter.
 - The entire `Save` folder
 - `ProjectD2\roguelike-route-<name>.json` for each character
 
-Click **Play** to check for updates. If the service is down, you can still play a working installation. If you’re on a version older than v0.8.55, replace the launcher with the [latest download](https://github.com/epleaner/d2-roguelike/releases/latest) first. Older launchers don’t recognize the new inscription recipes.
+Click **Play** to check for updates. If the service is down, you can still play a working installation. If you’re on a version older than v0.8.55, replace the launcher with the [latest download](https://github.com/epleaner/pd2-abyss/releases/latest) first. Older launchers don’t recognize the new inscription recipes.
 
 | Problem | What to do |
 | --- | --- |
 | Launcher rejects the folder | Select the full Diablo II folder, not `ProjectD2`. Check for Season 14 Patch #2 and use a short path with only ASCII characters. |
-| “Required authenticated map archive differs” | Replace `PD2-Roguelike.exe` with the [latest launcher](https://github.com/epleaner/d2-roguelike/releases/latest/download/PD2-Roguelike.exe), select the same copy and click **Play**. Starting with v0.8.60, the launcher checks the files inside map archives instead of requiring an exact archive size. |
+| “Required authenticated map archive differs” | Get the [latest launcher](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe), select the same copy and click **Play**. Starting with v0.8.60, the launcher checks the files inside map archives instead of requiring an exact archive size. |
 | Filter link points to your original install | In the copied PD2 launcher, select a filter inside the copy’s `ProjectD2\filters` folder. Leave the original alone. |
 | No entrance after switching characters | Save and exit, quit Diablo II completely, then click **Play** in the launcher and load the character again. |
 | Stuck on resume or unable to target monsters | Update to v0.8.57 or later. Choose **Return to the Abyss** to restart at the same depth on a replacement map. |
@@ -211,6 +211,6 @@ Click **Play** to check for updates. If the service is down, you can still play 
 
 ## Source and notices
 
-The [latest release](https://github.com/epleaner/d2-roguelike/releases/latest) includes the launcher and native source archives. For third-party notices, open **Licenses** in the launcher.
+The [latest release](https://github.com/epleaner/pd2-abyss/releases/latest) includes the launcher and native source archives. For third-party notices, open **Licenses** in the launcher.
 
 Diablo II artwork © Blizzard Entertainment. This fan-made project is not affiliated with or endorsed by Blizzard.
