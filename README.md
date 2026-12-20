@@ -10,7 +10,7 @@ A single-player roguelike for Project Diablo 2. Each map ends with a choice of p
 | **[Choose a Tome upgrade](#tome-upgrades)** | **[Imbue an item](#optional-encounters)** |
 | [![Increased Attack Speed inscription on the Ancients’ Summit](https://abyss.elipleaner.com/gallery/encounters/summit.webp)](https://abyss.elipleaner.com/gallery/encounters/summit.webp) | [![A sword in the Imbue Altar before its modifiers are replaced](https://abyss.elipleaner.com/gallery/encounters/imbue-offering.webp)](https://abyss.elipleaner.com/gallery/encounters/imbue-offering.webp) |
 
-[More screenshots](https://abyss.elipleaner.com/gallery/)
+[More screenshots](https://abyss.elipleaner.com/gallery/) · [Join the Discord](https://discord.gg/esbR8chxTN) for release announcements, bug reports, and feature requests.
 
 ## Install
 
