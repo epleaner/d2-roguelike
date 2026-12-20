@@ -25,6 +25,8 @@ Requires Windows, classic Diablo II: Lord of Destruction and [Project Diablo 2](
 
 Windows may warn you because the launcher is unsigned. If you already play The Abyss, [back up your run before updating](#updates-and-troubleshooting).
 
+**Trying Lutris or Wine?** Windows is the supported platform. Download the new `.exe` even if you already have the mod: Play updates the mod, not the launcher. Run it in the same 64-bit Wine prefix as PD2, with 32-bit game support. Use a short ASCII path such as `C:\Games\Abyss`. Close the game in every prefix first: the launcher cannot see processes in another prefix. PowerShell is not required.
+
 ## The run
 
 Kill the first Zombie and pick up the **Tome of Rememberance**, **Horadric Cube** and **Horadric Almanac**. Keep the Tome in your charm inventory.

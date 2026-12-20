@@ -73,7 +73,10 @@ def _read_bounded(url: str, limit: int) -> bytes:
 
 def latest() -> Release:
     """Resolve the one published mod package from the fixed public repository."""
-    payload = json.loads(_read_bounded(_LATEST, _MAX_API))
+    try:
+        payload = json.loads(_read_bounded(_LATEST, _MAX_API))
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise ValueError("GitHub returned invalid release information. Check your connection.") from error
     if not isinstance(payload, dict) or payload.get("draft") is not False or payload.get("prerelease") is not False:
         raise ValueError("No stable Roguelike release is available")
     version = payload.get("tag_name")

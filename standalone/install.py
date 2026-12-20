@@ -132,7 +132,10 @@ def _no_links_in_copy(root: Path) -> None:
 
 def _load_json(path: Path) -> dict:
     _no_link_ancestors(path)
-    value = json.loads(path.read_text(encoding="utf-8-sig"))
+    try:
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise ValueError(f"Invalid JSON in {path}: {error}") from error
     if not isinstance(value, dict):
         raise ValueError(f"Expected a JSON object: {path.name}")
     return value
@@ -181,25 +184,73 @@ def _verify_images(project: Path) -> None:
 def _game_process_paths() -> list[str]:
     if os.name != "nt":
         raise RuntimeError("The Roguelike launcher requires Windows")
-    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    command = ("$ErrorActionPreference='Stop'; "
-               "$paths=@(Get-CimInstance Win32_Process -Filter \"Name='Game.exe'\" | "
-               "ForEach-Object { if (-not $_.ExecutablePath) { throw 'Cannot identify a Game.exe process' }; "
-               "[string]$_.ExecutablePath }); ConvertTo-Json -InputObject $paths -Compress")
-    result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", command],
-                            capture_output=True, text=True, encoding="utf-8-sig", check=True,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=30)
-    value = json.loads(result.stdout)
-    if isinstance(value, str):
-        value = [value]
-    if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
-        raise RuntimeError("Could not identify all running Game.exe processes")
-    return value
+    # Wine's powershell.exe can return success without running any command.
+    # Toolhelp lists both 32- and 64-bit processes without loading their modules.
+    import ctypes as ct
+    from ctypes.wintypes import BOOL, DWORD, HANDLE, LONG, LPWSTR, MAX_PATH, WCHAR
+
+    class ProcessEntry(ct.Structure):
+        _fields_ = [
+            ("dwSize", DWORD), ("cntUsage", DWORD), ("th32ProcessID", DWORD),
+            ("th32DefaultHeapID", ct.c_size_t), ("th32ModuleID", DWORD),
+            ("cntThreads", DWORD), ("th32ParentProcessID", DWORD),
+            ("pcPriClassBase", LONG), ("dwFlags", DWORD), ("szExeFile", WCHAR * MAX_PATH),
+        ]
+
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    snapshot = kernel.CreateToolhelp32Snapshot
+    snapshot.argtypes = (DWORD, DWORD)
+    snapshot.restype = HANDLE
+    first, advance = kernel.Process32FirstW, kernel.Process32NextW
+    for step in (first, advance):
+        step.argtypes = (HANDLE, ct.POINTER(ProcessEntry))
+        step.restype = BOOL
+    open_process = kernel.OpenProcess
+    open_process.argtypes = (DWORD, BOOL, DWORD)
+    open_process.restype = HANDLE
+    query = kernel.QueryFullProcessImageNameW
+    query.argtypes = (HANDLE, DWORD, LPWSTR, ct.POINTER(DWORD))
+    query.restype = BOOL
+    close = kernel.CloseHandle
+    close.argtypes = (HANDLE,)
+    close.restype = BOOL
+
+    paths = []
+    processes = snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if processes == HANDLE(-1).value:
+        raise ct.WinError(ct.get_last_error())
+    try:
+        entry = ProcessEntry()
+        entry.dwSize = ct.sizeof(entry)
+        more = first(processes, ct.byref(entry))
+        while more:
+            if entry.szExeFile.casefold() == "game.exe":
+                process = open_process(0x1000, False, entry.th32ProcessID)  # PROCESS_QUERY_LIMITED_INFORMATION
+                if not process:
+                    raise ct.WinError(ct.get_last_error())
+                try:
+                    buffer = ct.create_unicode_buffer(32768)
+                    size = DWORD(len(buffer))
+                    if not query(process, 0, buffer, ct.byref(size)):
+                        raise ct.WinError(ct.get_last_error())
+                    if not buffer.value:
+                        raise RuntimeError("Could not identify a running Game.exe")
+                    paths.append(buffer.value)
+                finally:
+                    close(process)
+            more = advance(processes, ct.byref(entry))
+        error = ct.get_last_error()
+        if error != 18:  # ERROR_NO_MORE_FILES
+            raise ct.WinError(error)
+    finally:
+        close(processes)
+    return paths
 
 
 def _require_stopped(project: Path) -> None:
     executable = project / "Game.exe"
-    if any(_same_path(path, executable) for path in _game_process_paths()):
+    # Different drive mappings in one Wine prefix can refer to the same file.
+    if any(_same_path(path, executable) or executable.samefile(path) for path in _game_process_paths()):
         raise ValueError("Close the Roguelike game normally before installing or updating")
 
 
