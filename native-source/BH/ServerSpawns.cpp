@@ -6063,16 +6063,22 @@ bool TryCompactPortals(const CollMap* map, const std::vector<BYTE>& occupied,
     const RunTile& entry, const RunTile& center, bool playerSouth,
     RunLayout& layout, std::vector<BYTE>& reachable, std::vector<size_t>& queue,
     const Choose& choose, const Accept& accept) {
-    for (int radius = 0; radius <= 4; ++radius) {
+    // Cleared rooms have no event actors to frame. Keep exits by the
+    // player, rotating the triangle to fit narrow wings of the Cloister.
+    const int searchRadius = layout.actorCount ? 4 : 9;
+    for (int radius = 0; radius <= searchRadius; ++radius) {
         for (int dy = -radius; dy <= radius; ++dy) {
             for (int dx = -radius; dx <= radius; ++dx) {
                 if ((std::max)(std::abs(dx), std::abs(dy)) != radius) continue;
-                for (int facing : {playerSouth ? 1 : -1, playerSouth ? -1 : 1}) {
+                for (int turn = 0; turn < (layout.actorCount ? 2 : 4); ++turn) {
+                    const int facing = playerSouth != bool(turn % 2) ? 1 : -1;
                     const int x = center.x + dx, y = center.y + dy;
+                    const auto point = [&](int along, int across) -> RunTile {
+                        if (turn < 2) return {x + along, y + across * facing};
+                        return {x + across * facing, y + along};
+                    };
                     const std::array<RunTile, 3> triangle{{
-                        {x - 5, y + 2 * facing},
-                        {x, y - 3 * facing},
-                        {x + 5, y + 2 * facing},
+                        point(-5, 2), point(0, -3), point(5, 2),
                     }};
                     bool free = true;
                     for (const RunTile& tile : triangle) {
@@ -6133,8 +6139,8 @@ bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
         minX = (std::min)(minX, x); maxX = (std::max)(maxX, x);
         minY = (std::min)(minY, y); maxY = (std::max)(maxY, y);
     }
-    if (candidates.size() < actorCount + layout.portals.size() ||
-        maxX - minX < 12 || maxY - minY < 10) return false;
+    if (candidates.size() < actorCount + layout.portals.size()) return false;
+    if (actorCount && (maxX - minX < 12 || maxY - minY < 10)) return false;
     if (actorCount == 4 && TryMarketRows(map, occupied, entry, layout, reachable, queue))
         return true;
     layout.actorCount = actorCount;
@@ -6202,9 +6208,10 @@ bool PlanRunLayoutFrom(Room1* room, const RunTile& entry, unsigned actorCount,
         }
         return true;
     };
-    if (TryCompactPortals(map, occupied, entry,
-            {minX + (maxX - minX) / 2, portalY}, playerSouth,
+    const RunTile center = actorCount ? RunTile{minX + (maxX - minX) / 2, portalY} : entry;
+    if (TryCompactPortals(map, occupied, entry, center, playerSouth,
             layout, reachable, queue, choose, surroundsCenter)) return true;
+    if (maxX - minX < 12 || maxY - minY < 10) return false;
     layout.portals = {};
     layout.actors = {};
     // Reserve the choice side first: four merchants must not displace the
