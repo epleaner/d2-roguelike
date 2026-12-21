@@ -6826,38 +6826,57 @@ bool PlanSanctuaryLayout(Room1* current, UnitAny* player, RunLayout& layout) {
     return false;
 }
 
-unsigned PlanClearChoices(Room1* current, UnitAny* player, RunLayout& layout) {
-    if (PlanRunLayout(current, player, 0, layout)) return 3;
+bool PortalInView(RunTile entry, RunTile tile) {
+    // Bound both isometric screen axes (dx - dy and dx + dy), even on
+    // diagonals. At 16x8 pixels per subtile this leaves room for the HUD.
+    return std::abs(tile.x - entry.x) + std::abs(tile.y - entry.y) <= 16;
+}
+unsigned PlanClearChoices(Room1* current, UnitAny* player, RunLayout& layout,
+    const RunLayout* preferred = nullptr) {
     if (!player || !player->pPath || !Readable(current, sizeof(Room1)) ||
         !Readable(current->pRoom2, sizeof(Room2)) ||
-        !Readable(current->pRoom2->pLevel, sizeof(Level))) return false;
+        !Readable(current->pRoom2->pLevel, sizeof(Level))) return 0;
     const RunTile entry{player->pPath->xPos, player->pPath->yPos};
+    const auto visible = [&](const RunLayout& plan) {
+        return std::all_of(plan.portals.begin(), plan.portals.end(),
+            [&](RunTile tile) { return PortalInView(entry, tile); });
+    };
+    if (preferred && visible(*preferred)) {
+        layout = *preferred;
+        return 3;
+    }
+    if ((!preferred || !preferred->actorCount) &&
+        PlanRunLayout(current, player, 0, layout) && visible(layout)) return 3;
+
+    // Search outward from the actual player, never from a neighboring
+    // room's entrance. Keep existing event actors and earlier exits usable.
     ChoiceFloor floor;
-    if (!BuildChoiceFloor(current->pRoom2->pLevel, entry, floor)) return false;
+    if (!BuildChoiceFloor(current->pRoom2->pLevel, entry, floor)) return 0;
     std::vector<BYTE> visited(floor.owners.size()), check(floor.owners.size());
     std::vector<size_t> cells, checked;
     WalkChoiceFloor(floor, entry, nullptr, visited, cells);
-    std::vector<BYTE> tried(floor.rooms.size());
-    for (size_t cell : cells) {
-        const size_t index = floor.owners[cell] - 1;
-        const auto& room = floor.rooms[index];
-        if (room.room == current || tried[index]) continue;
-        tried[index] = 1;
-        if (PlanRunLayoutFrom(room.room, floor.Tile(cell), 0, layout, false) &&
-            ChoicePortalsAccessible(floor, entry, layout, check, checked)) return 3;
+    layout = {};
+    if (preferred) {
+        layout.actorCount = preferred->actorCount;
+        layout.actors = preferred->actors;
     }
-    // A connected path reaches within two tiles before entering the portal footprint.
+    unsigned count = 0;
     for (size_t cell : cells) {
-        const auto& room = floor.rooms[floor.owners[cell] - 1];
         const RunTile tile = floor.Tile(cell);
-        if (RunTileDistance(entry, tile) <= 2 ||
-            !RunTileFree(room.room, room.map, tile.x, tile.y)) continue;
-        layout = {};
-        layout.portalRoom = room.room;
-        layout.portals[0] = tile;
-        return 1;
+        if (!PortalInView(entry, tile) || RunTileDistance(entry, tile) <= 2 ||
+            std::any_of(layout.portals.begin(), layout.portals.begin() + count,
+                [&](RunTile other) { return RunTileDistance(tile, other) < 5; })) continue;
+        const auto& room = floor.rooms[floor.owners[cell] - 1];
+        if (!RunTileFree(room.room, room.map, tile.x, tile.y)) continue;
+        layout.portals[count] = tile;
+        if (!ChoicePortalsAccessible(floor, entry, layout, check, checked)) {
+            layout.portals[count] = {};
+            continue;
+        }
+        layout.portalRooms[count] = room.room;
+        if (++count == layout.portals.size()) break;
     }
-    return 0;
+    return count;
 }
 json CreatePortal(void* game, UnitAny* player, const Pending& request) {
     const int from = request.portalJob->first;
@@ -12279,17 +12298,16 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
     const bool threeExits = RequiresThreeExits(zoneSlots[level].kind);
     const bool summit = SummitEvent(zoneSlots[level].kind);
     Room1* current = D2COMMON_GetRoomFromUnit(runPlayer);
-    RunLayout planned{};
-    const unsigned choiceCount = supplied ||
-        (summit && PlanSummitForgeLayout(current, runPlayer, level, 0, planned))
-        ? 3 : PlanClearChoices(current, runPlayer, planned);
+    RunLayout planned{}, summitPlan{};
+    if (!supplied && summit && PlanSummitForgeLayout(current, runPlayer, level, 0, summitPlan))
+        supplied = &summitPlan;
+    const unsigned choiceCount = PlanClearChoices(current, runPlayer, planned, supplied);
     const bool restoring = runResume.active && runResume.rootLevel == level;
     const unsigned savedCount = restoring ? static_cast<unsigned>(runResume.offers.size()) : 0;
-    if (!choiceCount || savedCount > choiceCount) {
+    if (!choiceCount || savedCount > choiceCount || (threeExits && choiceCount < 3)) {
         runChoicePlacementPending.store(true, std::memory_order_release);
         return;
     }
-    if (!supplied) supplied = &planned;
     std::array<Pending::Zone, 3> offers{};
     unsigned plannedCount = savedCount;
     if (plannedCount) {
@@ -12311,8 +12329,8 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
         choice->triggerJob = zone.level;
         choice->zoneJob = zone;
         json result = CreateTrigger(game, runPlayer, *choice,
-            &supplied->portals[index], supplied->portalRooms[index] ?
-                supplied->portalRooms[index] : supplied->portalRoom);
+            &planned.portals[index], planned.portalRooms[index] ?
+                planned.portalRooms[index] : planned.portalRoom);
         if (!result.value("ok", false) || !result.contains("object_id") ||
             !result["object_id"].is_number_unsigned()) {
             if (threeExits) {

@@ -35,7 +35,9 @@ Kill the first Zombie and pick up the **Tome of Rememberance**, **Horadric Cube*
 
 Clear a combat map to earn a level on top of your kill XP. Chat shows how many monsters are left, including any you haven’t seen yet.
 
-After the last monster dies, look near your character for up to three red portals. If there isn’t enough space, check the nearest open floor. [Monster portals](https://abyss.elipleaner.com/gallery/#zones) show the reward, map size, modifiers and any change in monster density. Boss portals show just the boss’s name. When one appears, it’s the only way forward.
+After the last monster dies, look near your character for up to three red portals. If you’re in a tight corner and the exits haven’t opened, step onto open floor. The game retries nearby rather than placing portals in a distant room. This also applies to events and saved choices.
+
+[Monster portals](https://abyss.elipleaner.com/gallery/#zones) show the reward, map size, modifiers and any change in monster density. Boss portals show just the boss’s name. When one appears, it’s the only way forward.
 
 **Pick up your loot before you leave.** Portals are one-way. Even if you see the same map again, your old drops will be gone.
 
