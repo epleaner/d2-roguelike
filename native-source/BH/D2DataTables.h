@@ -623,7 +623,12 @@ struct ItemStatCostTxt  // ProjectDiablo S14 loaded record size 0x15C
 	WORD	wOpStat2;			//0x5A
 	WORD	wOpStat3;			//0x5C
 	BYTE 	_Stuff[230];		//0x5E
-	BYTE	_ModExtension[24];	//0x144, opaque S13/S14 save columns
+	DWORD	nSaveBitsS12;		//0x144
+	DWORD	nSaveAddS12;		//0x148
+	DWORD	nSaveParamBitsS12;	//0x14C
+	DWORD	nSaveBitsS13;		//0x150
+	DWORD	nSaveAddS13;		//0x154
+	DWORD	nSaveParamBitsS13;	//0x158
 };
 
 struct MissilesTxt
@@ -1895,8 +1900,9 @@ struct sgptDataTable {
 // ProjectDiablo S14 RVA 0x2E6659 compiles ItemStatCost rows at 0x15C
 // bytes and stores them at Common's table +0xBCC, count +0xBD4.
 // The indexed getter at RVA 0x37C2B0 uses the same 0x15C stride.
-// Native fields accessed below precede the opaque extension at 0x144.
 static_assert(sizeof(void*) == 4 && sizeof(ItemStatCostTxt) == 0x15C &&
+	offsetof(ItemStatCostTxt, nSaveBitsS12) == 0x144 &&
+	offsetof(ItemStatCostTxt, nSaveBitsS13) == 0x150 &&
 	offsetof(ItemStatCostTxt, wStat) == 0 &&
 	offsetof(ItemStatCostTxt, bValShift) == 0x18 &&
 	offsetof(ItemStatCostTxt, bSaveBits) == 0x19 &&

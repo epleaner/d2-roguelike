@@ -113,12 +113,12 @@ Toggle Config::GetToggle(json::json_pointer sectionKey, std::string key, Setting
 	ret.hotkey = def.defToggle.hotkey;
 	if (App.jsonConfig.contains(sectionKey) && App.jsonConfig[sectionKey].contains(key))
 	{
-		if (App.jsonConfig[sectionKey][key].contains("enabled"))
+		if (App.jsonConfig[sectionKey][key].contains("enabled") && App.jsonConfig[sectionKey][key]["enabled"].is_boolean())
 		{
 			ret.isEnabled = App.jsonConfig[sectionKey][key]["enabled"].template get<bool>();
 		}
 
-		if (App.jsonConfig[sectionKey][key].contains("hotkey"))
+		if (App.jsonConfig[sectionKey][key].contains("hotkey") && App.jsonConfig[sectionKey][key]["hotkey"].is_string())
 		{
 			ret.hotkey = GetKeyCode(App.jsonConfig[sectionKey][key]["hotkey"].template get<std::string>().c_str()).value;
 		}
@@ -131,7 +131,8 @@ unsigned int Config::GetKey(json::json_pointer sectionKey, std::string key, Sett
 	unsigned int val = def.defHotkey;
 	if (App.jsonConfig.contains(sectionKey) && App.jsonConfig[sectionKey].contains(key))
 	{
-		val = GetKeyCode(App.jsonConfig[sectionKey][key].template get<std::string>().c_str()).value;
+		if (App.jsonConfig[sectionKey][key].is_string())
+			val = GetKeyCode(App.jsonConfig[sectionKey][key].template get<std::string>().c_str()).value;
 	}
 
 	return val;
@@ -142,7 +143,9 @@ std::vector<std::string> Config::GetArray(json::json_pointer sectionKey, std::st
 	std::vector<std::string> val = def.defValues;
 	if (App.jsonConfig.contains(sectionKey) && App.jsonConfig[sectionKey].contains(key))
 	{
-		val = App.jsonConfig[sectionKey][key].template get<std::vector<std::string>>();
+		const auto& items = App.jsonConfig[sectionKey][key];
+		if (items.is_array() && std::all_of(items.begin(), items.end(), [](const auto& item) { return item.is_string(); }))
+			val = items.get<std::vector<std::string>>();
 	}
 	return val;
 }
@@ -154,7 +157,8 @@ std::map<std::string, std::string> Config::GetAssoc(json::json_pointer sectionKe
 		const auto& values = App.jsonConfig[sectionKey][key];
 		if (values.is_object()) {
 			for (const auto& [id, value] : values.items())
-				if (value.is_string() && id.size() <= 5 && id.find_first_not_of("0123456789") == string::npos && !id.empty())
+				if (value.is_string() && (key == "mustache_format" ||
+					(id.size() <= 5 && id.find_first_not_of("0123456789") == string::npos && !id.empty())))
 					val[id] = value.get<string>();
 		}
 	}
@@ -178,6 +182,29 @@ void Config::SaveConfig()
     loot["show_iLvl"] = App.lootfilter.showIlvl.value;
     loot["always_show_stat_ranges"] = App.lootfilter.alwaysShowStatRanges.value;
     loot["drop_sounds"] = App.lootfilter.dropSounds.value;
+    loot["hide_healing_potions"] = App.lootfilter.hideHealingPotions.value;
+    loot["hide_mana_potions"] = App.lootfilter.hideManaPotions.value;
+    loot["always_show_undiscovered"] = App.lootfilter.alwaysShowUndiscovered.value;
+    loot["always_show_unowned"] = App.lootfilter.alwaysShowUnowned.value;
+    const auto saveToggle = [](json& section, const char* key, const SettingsToggle& setting) {
+        if (section.is_null() || section.is_object()) {
+            auto& target = section[key];
+            if (target.is_null() || target.is_object()) target["enabled"] = setting.toggle.isEnabled;
+        }
+    };
+    saveToggle(loot, "allow_unknown_items", App.lootfilter.allowUnknownItems);
+    auto& legacy = loot["legacy_settings"];
+    saveToggle(legacy, "show_ethereal", App.legacy.showEthereal);
+    saveToggle(legacy, "show_sockets", App.legacy.showSockets);
+    saveToggle(legacy, "show_rune_numbers", App.legacy.showRuneNumbers);
+    saveToggle(legacy, "alt_item_style", App.legacy.altItemStyle);
+    saveToggle(legacy, "color_mod", App.legacy.colorMod);
+    saveToggle(legacy, "shorten_item_names", App.legacy.shortenItemNames);
+    saveToggle(legacy, "drop_notifications", App.legacy.dropNotifications);
+    saveToggle(legacy, "close_notifications", App.legacy.closeNotifications);
+    saveToggle(legacy, "verbose_notifications", App.legacy.verboseNotifications);
+    saveToggle(App.jsonConfig["stash_export"], "include_equipment", App.stash.includeEquipment);
+    saveToggle(App.jsonConfig["stash_export"], "export_on_menu", App.stash.exportOnMenu);
     App.jsonConfig["general"]["stats_on_right"] = App.general.statsOnRight.value;
     App.jsonConfig["screen_info"]["hide_game_password"] = App.screen.hideGamePassword.value;
     char temp[MAX_PATH];
@@ -207,22 +234,90 @@ void Config::LoadConfig()
 	// Loot filter
 	App.lootfilter.filterLevel.uValue = (unsigned int)GetInt("/lootfilter"_json_pointer, "filter_level", App.lootfilter.filterLevel);
 	App.lootfilter.lastFilterLevel.uValue = (unsigned int)GetInt("/lootfilter"_json_pointer, "last_filter_level", App.lootfilter.lastFilterLevel);
+	App.lootfilter.filterLevelIncrease.hotkey = GetKey("/lootfilter"_json_pointer, "filter_level_increase", App.lootfilter.filterLevelIncrease);
+	App.lootfilter.filterLevelDecrease.hotkey = GetKey("/lootfilter"_json_pointer, "filter_level_decrease", App.lootfilter.filterLevelDecrease);
+	App.lootfilter.filterLevelPrevious.hotkey = GetKey("/lootfilter"_json_pointer, "filter_level_previous", App.lootfilter.filterLevelPrevious);
 	App.lootfilter.enableFilter.value = GetBool("/lootfilter"_json_pointer, "advanced_item_display", App.lootfilter.enableFilter);
 	App.lootfilter.showIlvl.value = GetBool("/lootfilter"_json_pointer, "show_iLvl", App.lootfilter.showIlvl);
 	App.lootfilter.detailedNotifications.value = GetInt("/lootfilter"_json_pointer, "detailed_notifications", App.lootfilter.detailedNotifications);
-
+	App.lootfilter.allowUnknownItems.toggle = GetToggle("/lootfilter"_json_pointer, "allow_unknown_items", App.lootfilter.allowUnknownItems);
 	App.lootfilter.alwaysShowStatRanges.value = GetBool("/lootfilter"_json_pointer, "always_show_stat_ranges", App.lootfilter.alwaysShowStatRanges);
 	App.lootfilter.dropSounds.value = GetBool("/lootfilter"_json_pointer, "drop_sounds", App.lootfilter.dropSounds);
+	App.lootfilter.hideHealingPotions.value = GetBool("/lootfilter"_json_pointer, "hide_healing_potions", App.lootfilter.hideHealingPotions);
+	App.lootfilter.hideManaPotions.value = GetBool("/lootfilter"_json_pointer, "hide_mana_potions", App.lootfilter.hideManaPotions);
+	App.lootfilter.alwaysShowUndiscovered.value = GetBool("/lootfilter"_json_pointer, "always_show_undiscovered", App.lootfilter.alwaysShowUndiscovered);
+	App.lootfilter.alwaysShowUnowned.value = GetBool("/lootfilter"_json_pointer, "always_show_unowned", App.lootfilter.alwaysShowUnowned);
 	App.lootfilter.classSkillsList.values = GetAssoc("/lootfilter"_json_pointer, "class_skills_list", App.lootfilter.classSkillsList);
 	App.lootfilter.tabSkillsList.values = GetAssoc("/lootfilter"_json_pointer, "tab_skills_list", App.lootfilter.tabSkillsList);
+
+	// Legacy Loot filter (these "features" should just be removed entirely)
+	App.legacy.showEthereal.toggle = GetToggle("/lootfilter/legacy_settings"_json_pointer, "show_ethereal", App.legacy.showEthereal);
+	App.legacy.showSockets.toggle = GetToggle("/lootfilter/legacy_settings"_json_pointer, "show_sockets", App.legacy.showSockets);
+	App.legacy.showRuneNumbers.toggle = GetToggle("/lootfilter/legacy_settings"_json_pointer, "show_rune_numbers", App.legacy.showRuneNumbers);
+	App.legacy.altItemStyle.toggle = GetToggle("/lootfilter/legacy_settings"_json_pointer, "alt_item_style", App.legacy.altItemStyle);
+	App.legacy.colorMod.toggle = GetToggle("/lootfilter/legacy_settings"_json_pointer, "color_mod", App.legacy.colorMod);
+	App.legacy.shortenItemNames.toggle = GetToggle("/lootfilter/legacy_settings"_json_pointer, "shorten_item_names", App.legacy.shortenItemNames);
+	App.legacy.dropNotifications.toggle = GetToggle("/lootfilter/legacy_settings"_json_pointer, "drop_notifications", App.legacy.dropNotifications);
+	App.legacy.closeNotifications.toggle = GetToggle("/lootfilter/legacy_settings"_json_pointer, "close_notifications", App.legacy.closeNotifications);
+	App.legacy.verboseNotifications.toggle = GetToggle("/lootfilter/legacy_settings"_json_pointer, "verbose_notifications", App.legacy.verboseNotifications);
 
 	// Game settings
 	App.game.experienceMeter.value = GetBool("/game"_json_pointer, "experience_meter", App.game.experienceMeter);
 	App.game.alwaysShowItems.value = GetBool("/game"_json_pointer, "always_show_items", App.game.alwaysShowItems);
 
+	// Party settings
+	App.party.autoParty.toggle = GetToggle("/party"_json_pointer, "auto_party", App.party.autoParty);
+	App.party.autoCorpseLoot.toggle = GetToggle("/party"_json_pointer, "auto_corpse_loot", App.party.autoCorpseLoot);
+
+	// Screen Info
+	App.screen.automapInfo.values = GetArray("/screen_info"_json_pointer, "automap_info", App.screen.automapInfo);
+	App.screen.additionalStats.values = GetAssoc("/screen_info"_json_pointer, "additional_stats", App.screen.additionalStats);
 	App.screen.hideGamePassword.value = GetBool("/screen_info"_json_pointer, "hide_game_password", App.screen.hideGamePassword);
 
+	// Stash Export
+	App.stash.includeEquipment.toggle = GetToggle("/stash_export"_json_pointer, "include_equipment", App.stash.includeEquipment);
+	App.stash.exportOnMenu.toggle = GetToggle("/stash_export"_json_pointer, "export_on_menu", App.stash.exportOnMenu);
+	App.stash.exportGear.hotkey = GetKey("/stash_export"_json_pointer, "export_gear", App.stash.exportGear);
+	App.stash.mustacheDefault.value = GetString("/stash_export"_json_pointer, "mustache_default", App.stash.mustacheDefault);
+	App.stash.mustacheOptions.values = GetArray("/stash_export"_json_pointer, "mustache_options", App.stash.mustacheOptions);
+	App.stash.mustacheFormat.values = GetAssoc("/stash_export"_json_pointer, "mustache_format", App.stash.mustacheFormat);
+
+	App.bhui.isMinimized.value = GetBool("/bh_ui"_json_pointer, "is_minimized", App.bhui.isMinimized);
+	App.bhui.openedX.value = GetInt("/bh_ui"_json_pointer, "opened_x", App.bhui.openedX);
+	App.bhui.openedY.value = GetInt("/bh_ui"_json_pointer, "opened_y", App.bhui.openedY);
+	App.bhui.minimizedX.value = GetInt("/bh_ui"_json_pointer, "minimized_x", App.bhui.minimizedX);
+	App.bhui.minimizedY.value = GetInt("/bh_ui"_json_pointer, "minimized_y", App.bhui.minimizedY);
+	App.bhui.sizeX.value = GetInt("/bh_ui"_json_pointer, "size_x", App.bhui.sizeX);
+	App.bhui.sizeY.value = GetInt("/bh_ui"_json_pointer, "size_y", App.bhui.sizeY);
+
+
+
+	App.hotkeyToggles = {
+		// General
+
+		// Lootfilter
+		&App.lootfilter.allowUnknownItems.toggle,
+		// Legacy Lootfilter
+		&App.legacy.showEthereal.toggle,
+		&App.legacy.showSockets.toggle,
+		&App.legacy.showRuneNumbers.toggle,
+		&App.legacy.altItemStyle.toggle,
+		&App.legacy.colorMod.toggle,
+		&App.legacy.shortenItemNames.toggle,
+		&App.legacy.verboseNotifications.toggle,
+		&App.legacy.dropNotifications.toggle,
+		&App.legacy.closeNotifications.toggle,
+		// Game
+
+		// Party
+		&App.party.autoParty.toggle,
+		&App.party.autoCorpseLoot.toggle,
+		// Stash
+		&App.stash.includeEquipment.toggle,
+		&App.stash.exportOnMenu.toggle
+	};
 }
+
 
 /* Parse()
 Parse the configuration file and stores the results in a key->value pair.

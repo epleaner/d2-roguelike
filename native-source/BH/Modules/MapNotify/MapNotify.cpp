@@ -48,6 +48,7 @@ void MapNotify::OnLoop() {
 
 
 void MapNotify::OnDraw() {
+	if (!App.lootfilter.enableFilter.value || MapRuleList.empty()) return;
 	UnitAny* player = D2CLIENT_GetPlayerUnit();
 
 	if (!player || !player->pAct)
@@ -60,12 +61,12 @@ void MapNotify::OnDraw() {
 		for (UnitAny* unit = room1->pUnitFirst; unit; unit = unit->pRoomNext) {
 			if (unit->dwType == UNIT_ITEM && unit->dwMode == ITEM_MODE_ON_GROUND &&
 				unit->pItemData && !(unit->dwFlags & UNITFLAG_NO_EXPERIENCE)) {
+				// S14 filters at packet time, before the drop sound and notifications.
+				unit->dwFlags |= UNITFLAG_NO_EXPERIENCE;
+				if (unit->dwFlags2 & UNITFLAGEX_INVISIBLE) continue;
 				DWORD dwFlags = unit->pItemData->dwFlags;
 				UnitItemInfo uInfo;
 				if (!CreateUnitItemInfo(&uInfo, unit)) {
-					// Also handles drops already present on entry, reload, or a level change.
-					Item::ProcessItemPacketFilterRules(&uInfo, nullptr);
-					unit->dwFlags |= UNITFLAG_NO_EXPERIENCE;
 					for (vector<Rule*>::iterator it = MapRuleList.begin(); it != MapRuleList.end(); it++) {
 						int filterLevel = Item::GetFilterLevel();
 						if (filterLevel != 0 && (*it)->action.pingLevel < filterLevel && (*it)->action.pingLevel != -1) continue;
@@ -116,7 +117,8 @@ void MapNotify::OnAutomapDraw() {
     for (Room1* room = player->pAct->pRoom1; room; room = room->pRoomNext) {
         for (UnitAny* unit = room->pUnitFirst; unit; unit = unit->pRoomNext) {
             if (unit->dwType != UNIT_ITEM || unit->dwMode != ITEM_MODE_ON_GROUND ||
-                !(unit->dwFlags & UNITFLAG_REVEALED) || !unit->pItemPath) continue;
+                !(unit->dwFlags & UNITFLAG_REVEALED) || (unit->dwFlags2 & UNITFLAGEX_INVISIBLE) ||
+                !unit->pItemPath) continue;
             UnitItemInfo info;
             if (CreateUnitItemInfo(&info, unit)) continue;
             POINT point;

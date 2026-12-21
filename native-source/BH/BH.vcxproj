@@ -105,6 +105,7 @@
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>MaxSpeed</Optimization>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
@@ -193,6 +194,17 @@
     <ClCompile Include="Modules\Item\Item.cpp" />
     <ClCompile Include="Modules\Item\ItemDisplay.cpp" />
     <ClCompile Include="Modules\MapNotify\MapNotify.cpp" />
+    <ClCompile Include="Modules\GameSettings\GameSettings.cpp" />
+    <ClCompile Include="Modules\ScreenInfo\ScreenInfo.cpp" />
+    <ClCompile Include="Modules\StashExport\StashExport.cpp" />
+    <ClCompile Include="JSONObject.cpp" />
+    <ClCompile Include="Mustache.cpp" />
+    <ClCompile Include="Drawing\Advanced\Checkhook\Checkhook.cpp" />
+    <ClCompile Include="Drawing\Advanced\Inputhook\Inputhook.cpp" />
+    <ClCompile Include="Drawing\Advanced\Keyhook\Keyhook.cpp" />
+    <ClCompile Include="Drawing\Basic\Linehook\Linehook.cpp" />
+    <ClCompile Include="Drawing\UI\UI.cpp" />
+    <ClCompile Include="Drawing\UI\UITab.cpp" />
     <ClCompile Include="Drawing\Hook.cpp" />
     <ClCompile Include="Drawing\Advanced\Colorhook\Colorhook.cpp" />
     <ClCompile Include="Drawing\Advanced\Combohook\Combohook.cpp" />
@@ -231,6 +243,7 @@
     <ClInclude Include="ItemCommerce.h" />
     <ClInclude Include="ItemCrafting.h" />
     <ClInclude Include="BH.h" />
+    <ClInclude Include="Formula.h" />
     <ClInclude Include="Common.h" />
     <ClInclude Include="CommonStructs.h" />
     <ClInclude Include="Config.h" />

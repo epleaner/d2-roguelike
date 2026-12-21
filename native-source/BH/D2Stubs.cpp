@@ -207,6 +207,17 @@ __declspec(naked) void __stdcall D2CLIENT_GetItemFromPacket_NewGround_STUB(px9c*
   }
 }
 
+__declspec(naked) void __stdcall D2CLIENT_GetItemFromPacketIntercept_NewGround_STUB()
+{
+	__asm
+	{
+		push EAX											// packet
+
+		call GetItemFromPacket_NewGround					// 0x84BB0
+		retn
+  }
+}
+
 
 __declspec(naked) void __stdcall D2CLIENT_ItemPacketBuildAction2_DropToGround_STUB(px9c* packet)
 {
@@ -218,6 +229,16 @@ __declspec(naked) void __stdcall D2CLIENT_ItemPacketBuildAction2_DropToGround_ST
 	}
 }
 
+__declspec(naked) void __stdcall D2CLIENT_ItemPacketBuildAction2_DropToGround_INTERCEPT_STUB()
+{
+	__asm
+	{
+		push EAX                                             // packet
+		call GetItemFromPacket_DropToGround // 0x84990
+		retn 0
+	}
+}
+
 
 __declspec(naked) void __stdcall D2CLIENT_ItemPacketBuildAction4_PutInContainer_STUB(px9c* packet)
 {
@@ -226,6 +247,16 @@ __declspec(naked) void __stdcall D2CLIENT_ItemPacketBuildAction4_PutInContainer_
 		mov EAX, [esp + 4]                                   // packet
 		call D2CLIENT_ItemPacketBuildAction4_PutInContainer // 0x84750
 		retn 4
+	}
+}
+
+__declspec(naked) void __stdcall D2CLIENT_ItemPacketBuildAction4_PutInContainer_INTERCEPT_STUB()
+{
+	__asm
+	{
+		push EAX                                             // packet
+		call GetItemFromPacket_PutInContainer // 0x84750
+		retn 0
 	}
 }
 
@@ -289,5 +320,20 @@ __declspec(naked) void __stdcall D2CLIENT_LinkSoundInstanceToClientUnit_STUB(Uni
 		push[esp + 8]                                       // nSoundInstanceId
 		call D2CLIENT_LinkSoundInstanceToClientUnit          // 0x22390
 		retn 8
+	}
+}
+
+__declspec(naked) int __stdcall D2COMMON_GetStatsWithIdFromStatlist_STUB(StatList* pStatlist, int* pBuffer, unsigned int nStatId, int nLayer)
+{
+	__asm
+	{
+		push ECX
+		mov EAX, [esp + 8]                                   // pStatlist
+		mov ECX, [esp + 12]                                  // pBuffer
+		push[esp + 20]                                      // nLayer
+		push[esp + 20]                                      // nStatId
+		call D2COMMON_GetStatsWithIdFromStatlist             // 0x382F0
+		pop ECX
+		retn 16
 	}
 }

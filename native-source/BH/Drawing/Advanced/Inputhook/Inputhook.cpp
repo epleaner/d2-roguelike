@@ -141,8 +141,8 @@ unsigned int Inputhook::GetCharacterLimit() {
 
 	 
 	 if (IsSelected()) {
-		 drawnText.insert(GetSelectionPosition() + GetSelectionLength(), "ÿc0");
-		 drawnText.insert(GetSelectionPosition(), "ÿc9");
+		 drawnText.insert(GetSelectionPosition() + GetSelectionLength(), "Ã¿c0");
+		 drawnText.insert(GetSelectionPosition(), "Ã¿c9");
 	 }
 
 	
@@ -227,37 +227,38 @@ unsigned int Inputhook::GetCharacterLimit() {
 					SetSelectionPosition(0);
 					SetSelectionLength(text.length());
 				}
-				OpenClipboard(NULL);
-				//Paste
-				if (key == 0x56) {
-					HANDLE pHandle = GetClipboardData(CF_TEXT);
-					if (!pHandle)
-						return true;
-					InputText((char*)GlobalLock(pHandle));
+				if (key == 0x56 && OpenClipboard(D2GFX_GetHwnd())) {
+					HANDLE data = GetClipboardData(CF_UNICODETEXT);
+					if (data) {
+						const wchar_t* value = static_cast<const wchar_t*>(GlobalLock(data));
+						if (value) {
+							InputText(WideToAnsi(value));
+							GlobalUnlock(data);
+						}
+					}
+					CloseClipboard();
 				}
-				//Copy & Cut
-				if (key == 0x43 || key == 0x58) {
-					if (!IsSelected() || text.length() == 0)
-						return true;
-					
+				if ((key == 0x43 || key == 0x58) && IsSelected() && !text.empty() && OpenClipboard(D2GFX_GetHwnd())) {
 					Lock();
-					string mText = text.substr(GetSelectionPosition(), GetSelectionLength());
-			
-					HGLOBAL hGlobal = GlobalAlloc(GMEM_MOVEABLE, (mText.size() + 1) * sizeof(CHAR)); 
-					char* szStr = (char*)GlobalLock(hGlobal);
-					memcpy(szStr, mText.c_str(), mText.size() * sizeof(CHAR));
-					GlobalUnlock(hGlobal);
-					EmptyClipboard();
-					SetClipboardData(CF_TEXT, hGlobal);
-
-					if (key == 0x58) {
-						Erase(GetSelectionPosition(), GetSelectionLength());
-
-						ResetSelection();
+					const auto selection = AnsiToWide(text.substr(GetSelectionPosition(), GetSelectionLength()));
+					const size_t bytes = (selection.size() + 1) * sizeof(wchar_t);
+					HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, bytes);
+					if (data) {
+						void* buffer = GlobalLock(data);
+						if (buffer) {
+							memcpy(buffer, selection.c_str(), bytes);
+							GlobalUnlock(data);
+						}
+						if (!buffer || !EmptyClipboard() || !SetClipboardData(CF_UNICODETEXT, data)) {
+							GlobalFree(data);
+						} else if (key == 0x58) {
+							Erase(GetSelectionPosition(), GetSelectionLength());
+							ResetSelection();
+						}
 					}
 					Unlock();
+					CloseClipboard();
 				}
-				CloseClipboard();
 				return true;
 			}
 

@@ -187,7 +187,9 @@ If you roll a boss, the other portals disappear. Rerolling that same boss portal
 
 A bonus marked **based on run depth** previews its current value even in a shop. Equip the item to get the bonus. At depth 3, a ring of Dawn adds 3% Magic Find on top of its other stats. On a crowded Tome, `1% Phys. DR@20` means physical damage reduction starts at depth 20.
 
-In PD2 settings, turn on **Always Show Items** for ground labels, **Experience Meter** for XP progress and **Buff Timers** for timed skill blocks beside Life. A loot filter can still hide items.
+Press **8** for advanced stats or **Tab** for the automap (default bindings). In PD2 settings, you can show item levels and stat ranges, hide potions, and keep undiscovered or unowned items visible even when your filter would hide them.
+
+Turn on **Always Show Items** for ground labels, **Experience Meter** for XP progress and **Buff Timers** for timed skill blocks beside Life. A loot filter can still hide items. The Abyss uses the offline interface only. Do not connect to PD2 Online.
 
 ### Loot filters
 
@@ -208,7 +210,7 @@ Still missing an item? Try **Show All Items** or temporarily disable the filter.
 - The entire `Save` folder
 - `ProjectD2\roguelike-route-<name>.json` for each character
 
-For v0.8.67, replace the old launcher with the [latest download](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe) so it can install the updated Harem maps. Select the same copy and click **Play**. Play checks for mod updates but doesn’t replace the launcher itself.
+If you have the v0.8.67 launcher or newer, click **Play** to update. For older launchers, replace the executable with the [latest download](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe) so it can install the updated Harem maps. Select the same copy and click **Play**. Play checks for mod updates but doesn’t replace the launcher itself.
 
 | Problem | What to do |
 | --- | --- |

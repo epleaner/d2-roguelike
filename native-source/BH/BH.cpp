@@ -17,10 +17,14 @@
 #include "Modules/Item/Item.h"
 #include "Modules/Item/ItemDisplay.h"
 #include "Modules/MapNotify/MapNotify.h"
+#include "Modules/GameSettings/GameSettings.h"
+#include "Modules/ScreenInfo/ScreenInfo.h"
+#include "Modules/StashExport/StashExport.h"
+#include "D2Handlers.h"
 
 void DrawClientDisplay();
 static Item* itemObj;
-static MapNotify* notifications;
+MonstersRemainingState g_monstersRemaining;
 static bool inGame;
 static bool refreshGround;
 static DWORD startTime, startXp;
@@ -162,8 +166,9 @@ namespace {
         return true;
     }
 
-    // The two absolute ground-label operands relocate with D2Client.
-    // Check every Item::OnLoad site before installing any client hooks.
+    Patch* automapDraw = nullptr;
+
+    // S14 Patch 2: reject a different UI patch set before installing any hooks.
     bool ItemSitesMatch() {
         const DWORD labels = reinterpret_cast<DWORD>(GetModuleHandleA("D2Client.dll")) + 0xFADB4;
         BYTE show[] = {0x39,0x1D,0,0,0,0}, load[] = {0x8B,0x0D,0,0,0,0};
@@ -171,13 +176,31 @@ namespace {
         std::memcpy(load + 2, &labels, sizeof(labels));
         constexpr BYTE inventory[] = {0x8B,0x44,0x24,0x1C,0x85,0xC0};
         constexpr BYTE click[] = {0x0F,0x8D,0x89,0x03,0,0};
-        constexpr BYTE properties[] = {0x81,0xC4,0x08,0x08,0,0};
+        const DWORD player = reinterpret_cast<DWORD>(GetModuleHandleA("D2Client.dll")) + 0x11BBFC;
+        BYTE view1[] = {0x8B,0x35,0,0,0,0}, view2[] = {0x8B,0x1D,0,0,0,0};
+        std::memcpy(view1 + 2, &player, sizeof(player));
+        std::memcpy(view2 + 2, &player, sizeof(player));
+        constexpr BYTE view3[] = {0x85,0xC0,0x8B,0x4F,0x60};
+        constexpr BYTE sound[] = {0xE8,0x83,0xDB,0xFF,0xFF};
+        constexpr BYTE ground[] = {0xE8,0xD1,0x6A,0xFD,0xFF};
+        constexpr BYTE dropped[] = {0xE8,0x93,0x68,0xFD,0xFF};
+        constexpr BYTE existing[] = {0xE8,0x03,0x87,0xFD,0xFF};
+        constexpr BYTE container[] = {0xE8,0x34,0x66,0xFD,0xFF};
+        constexpr BYTE automap[] = {0xE8,0x12,0xD9,0xFF,0xFF};
         return MatchesSite("D2Client.dll", 0xC3D4E, show, sizeof(show)) &&
             MatchesSite("D2Client.dll", 0xC0E9A, show, sizeof(show)) &&
             MatchesSite("D2Client.dll", 0xA6BA3, load, sizeof(load)) &&
             MatchesSite("D2Client.dll", 0x59483, inventory, sizeof(inventory)) &&
             MatchesSite("D2Client.dll", 0x5908A, click, sizeof(click)) &&
-            MatchesSite("D2Client.dll", 0x5612C, properties, sizeof(properties));
+            MatchesSite("D2Client.dll", 0x953E2, view1, sizeof(view1)) &&
+            MatchesSite("D2Client.dll", 0x94AB4, view2, sizeof(view2)) &&
+            MatchesSite("D2Client.dll", 0x93A6F, view3, sizeof(view3)) &&
+            MatchesSite("D2Client.dll", 0x84C38, sound, sizeof(sound)) &&
+            MatchesSite("D2Client.dll", 0xAE0DA, ground, sizeof(ground)) &&
+            MatchesSite("D2Client.dll", 0xAE0F8, dropped, sizeof(dropped)) &&
+            MatchesSite("D2Client.dll", 0xAE108, existing, sizeof(existing)) &&
+            MatchesSite("D2Client.dll", 0xAE117, container, sizeof(container)) &&
+            MatchesSite("D2Client.dll", 0x626C9, automap, sizeof(automap));
     }
 
     bool IsBankedTomeTooltipItem(const ItemData* item, const ItemsTxt* base) {
@@ -315,7 +338,11 @@ void BH::Initialize() {
     CheckForD2GL();
     CheckForPD2();
     itemObj = new Item();
-    notifications = new MapNotify();
+    new MapNotify();
+    new GameSettings();
+    new ScreenInfo();
+    new StashExport();
+    automapDraw = new Patch(Jump, D2CLIENT, {0x626C9, 0x73469}, reinterpret_cast<int>(GameAutomapDraw_Interception), 5);
     gameLoop = new Patch(Call, D2CLIENT, { 0x44230, 0x45280 },
                          reinterpret_cast<int>(GameLoop_Interception), sizeof(kGameLoopSite));
     oogDraw = new Patch(Call, D2WIN, { 0x18911, 0xEC61 },
@@ -351,14 +378,18 @@ void BH::Initialize() {
         OutputDebugStringA("Native lab could not install checked engine hooks\n");
         return;
     }
-    itemObj->OnLoad();
+    moduleManager->LoadModules();
+    automapDraw->Install();
     initialized = true;
 }
 
 bool BH::Shutdown() {
     if (!initialized) return true;
     // Only an explicit call outside loader lock may perform this shutdown.
-    itemObj->OnUnload();
+    if (OldWNDPROC && reinterpret_cast<WNDPROC>(GetWindowLongPtr(D2GFX_GetHwnd(), GWLP_WNDPROC)) == GameWindowEvent)
+        SetWindowLongPtr(D2GFX_GetHwnd(), GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(OldWNDPROC));
+    automapDraw->Remove();
+    moduleManager->UnloadModules();
     CombatTelemetry::Shutdown();
     ObservationTelemetry::Invalidate();
     GameCallQueue::Shutdown();
@@ -387,20 +418,6 @@ namespace {
         return level - 1.0 + (high > low ? (double(xp) - low) / (high - low) : 0.0);
     }
 
-    void InitializeFilter() {
-        try {
-            ItemDisplay::InitializeItemRules();
-            return;
-        } catch (const std::logic_error& error) {
-            OutputDebugStringA(error.what());
-        } catch (const std::regex_error& error) {
-            OutputDebugStringA(error.what());
-        }
-        ItemDisplay::UninitializeItemRules();
-        itemObj->ItemFilterNames.clear();
-        PrintText(Red, "Invalid loot filter; showing all items. Fix the file and reload.");
-    }
-
     void DrawExperience(UnitAny* player) {
         const DWORD xp = D2COMMON_GetUnitStat(player, STAT_EXP, 0);
         const double progress = LevelProgress(player, xp);
@@ -422,14 +439,22 @@ namespace {
 void ClientDisplaySession(bool active) {
     if (!BH::initialized) return;
     inGame = active;
-    if (!active) return;
+    if (!active) {
+        __raise BH::moduleManager->OnGameExit();
+        g_monstersRemaining = {};
+        return;
+    }
+    // Install on the game thread once the client window exists, not in DllMain.
+    if (!BH::OldWNDPROC)
+        BH::OldWNDPROC = reinterpret_cast<WNDPROC>(SetWindowLongPtr(D2GFX_GetHwnd(),
+            GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(GameWindowEvent)));
     UnitAny* player = D2CLIENT_GetPlayerUnit();
     startTime = GetTickCount();
     startXp = D2COMMON_GetUnitStat(player, STAT_EXP, 0);
     startProgress = LevelProgress(player, startXp);
-    itemObj->OnGameJoin();
+    __raise BH::moduleManager->OnGameJoin();
     if (!BH::statsDisplay) BH::statsDisplay = new Drawing::StatsDisplay("Stats");
-    InitializeFilter();
+    else BH::statsDisplay->LoadConfig();
 }
 
 void DrawClientDisplay() {
@@ -441,26 +466,29 @@ void DrawClientDisplay() {
     if (refreshGround) {
         for (Room1* room = player->pAct->pRoom1; room; room = room->pRoomNext) {
             for (UnitAny* item = room->pUnitFirst; item; item = item->pRoomNext) {
-                if (item->dwType != UNIT_ITEM || !(item->dwFlags & UNITFLAG_NO_EXPERIENCE)) continue;
+                if (item->dwType != UNIT_ITEM || item->dwMode != ITEM_MODE_ON_GROUND) continue;
                 item->dwFlags &= ~(UNITFLAG_NO_EXPERIENCE | UNITFLAG_REVEALED);
                 item->dwFlags2 &= ~UNITFLAGEX_INVISIBLE;
+                UnitItemInfo info{};
+                if (!CreateUnitItemInfo(&info, item))
+                    Item::ProcessItemPacketFilterRules(&info, nullptr);
             }
         }
         refreshGround = false;
     }
-    if (BH::statsDisplay && !BH::statsDisplay->IsMinimized()) Drawing::StatsDisplay::Draw();
-    if (!App.lootfilter.enableFilter.value || RuleList.empty()) return;
-    notifications->OnDraw();
-    if (**Var_D2CLIENT_AutomapOn()) notifications->OnAutomapDraw();
+    __raise BH::moduleManager->OnDraw();
+    Drawing::UI::Draw();
+    Drawing::StatsDisplay::Draw();
+    Drawing::Hook::Draw(Drawing::InGame);
 }
 
 bool BH::ReloadConfig() {
     if (!initialized) return false;
     App.config->LoadConfig();
     LoadLootFilter();
-    itemObj->LoadConfig();
+    moduleManager->ReloadConfig();
+    if (statsDisplay) statsDisplay->LoadConfig();
     if (inGame) {
-        InitializeFilter();
         refreshGround = true;
         PrintText(Gold, "Reloaded filter: %s", lootFilter->GetConfigName().c_str());
     }
@@ -528,6 +556,12 @@ void BH::CheckForPD2()
 	{
 		FARPROC proc = GetProcAddress(pd2Handle, "_D2Client_PlaySoundWithCustomVolumeOrPriority@20");
 		App.pd2.pd2PlaySoundImpl = proc ? (pd2PlaySoundImpl_t)proc : NULL;
+
+		proc = GetProcAddress(pd2Handle, "_D2Client_GetItemDiscoveryState@12");
+		App.pd2.pd2GetItemDiscoveryStateImpl = proc ? (pd2GetItemDiscoveryStateImpl_t)proc : NULL;
+
+		proc = GetProcAddress(pd2Handle, "_D2Client_GetItemStorageType@4");
+		App.pd2.pd2GetItemStorageTypeImpl = proc ? (pd2GetItemStorageTypeImpl_t)proc : NULL;
 	}
 }
 
@@ -568,6 +602,14 @@ extern "C" {
 			return BH::statsDisplay && !BH::statsDisplay->IsMinimized();
 		case BH_CONFIG_HIDE_GAME_PASSWORD:
 			return App.screen.hideGamePassword.value;
+		case BH_CONFIG_HEALINGPOTIONS:
+			return App.lootfilter.hideHealingPotions.value;
+		case BH_CONFIG_MANAPOTIONS:
+			return App.lootfilter.hideManaPotions.value;
+		case BH_CONFIG_ALWAYSSHOWUNDISCOVERED:
+			return App.lootfilter.alwaysShowUndiscovered.value;
+		case BH_CONFIG_ALWAYSSHOWUNOWNED:
+			return App.lootfilter.alwaysShowUnowned.value;
 		}
 
 		return 0;
@@ -636,6 +678,27 @@ extern "C" {
 		case BH_CONFIG_HIDE_GAME_PASSWORD:
 			App.screen.hideGamePassword.value = configVal;
 			bSave = TRUE;
+			break;
+		case BH_CONFIG_HEALINGPOTIONS:
+			App.lootfilter.hideHealingPotions.value = configVal;
+			refreshGround = true;
+			bSave = TRUE;
+			break;
+		case BH_CONFIG_MANAPOTIONS:
+			App.lootfilter.hideManaPotions.value = configVal;
+			refreshGround = true;
+			bSave = TRUE;
+			break;
+		case BH_CONFIG_ALWAYSSHOWUNDISCOVERED:
+			App.lootfilter.alwaysShowUndiscovered.value = configVal;
+			refreshGround = true;
+			bSave = TRUE;
+			break;
+		case BH_CONFIG_ALWAYSSHOWUNOWNED:
+			App.lootfilter.alwaysShowUnowned.value = configVal;
+			refreshGround = true;
+			bSave = TRUE;
+			break;
 		}
 
 		if (bSave)
@@ -655,6 +718,7 @@ extern "C" {
 			return BHSetConfig(configId, !App.game.experienceMeter.value);
 		case BH_CONFIG_ADVANCEDSTATS:
 			if (!BH::statsDisplay) return 0;
+			if (BH::statsDisplay->IsMinimized()) BH::statsDisplay->LoadConfig();
 			BH::statsDisplay->SetMinimized(!BH::statsDisplay->IsMinimized());
 			return 1;
 		case BH_CONFIG_RELOAD:
@@ -669,6 +733,34 @@ extern "C" {
 			return 0;
 		}
 	}
+	__declspec(dllexport) UnitAny* __cdecl BHShowPlayersGear()
+	{
+		if (!BH::initialized || !inGame) return nullptr;
+		UnitAny* selectedUnit = D2CLIENT_GetSelectedUnit();
+		if (!selectedUnit || selectedUnit == D2CLIENT_GetPlayerUnit() ||
+			(selectedUnit->dwType != UNIT_PLAYER && selectedUnit->dwType != UNIT_MONSTER) ||
+			!selectedUnit->pInventory) return nullptr;
+		if (selectedUnit->dwType == UNIT_PLAYER ?
+			(selectedUnit->dwMode != PLAYER_MODE_DEATH && selectedUnit->dwMode != PLAYER_MODE_DEAD) :
+			(selectedUnit->dwTxtFileNo == 291 || selectedUnit->dwTxtFileNo == 357 ||
+			 selectedUnit->dwTxtFileNo == 417 || selectedUnit->dwTxtFileNo == 418))
+		{
+			Item::Inspect(selectedUnit);
+			if (!D2CLIENT_GetUIState(0x01))
+			{
+				D2CLIENT_SetUIVar(0x01, 0, 0);
+			}
+			return selectedUnit;
+		}
+		return NULL;
+	}
+
+	__declspec(dllexport) void __stdcall BHSetMonstersRemaining(int nActive, int nCount)
+	{
+		g_monstersRemaining.active = nActive;
+		g_monstersRemaining.count = nCount;
+	}
+
 #ifdef __cplusplus
 }
 #endif

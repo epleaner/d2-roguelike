@@ -3,6 +3,7 @@
 #include "GameplayActions.h"
 #include "D2Ptrs.h"
 #include "ServerSpawns.h"
+#include "BH.h"
 namespace RoguelikeImbuePanel { void Tick(); void OutOfGame(); }
 #include <cstdint>
 #include <cstring>
@@ -77,7 +78,89 @@ void GameLoop() {
 	GameState::Update();
 	GameCallQueue::ProcessPending();
     GameplayActions::TickNpc();
+    if (BH::initialized && GameState::IsGameReady()) __raise BH::moduleManager->OnLoop();
     ServerSpawns::SettleRunFrame();
     RoguelikeImbuePanel::Tick();
+}
+
+
+#include "D2Handlers.h"
+
+void GameAutomapDraw() {
+	if (BH::initialized && GameState::IsGameReady())
+		__raise BH::moduleManager->OnAutomapDraw();
+}
+
+// ProjectDiablo already owns the command-input callsite on S14.
+LONG WINAPI GameWindowEvent(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+
+	if (!BH::initialized || !GameState::IsGameReady() ||
+		(uMsg != WM_LBUTTONDOWN && uMsg != WM_LBUTTONUP && uMsg != WM_RBUTTONDOWN &&
+		 uMsg != WM_RBUTTONUP && uMsg != WM_KEYDOWN && uMsg != WM_KEYUP))
+		return CallWindowProcA(BH::OldWNDPROC, hWnd, uMsg, wParam, lParam);
+	bool blockEvent = false;
+	int mouseX = (*p_D2CLIENT_MouseX);
+	int mouseY = (*p_D2CLIENT_MouseY);
+	bool ctrlState = GetAsyncKeyState(VK_CONTROL) & 0x8000;
+
+	if (uMsg == WM_LBUTTONDOWN) {
+		if (Drawing::Hook::LeftClick(false, mouseX, mouseY))
+			blockEvent = true;
+		if (Drawing::UI::LeftClick(false, mouseX, mouseY))
+			blockEvent = true;
+		if (Drawing::StatsDisplay::Click(false, mouseX, mouseY))
+			blockEvent = true;
+		__raise BH::moduleManager->OnLeftClick(false, mouseX, mouseY, &blockEvent);
+	}
+
+	if (uMsg == WM_LBUTTONUP) {
+		if (Drawing::Hook::LeftClick(true, mouseX, mouseY))
+			blockEvent = true;
+		if (Drawing::UI::LeftClick(true, mouseX, mouseY))
+			blockEvent = true;
+		if (Drawing::StatsDisplay::Click(true, mouseX, mouseY))
+			blockEvent = true;
+		__raise BH::moduleManager->OnLeftClick(true, mouseX, mouseY, &blockEvent);
+	}
+
+	if (uMsg == WM_RBUTTONDOWN) {
+		if (Drawing::Hook::RightClick(false, mouseX, mouseY))
+			blockEvent = true;
+		if (Drawing::UI::RightClick(false, mouseX, mouseY))
+			blockEvent = true;
+		if (Drawing::StatsDisplay::Click(false, mouseX, mouseY))
+			blockEvent = true;
+		__raise BH::moduleManager->OnRightClick(false, mouseX, mouseY, &blockEvent);
+	}
+
+	if (uMsg == WM_RBUTTONUP) {
+		if (Drawing::Hook::RightClick(true, mouseX, mouseY))
+			blockEvent = true;
+		if (Drawing::UI::RightClick(true, mouseX, mouseY))
+			blockEvent = true;
+		if (Drawing::StatsDisplay::Click(true, mouseX, mouseY))
+			blockEvent = true;
+		__raise BH::moduleManager->OnRightClick(true, mouseX, mouseY, &blockEvent);
+	}
+
+	if ((ctrlState && wParam == 0x56) || !D2CLIENT_GetUIState(UI_CHAT_CONSOLE)) {
+		if (uMsg == WM_KEYDOWN) {
+			if (Drawing::Hook::KeyClick(false, wParam, lParam))
+				return NULL;
+			if (Drawing::StatsDisplay::KeyClick(false, wParam, lParam))
+				return NULL;
+			__raise BH::moduleManager->OnKey(false, wParam, lParam, &blockEvent);
+		}
+
+		if (uMsg == WM_KEYUP) {
+			if (Drawing::Hook::KeyClick(true, wParam, lParam))
+				return NULL;
+			if (Drawing::StatsDisplay::KeyClick(true, wParam, lParam))
+				return NULL;
+			__raise BH::moduleManager->OnKey(true, wParam, lParam, &blockEvent);
+		}
+	}
+
+	return blockEvent ? NULL : (LONG)CallWindowProcA(BH::OldWNDPROC, hWnd, uMsg, wParam, lParam);
 }
 

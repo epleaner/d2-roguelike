@@ -104,28 +104,52 @@ std::map<int, int> weponSpeedToTblIndex = {
 	{6, 4094},
 };
 
-UnitAny* Item::viewingUnit;
+// A summon can disappear while its gear panel is open. Never retain the unit pointer.
+static DWORD inspectedId;
+static DWORD inspectedType;
+static bool inspecting;
+
+void Item::Inspect(UnitAny* unit) {
+	inspecting = unit != nullptr;
+	if (inspecting) {
+		inspectedId = unit->dwUnitId;
+		inspectedType = unit->dwType;
+	}
+}
 
 using namespace Drawing;
 
-// Construct only the checked S14 display patches, after client verification.
-// The shared Abyss name interceptor already calls ItemNamePatch.
+// Construct only after the client has been checked. Abyss owns the name
+// callsite; S14 calls the three property exports directly.
 static void SetDisplayPatches(bool install) {
-	static Patch itemPropertiesPatch(Jump, D2CLIENT, { 0x5612C, 0x2E3FC }, (int)GetProperties_Interception, 6);
+	static Patch viewInvPatch1(Call, D2CLIENT, { 0x953E2, 0x997B2 }, (int)ViewInventoryPatch1_ASM, 6);
+	static Patch viewInvPatch2(Call, D2CLIENT, { 0x94AB4, 0x98E84 }, (int)ViewInventoryPatch2_ASM, 6);
+	static Patch viewInvPatch3(Call, D2CLIENT, { 0x93A6F, 0x97E3F }, (int)ViewInventoryPatch3_ASM, 5);
 	static Patch permShowItems1(Call, D2CLIENT, { 0xC3D4E, 0x1D74E }, (int)PermShowItemsPatch1_ASM, 6);
 	static Patch permShowItems2(Call, D2CLIENT, { 0xC0E9A, 0x1A89A }, (int)PermShowItemsPatch1_ASM, 6);
 	static Patch permShowItems3(Call, D2CLIENT, { 0x59483, 0x4EA13 }, (int)PermShowItemsPatch2_ASM, 6);
 	static Patch permShowItems4(Call, D2CLIENT, { 0x5908A, 0x4E61A }, (int)PermShowItemsPatch3_ASM, 6);
 	static Patch permShowItems5(Call, D2CLIENT, { 0xA6BA3, 0x63443 }, (int)PermShowItemsPatch4_ASM, 6);
-	for (auto* patch : {&itemPropertiesPatch,
-		&permShowItems1, &permShowItems2, &permShowItems3, &permShowItems4, &permShowItems5}) {
+
+	// Play the drop sound only after the new-ground filter has run.
+	static Patch itemDropSoundIntercept1(NOP, D2CLIENT, { 0x84C38 }, 0, 5);
+	static Patch newGroundIntercept(Call, D2CLIENT, { 0xAE0DA }, (int)D2CLIENT_GetItemFromPacketIntercept_NewGround_STUB, 5);
+	static Patch dropToGroundIntercept(Call, D2CLIENT, { 0xAE0F8 }, (int)D2CLIENT_ItemPacketBuildAction2_DropToGround_INTERCEPT_STUB, 5);
+	static Patch oldGroundIntercept(Call, D2CLIENT, { 0xAE108 }, (int)GetItemFromPacket_OldGround, 5);
+	static Patch putInContainerIntercept(Call, D2CLIENT, { 0xAE117 }, (int)D2CLIENT_ItemPacketBuildAction4_PutInContainer_INTERCEPT_STUB, 5);
+
+	for (auto* patch : {&viewInvPatch1, &viewInvPatch2, &viewInvPatch3,
+		&permShowItems1, &permShowItems2, &permShowItems3, &permShowItems4, &permShowItems5,
+		&itemDropSoundIntercept1, &newGroundIntercept, &oldGroundIntercept, &dropToGroundIntercept, &putInContainerIntercept}) {
 		if (install) patch->Install();
 		else patch->Remove();
 	}
 }
 
 void Item::OnLoad() {
+	LoadConfig();
 	SetDisplayPatches(true);
+	DrawSettings();
 }
 
 void ResetCaches() {
@@ -161,12 +185,8 @@ void GetItemStats()
 		StatProperties* bits = new StatProperties();
 		bits->pItemStatCostTxt = &(*p_D2COMMON_sgptDataTable)->pItemStatCostTxt[id];
 		bits->statId = id;
-		const wchar_t* label = GetTblEntryByIndex(bits->pItemStatCostTxt->wDescStrPos, TBLOFFSET_STRING);
-		if (label) {
-			char* statString = UnicodeToAnsi(label);
-			bits->name = statString;
-			delete[] statString;
-		}
+		if (const wchar_t* label = GetTblEntryByIndex(bits->pItemStatCostTxt->wDescStrPos, TBLOFFSET_STRING))
+			bits->name = label;
 		AllStatList.push_back(bits);
 	}
 }
@@ -361,11 +381,8 @@ void GetWeaponAttributes()
 		}
 
 		ItemAttributes* attrs = new ItemAttributes();
-		if (const wchar_t* label = GetTblEntryByIndex(pWeapons->wnamestr, TBLOFFSET_STRING)) {
-			char* name = UnicodeToAnsi(label);
-			attrs->name = name;
-			delete[] name;
-		}
+		if (const wchar_t* label = GetTblEntryByIndex(pWeapons->wnamestr, TBLOFFSET_STRING))
+			attrs->name = label;
 		attrs->category = pWeapons->nType;
 		attrs->width = pWeapons->binvwidth;
 		attrs->height = pWeapons->binvheight;
@@ -451,11 +468,8 @@ void GetArmorAttributes()
 		}
 
 		ItemAttributes* attrs = new ItemAttributes();
-		if (const wchar_t* label = GetTblEntryByIndex(pArmor->wnamestr, TBLOFFSET_STRING)) {
-			char* name = UnicodeToAnsi(label);
-			attrs->name = name;
-			delete[] name;
-		}
+		if (const wchar_t* label = GetTblEntryByIndex(pArmor->wnamestr, TBLOFFSET_STRING))
+			attrs->name = label;
 		attrs->category = pArmor->nType;
 		attrs->width = pArmor->binvwidth;
 		attrs->height = pArmor->binvheight;
@@ -566,11 +580,8 @@ void GetMiscAttributes()
 		}
 
 		ItemAttributes* attrs = new ItemAttributes();
-		if (const wchar_t* label = GetTblEntryByIndex(pMisc->wnamestr, TBLOFFSET_STRING)) {
-			char* name = UnicodeToAnsi(label);
-			attrs->name = name;
-			delete[] name;
-		}
+		if (const wchar_t* label = GetTblEntryByIndex(pMisc->wnamestr, TBLOFFSET_STRING))
+			attrs->name = label;
 		attrs->category = pMisc->nType;
 		attrs->width = pMisc->binvwidth;
 		attrs->height = pMisc->binvheight;
@@ -601,6 +612,7 @@ void GetAffixOffsets()
 }
 
 void Item::OnGameJoin() {
+	Inspect(nullptr);
 	// reset the item name cache upon joining games
 	// (GUIDs not unique across games)
 	ResetCaches();
@@ -768,6 +780,7 @@ void Item::ChangeFilterLevels(int newLevel) {
 
 void Item::OnUnload() {
 	SetDisplayPatches(false);
+	Inspect(nullptr);
 	ItemDisplay::UninitializeItemRules();
 }
 
@@ -783,21 +796,28 @@ void Item::OnLoop() {
 	}
 
 	if (!D2CLIENT_GetUIState(0x01))
-		viewingUnit = NULL;
+		Inspect(nullptr);
 
 	if (App.lootfilter.enableFilter.value) {
-		ItemDisplay::InitializeItemRules();
+		const auto invalidFilter = [this](const std::exception& error) {
+			OutputDebugStringA(error.what());
+			ItemDisplay::UninitializeItemRules();
+			ItemFilterNames.clear();
+			App.lootfilter.enableFilter.value = false;
+			PrintText(Red, "Invalid loot filter; showing all items. Fix the file and reload.");
+		};
+		try {
+			ItemDisplay::InitializeItemRules();
+		} catch (const std::logic_error& error) {
+			invalidFilter(error);
+		} catch (const std::regex_error& error) {
+			invalidFilter(error);
+		}
 	}
 
-	if (viewingUnit && viewingUnit->dwUnitId) {
-		if (!viewingUnit->pInventory) {
-			viewingUnit = NULL;
-			D2CLIENT_SetUIVar(0x01, 1, 0);
-		}
-		else if (!D2CLIENT_FindServerSideUnit(viewingUnit->dwUnitId, viewingUnit->dwType)) {
-			viewingUnit = NULL;
-			D2CLIENT_SetUIVar(0x01, 1, 0);
-		}
+	if (inspecting && GetViewUnit() == D2CLIENT_GetPlayerUnit()) {
+		Inspect(nullptr);
+		D2CLIENT_SetUIVar(0x01, 1, 0);
 	}
 }
 
@@ -836,12 +856,16 @@ void Item::OnKey(bool up, BYTE key, LPARAM lParam, bool* block) {
 void Item::OnLeftClick(bool up, int x, int y, bool* block) {
 	if (up)
 		return;
-	if (D2CLIENT_GetUIState(0x01) && viewingUnit != NULL && x >= 400)
+	if (D2CLIENT_GetUIState(0x01) && inspecting && x >= *p_D2CLIENT_PanelOffsetX + 320)
 		*block = true;
 }
 
 int CreateUnitItemInfo(UnitItemInfo* uInfo, UnitAny* item) {
-	char* code = D2COMMON_GetItemText(item->dwTxtFileNo)->szCode;
+	uInfo->itemCode[0] = 0;
+	if (!item || item->dwType != UNIT_ITEM || !item->pItemData) return -1;
+	ItemsTxt* itemTxt = D2COMMON_GetItemText(item->dwTxtFileNo);
+	if (!itemTxt) return -1;
+	char* code = itemTxt->szCode;
 	// If the item code is less than 4 characters, it will have space characters instead of null character
 	uInfo->itemCode[0] = code[0];
 	uInfo->itemCode[1] = code[1] != ' ' ? code[1] : 0;
@@ -849,18 +873,56 @@ int CreateUnitItemInfo(UnitItemInfo* uInfo, UnitAny* item) {
 	uInfo->itemCode[3] = code[3] != ' ' ? code[3] : 0;
 	uInfo->itemCode[4] = 0;
 	uInfo->item = item;
-	if (ItemAttributeMap.find(std::string(uInfo->itemCode)) != ItemAttributeMap.end()) {
-		uInfo->attrs = ItemAttributeMap[std::string(uInfo->itemCode)];
-		return 0;
-	}
-	else {
-		return -1;
-	}
+	auto attrs = ItemAttributeMap.find(uInfo->itemCode);
+	if (attrs == ItemAttributeMap.end()) return -1;
+	uInfo->attrs = attrs->second;
+	return 0;
+}
+
+// True only for the hp1-hp5 potion bases; other hp-prefixed codes and rejuvenation/utility potions are not matched.
+bool IsHealingPotion(UnitAny* pItem)
+{
+	if (!pItem || pItem->dwType != UNIT_ITEM) { return false; }
+	ItemsTxt* pItemTxt = D2COMMON_GetItemText(pItem->dwTxtFileNo);
+	if (!pItemTxt || !pItemTxt->szCode) { return false; }
+	char* szCode = pItemTxt->szCode;
+	return szCode[0] == 'h' && szCode[1] == 'p' && szCode[2] >= '1' && szCode[2] <= '5';
+}
+
+// True only for the mp1-mp5 potion bases; other mp-prefixed codes (e.g. Military Pick "mpi")
+// and rejuvenation/utility potions are not matched.
+bool IsManaPotion(UnitAny* pItem)
+{
+	if (!pItem || pItem->dwType != UNIT_ITEM) { return false; }
+	ItemsTxt* pItemTxt = D2COMMON_GetItemText(pItem->dwTxtFileNo);
+	if (!pItemTxt || !pItemTxt->szCode) { return false; }
+	char* szCode = pItemTxt->szCode;
+	return szCode[0] == 'm' && szCode[1] == 'p' && szCode[2] >= '1' && szCode[2] <= '5';
+}
+
+// True when the undiscovered/unowned override force-shows a unique/set item;
+// untracked items and items the dll cannot query keep normal filter behaviour.
+// Mirrors DiscoveryStateCondition::EvaluateInternal.
+bool LootFilterOverridesForceShow(UnitAny* pItem)
+{
+	if (!App.lootfilter.alwaysShowUndiscovered.value
+		&& !App.lootfilter.alwaysShowUnowned.value) { return false; }
+	if (!pItem || !pItem->pItemData) { return false; }
+	if (!App.pd2.pd2GetItemDiscoveryStateImpl) { return false; }
+	DWORD dwQuality = pItem->pItemData->dwQuality;
+	if (dwQuality != ITEM_QUALITY_UNIQUE && dwQuality != ITEM_QUALITY_SET) { return false; }
+	// Unidentified uniques/sets have no file index; the sentinel means "all variants".
+	DWORD dwFileIndex = (pItem->pItemData->dwFlags & ITEM_IDENTIFIED)
+		? pItem->pItemData->dwFileIndex
+		: 0xFFFFFFFF;
+	DWORD dwState = App.pd2.pd2GetItemDiscoveryStateImpl(dwFileIndex, dwQuality, pItem->dwTxtFileNo);
+	return (App.lootfilter.alwaysShowUndiscovered.value && !(dwState & DISCOVERYSTATE_ALLDISCOVERED))
+		|| (App.lootfilter.alwaysShowUnowned.value && !(dwState & DISCOVERYSTATE_ALLOWNED));
 }
 
 void __fastcall Item::ItemNamePatch(wchar_t* name, UnitAny* pItem, int nameSize)
 {
-	if (!initialized || !pItem->pItemData || nameSize < 8) return;
+	if (!initialized || !pItem || !pItem->pItemData || nameSize < 8) return;
 	const int capacity = nameSize;
 	ItemsTxt* itemTxt = D2COMMON_GetItemText(pItem->dwTxtFileNo);
 	if (!itemTxt) return;
@@ -877,7 +939,7 @@ void __fastcall Item::ItemNamePatch(wchar_t* name, UnitAny* pItem, int nameSize)
 	default:
 		// int overflow at DAT_6fbcff0c in D2CLIENT after 128 characters (only with alt pressed.)
 		// Other places may _technically_ work with >128 but we're better off standardizing IMO
-		if (!itemTxt || (itemTxt && itemTxt->bquest > 0))
+		if (itemTxt->bquest > 0)
 		{
 			// Quest items have an extra color code (eg: ÿc0ÿc4Horadric Cube)
 			nameSize = 124;
@@ -888,20 +950,33 @@ void __fastcall Item::ItemNamePatch(wchar_t* name, UnitAny* pItem, int nameSize)
 	}
 
 	if (nameSize > capacity) nameSize = capacity;
-	char* szName = UnicodeToAnsi(name);
-	string itemName = szName;
-	char* code = D2COMMON_GetItemText(pItem->dwTxtFileNo)->szCode;
+	std::wstring itemName(name);
+	char* code = itemTxt->szCode;
 
-	if (App.lootfilter.enableFilter.value) {
+	if (App.lootfilter.enableFilter.value
+		&& !((App.lootfilter.hideHealingPotions.value && IsHealingPotion(pItem))
+			|| (App.lootfilter.hideManaPotions.value && IsManaPotion(pItem)))) {
 		UnitItemInfo uInfo;
 		if (!CreateUnitItemInfo(&uInfo, pItem)) {
 			GetItemName(&uInfo, itemName);
+			if (itemName.empty() && LootFilterOverridesForceShow(pItem)) {
+				itemName = name;
+				OrigGetItemName(pItem, itemName, code);
+			}
 		}
 		else {
 			HandleUnknownItemCode(uInfo.itemCode, "name");
 		}
 	}
-	else {
+	else if (App.lootfilter.hideHealingPotions.value && IsHealingPotion(pItem)) {
+		// An empty name keeps the item out of the alt list
+		itemName.clear();
+	}
+	else if (App.lootfilter.hideManaPotions.value && IsManaPotion(pItem)) {
+		// An empty name keeps the item out of the alt list
+		itemName.clear();
+	}
+	else if (!App.lootfilter.enableFilter.value) {
 		OrigGetItemName(pItem, itemName, code);
 	}
 
@@ -911,12 +986,12 @@ void __fastcall Item::ItemNamePatch(wchar_t* name, UnitAny* pItem, int nameSize)
 	{
 		if (!App.d2gl.usingD2GL.value && !App.d2gl.usingHDText.value)
 		{
-			itemName += "\nÿc1(Allocated)";
+			itemName += L"\n\xFF" L"c1(Allocated)";
 		}
 		else
 		{
 			// Half transparency
-			itemName = "\xFF" "c\x42" + itemName;
+			itemName = L"\xFF" L"c\x42" + itemName;
 		}
 	}
 
@@ -934,17 +1009,16 @@ void __fastcall Item::ItemNamePatch(wchar_t* name, UnitAny* pItem, int nameSize)
 	// ÿc9 (yellow)
 
 	// Pre-trim "ending" color code that would otherwise be split into a partial code with
-	// the following conversion
-	int lastColorPos = itemName.rfind("ÿc");
-	if (lastColorPos != string::npos && lastColorPos > nameSize - 6)
+	// the following conversion.
+	size_t lastColorPos = itemName.rfind(L"\xFF" L"c");
+	if (lastColorPos != wstring::npos && lastColorPos > (size_t)(nameSize - 5))
 	{
 		itemName.resize(lastColorPos);
 	}
 
 	// The game adds the item color code _after_ this ItemNamePatch intercept, so we need to
 	// reduce the total allowed size to account for this
-	MultiByteToWideChar(CODE_PAGE, MB_PRECOMPOSED, itemName.c_str(), -1, name, nameSize - 4);
-	delete[] szName;
+	wcsncpy_s(name, nameSize, itemName.c_str(), _TRUNCATE);
 }
 
 // Path when an item first drops from a monster, chest, etc.
@@ -1025,6 +1099,13 @@ void __stdcall GetItemFromPacket_PutInContainer(px9c* pPacket)
 
 void Item::ProcessItemPacketFilterRules(UnitItemInfo* uInfo, px9c* pPacket)
 {
+	// Potions are hidden regardless of the filter entirely
+	if ((App.lootfilter.hideHealingPotions.value && IsHealingPotion(uInfo->item))
+		|| (App.lootfilter.hideManaPotions.value && IsManaPotion(uInfo->item))) {
+		uInfo->item->dwFlags2 |= UNITFLAGEX_INVISIBLE;
+		return;
+	}
+
 	if (App.lootfilter.enableFilter.value) {
 		bool showOnMap = false;
 		auto color = UNDEFINED_COLOR;
@@ -1058,7 +1139,7 @@ void Item::ProcessItemPacketFilterRules(UnitItemInfo* uInfo, px9c* pPacket)
 				) {
 				PrintText(color, "%s%s Dropped",
 					uInfo->attrs->name.c_str(),
-					App.legacy.verboseNotifications.toggle.isEnabled ? " \377c5drop" : ""
+					App.legacy.verboseNotifications.toggle.isEnabled ? " ÿc5drop" : ""
 				);
 			}
 			if (App.legacy.closeNotifications.toggle.isEnabled &&
@@ -1067,7 +1148,7 @@ void Item::ProcessItemPacketFilterRules(UnitItemInfo* uInfo, px9c* pPacket)
 				) {
 				PrintText(color, "%s%s",
 					uInfo->attrs->name.c_str(),
-					App.legacy.verboseNotifications.toggle.isEnabled ? " \377c5close" : ""
+					App.legacy.verboseNotifications.toggle.isEnabled ? " ÿc5close" : ""
 				);
 			}
 			*/
@@ -1075,7 +1156,8 @@ void Item::ProcessItemPacketFilterRules(UnitItemInfo* uInfo, px9c* pPacket)
 		else if (!showOnMap) {
 			for (vector<Rule*>::iterator it = RuleList.begin(); it != RuleList.end(); it++) {
 				if ((*it)->Evaluate(uInfo)) {
-					if ((*it)->action.name.length() == 0 && Item::GetFilterLevel() > 0)
+					if ((*it)->action.name.length() == 0 && Item::GetFilterLevel() > 0
+						&& !LootFilterOverridesForceShow(uInfo->item))
 					{
 						uInfo->item->dwFlags2 |= UNITFLAGEX_INVISIBLE;
 					}
@@ -1086,7 +1168,7 @@ void Item::ProcessItemPacketFilterRules(UnitItemInfo* uInfo, px9c* pPacket)
 	}
 }
 
-void Item::OrigGetItemName(UnitAny* item, string& itemName, char* code)
+void Item::OrigGetItemName(UnitAny* item, wstring& itemName, char* code)
 {
 	bool displayItemLevel = App.lootfilter.showIlvl.value;
 	if (App.legacy.shortenItemNames.toggle.isEnabled)
@@ -1094,84 +1176,84 @@ void Item::OrigGetItemName(UnitAny* item, string& itemName, char* code)
 		// We will also strip ilvls from these items
 		if (code[0] == 't' && code[1] == 's' && code[2] == 'c')  // town portal scroll
 		{
-			itemName = "ÿc2**ÿc0TP";
+			itemName = L"\xFF" L"c2**\xFF" L"c0TP";
 			displayItemLevel = false;
 		}
 		else if (code[0] == 'i' && code[1] == 's' && code[2] == 'c')  // identify scroll
 		{
-			itemName = "ÿc2**ÿc0ID";
+			itemName = L"\xFF" L"c2**\xFF" L"c0ID";
 			displayItemLevel = false;
 		}
 		else if (code[0] == 'v' && code[1] == 'p' && code[2] == 's')  // stamina potion
 		{
-			itemName = "Stam";
+			itemName = L"Stam";
 			displayItemLevel = false;
 		}
 		else if (code[0] == 'y' && code[1] == 'p' && code[2] == 's')  // antidote potion
 		{
-			itemName = "Anti";
+			itemName = L"Anti";
 			displayItemLevel = false;
 		}
 		else if (code[0] == 'w' && code[1] == 'm' && code[2] == 's')  // thawing potion
 		{
-			itemName = "Thaw";
+			itemName = L"Thaw";
 			displayItemLevel = false;
 		}
 		else if (code[0] == 'g' && code[1] == 'p' && code[2] == 's')  // rancid gas potion
 		{
-			itemName = "Ranc";
+			itemName = L"Ranc";
 			displayItemLevel = false;
 		}
 		else if (code[0] == 'o' && code[1] == 'p' && code[2] == 's')  // oil potion
 		{
-			itemName = "Oil";
+			itemName = L"Oil";
 			displayItemLevel = false;
 		}
 		else if (code[0] == 'g' && code[1] == 'p' && code[2] == 'm')  // choking gas potion
 		{
-			itemName = "Chok";
+			itemName = L"Chok";
 			displayItemLevel = false;
 		}
 		else if (code[0] == 'o' && code[1] == 'p' && code[2] == 'm')  // exploding potion
 		{
-			itemName = "Expl";
+			itemName = L"Expl";
 			displayItemLevel = false;
 		}
 		else if (code[0] == 'g' && code[1] == 'p' && code[2] == 'l')  // strangling gas potion
 		{
-			itemName = "Stra";
+			itemName = L"Stra";
 			displayItemLevel = false;
 		}
 		else if (code[0] == 'o' && code[1] == 'p' && code[2] == 'l')  // fulminating potion
 		{
-			itemName = "Fulm";
+			itemName = L"Fulm";
 			displayItemLevel = false;
 		}
 		else if (code[0] == 'h' && code[1] == 'p')  // healing potions
 		{
 			if (code[2] == '1')
 			{
-				itemName = "ÿc1**ÿc0Min Heal";
+				itemName = L"\xFF" L"c1**\xFF" L"c0Min Heal";
 				displayItemLevel = false;
 			}
 			else if (code[2] == '2')
 			{
-				itemName = "ÿc1**ÿc0Lt Heal";
+				itemName = L"\xFF" L"c1**\xFF" L"c0Lt Heal";
 				displayItemLevel = false;
 			}
 			else if (code[2] == '3')
 			{
-				itemName = "ÿc1**ÿc0Heal";
+				itemName = L"\xFF" L"c1**\xFF" L"c0Heal";
 				displayItemLevel = false;
 			}
 			else if (code[2] == '4')
 			{
-				itemName = "ÿc1**ÿc0Gt Heal";
+				itemName = L"\xFF" L"c1**\xFF" L"c0Gt Heal";
 				displayItemLevel = false;
 			}
 			else if (code[2] == '5')
 			{
-				itemName = "ÿc1**ÿc0Sup Heal";
+				itemName = L"\xFF" L"c1**\xFF" L"c0Sup Heal";
 				displayItemLevel = false;
 			}
 		}
@@ -1179,27 +1261,27 @@ void Item::OrigGetItemName(UnitAny* item, string& itemName, char* code)
 		{
 			if (code[2] == '1')
 			{
-				itemName = "ÿc3**ÿc0Min Mana";
+				itemName = L"\xFF" L"c3**\xFF" L"c0Min Mana";
 				displayItemLevel = false;
 			}
 			else if (code[2] == '2')
 			{
-				itemName = "ÿc3**ÿc0Lt Mana";
+				itemName = L"\xFF" L"c3**\xFF" L"c0Lt Mana";
 				displayItemLevel = false;
 			}
 			else if (code[2] == '3')
 			{
-				itemName = "ÿc3**ÿc0Mana";
+				itemName = L"\xFF" L"c3**\xFF" L"c0Mana";
 				displayItemLevel = false;
 			}
 			else if (code[2] == '4')
 			{
-				itemName = "ÿc3**ÿc0Gt Mana";
+				itemName = L"\xFF" L"c3**\xFF" L"c0Gt Mana";
 				displayItemLevel = false;
 			}
 			else if (code[2] == '5')
 			{
-				itemName = "ÿc3**ÿc0Sup Mana";
+				itemName = L"\xFF" L"c3**\xFF" L"c0Sup Mana";
 				displayItemLevel = false;
 			}
 		}
@@ -1207,12 +1289,12 @@ void Item::OrigGetItemName(UnitAny* item, string& itemName, char* code)
 		{
 			if (code[2] == 's')
 			{
-				itemName = "ÿc;**ÿc0Rejuv";
+				itemName = L"\xFF" L"c;**\xFF" L"c0Rejuv";
 				displayItemLevel = false;
 			}
 			else if (code[2] == 'l')
 			{
-				itemName = "ÿc;**ÿc0Full";
+				itemName = L"\xFF" L"c;**\xFF" L"c0Full";
 				displayItemLevel = false;
 			}
 		}
@@ -1239,19 +1321,19 @@ void Item::OrigGetItemName(UnitAny* item, string& itemName, char* code)
 		/*Essences*/
 		if (code[0] == 't' && code[1] == 'e' && code[2] == 's')
 		{
-			itemName = itemName + " (Andariel/Duriel)";
+			itemName = itemName + L" (Andariel/Duriel)";
 		}
 		if (code[0] == 'c' && code[1] == 'e' && code[2] == 'h')
 		{
-			itemName = itemName + " (Mephtisto)";
+			itemName = itemName + L" (Mephtisto)";
 		}
 		if (code[0] == 'b' && code[1] == 'e' && code[2] == 't')
 		{
-			itemName = itemName + " (Diablo)";
+			itemName = itemName + L" (Diablo)";
 		}
 		if (code[0] == 'f' && code[1] == 'e' && code[2] == 'd')
 		{
-			itemName = itemName + " (Baal)";
+			itemName = itemName + L" (Baal)";
 		}
 	}
 
@@ -1259,7 +1341,7 @@ void Item::OrigGetItemName(UnitAny* item, string& itemName, char* code)
 	{
 		if (App.legacy.showRuneNumbers.toggle.isEnabled && D2COMMON_GetItemText(item->dwTxtFileNo)->nType == 74)
 		{
-			itemName = to_string(item->dwTxtFileNo - 609) + " - " + itemName;
+			itemName = to_wstring(item->dwTxtFileNo - 609) + L" - " + itemName;
 		}
 		else
 		{
@@ -1268,19 +1350,19 @@ void Item::OrigGetItemName(UnitAny* item, string& itemName, char* code)
 				int sockets = D2COMMON_GetUnitStat(item, STAT_SOCKETS, 0);
 				if (sockets > 0)
 				{
-					itemName += "(" + to_string(sockets) + ")";
+					itemName += L"(" + to_wstring(sockets) + L")";
 				}
 			}
 
 			if (App.legacy.showEthereal.toggle.isEnabled && item->pItemData->dwFlags & ITEM_ETHEREAL)
 			{
-				itemName = "Eth " + itemName;
+				itemName = L"Eth " + itemName;
 			}
 
 			/*show iLvl unless it is equal to 1*/
 			if (displayItemLevel && item->pItemData->dwItemLevel != 1)
 			{
-				itemName += " L" + to_string(item->pItemData->dwItemLevel);
+				itemName += L" L" + to_wstring(item->pItemData->dwItemLevel);
 			}
 		}
 	}
@@ -1289,16 +1371,16 @@ void Item::OrigGetItemName(UnitAny* item, string& itemName, char* code)
 		if (App.legacy.showSockets.toggle.isEnabled) {
 			int sockets = D2COMMON_GetUnitStat(item, STAT_SOCKETS, 0);
 			if (sockets > 0)
-				itemName += "(" + to_string(sockets) + ")";
+				itemName += L"(" + to_wstring(sockets) + L")";
 		}
 		if (App.legacy.showEthereal.toggle.isEnabled && item->pItemData->dwFlags & ITEM_ETHEREAL)
-			itemName += "(Eth)";
+			itemName += L"(Eth)";
 
 		if (displayItemLevel)
-			itemName += "(L" + to_string(item->pItemData->dwItemLevel) + ")";
+			itemName += L"(L" + to_wstring(item->pItemData->dwItemLevel) + L")";
 
 		if (App.legacy.showRuneNumbers.toggle.isEnabled && D2COMMON_GetItemText(item->dwTxtFileNo)->nType == 74)
-			itemName = "[" + to_string(item->dwTxtFileNo - 609) + "]" + itemName;
+			itemName = L"[" + to_wstring(item->dwTxtFileNo - 609) + L"]" + itemName;
 	}
 
 	/*Affix (Colors) Color Mod*/
@@ -1308,13 +1390,13 @@ void Item::OrigGetItemName(UnitAny* item, string& itemName, char* code)
 		//if( (code[0] == 'g' && code[1] == 'l'					) ||
 		//	(code[0] == 's' && code[1] == 'k' && code[2] == 'l' ) )
 		//{
-		//	itemName = "ÿc:" + itemName;
+		//	itemName = L"\xFF" L"c:" + itemName;
 		//}
 		///*Perfect Gems*/
 		//if( (code[0] == 'g' && code[1] == 'p'                   ) ||
 		//	(code[0] == 's' && code[1] == 'k' && code[2] == 'p' ) )
 		//{
-		//	itemName = "ÿc<" + itemName;
+		//	itemName = L"\xFF" L"c<" + itemName;
 		//}
 		/*Ethereal*/
 		if (item->pItemData->dwFlags & 0x400000)
@@ -1323,7 +1405,7 @@ void Item::OrigGetItemName(UnitAny* item, string& itemName, char* code)
 			if ((code[0] == 'u') ||
 				(code[0] == 'p' && code[1] == 'a' && code[2] >= 'b'))
 			{
-				itemName = "ÿc;" + itemName;
+				itemName = L"\xFF" L"c;" + itemName;
 			}
 		}
 		/*Runes*/
@@ -1331,33 +1413,33 @@ void Item::OrigGetItemName(UnitAny* item, string& itemName, char* code)
 		{
 			if (code[1] == '0')
 			{
-				itemName = "ÿc0" + itemName;
+				itemName = L"\xFF" L"c0" + itemName;
 			}
 			else if (code[1] == '1')
 			{
 				if (code[2] <= '6')
 				{
-					itemName = "ÿc4" + itemName;
+					itemName = L"\xFF" L"c4" + itemName;
 				}
 				else
 				{
-					itemName = "ÿc8" + itemName;
+					itemName = L"\xFF" L"c8" + itemName;
 				}
 			}
 			else if (code[1] == '2')
 			{
 				if (code[2] <= '2')
 				{
-					itemName = "ÿc8" + itemName;
+					itemName = L"\xFF" L"c8" + itemName;
 				}
 				else
 				{
-					itemName = "ÿc1" + itemName;
+					itemName = L"\xFF" L"c1" + itemName;
 				}
 			}
 			else if (code[1] == '3')
 			{
-				itemName = "ÿc1" + itemName;
+				itemName = L"\xFF" L"c1" + itemName;
 			}
 		}
 	}
@@ -1397,7 +1479,10 @@ bool ShouldShowIlvl(UnitItemInfo* uInfo)
 static UnitAny* lastItem;
 static DWORD previousFlags;
 
-void __stdcall Item::OnProperties(wchar_t* wTxt)
+#ifdef __cplusplus
+extern "C" {
+#endif
+__declspec(dllexport)void __stdcall BHOnProperties(wchar_t* wTxt)
 {
 	UnitAny* pItem = *p_D2CLIENT_SelectedInvItem;
 	UnitItemInfo uInfo;
@@ -1443,16 +1528,16 @@ void __stdcall Item::OnProperties(wchar_t* wTxt)
 			}
 		}
 
-		string desc = item_desc_cache.Get(&uInfo);
-		if (desc != "") {
+		wstring desc = item_desc_cache.Get(&uInfo);
+		if (desc != L"") {
 			UnitAny* pPlayer = D2CLIENT_GetPlayerUnit();
 			ItemsTxt* itemTxt = D2COMMON_GetItemText(pItem->dwTxtFileNo);
 			if (!pPlayer || !itemTxt) {
 				return;
 			}
-			string itemName = GetItemName(pItem);
+			wstring wItemName = AnsiToWide(GetItemName(pItem));
 			int maxTextLimit = ITEM_TEXT_SIZE_LIMIT;
-			maxTextLimit -= itemName.length() + 3; // color code added later
+			maxTextLimit -= wItemName.length() + 3; // color code added later
 			maxTextLimit -= wcslen(wTxt) + 3; // color code added later
 
 			bool isEthereal = (pItem->pItemData->dwFlags & ITEM_ETHEREAL) > 0;
@@ -1910,7 +1995,7 @@ void __stdcall Item::OnProperties(wchar_t* wTxt)
 			// Item SpellDesc
 			if (itemTxt->bspelldesc > 0)
 			{
-				wchar_t spellDesc[256];
+				wchar_t spellDesc[1024] = {};
 				D2CLIENT_GetItemDescription_STUB(itemTxt, spellDesc, pItem);
 				maxTextLimit -= wcslen(spellDesc) + 3; // color code added later
 			}
@@ -1929,22 +2014,19 @@ void __stdcall Item::OnProperties(wchar_t* wTxt)
 			maxTextLimit = maxTextLimit > MAX_ITEM_TEXT_SIZE ? MAX_ITEM_TEXT_SIZE : maxTextLimit;
 
 			bool shouldShowDesc = maxTextLimit > 4;
-			if (desc.length() > maxTextLimit && shouldShowDesc)
+			if (desc.length() > (size_t)maxTextLimit && shouldShowDesc)
 			{
 				desc.resize(maxTextLimit - 4);
-				desc += "...";
+				desc += L"...";
 			}
 
 			if (shouldShowDesc)
 			{
-				static wchar_t wDesc[MAX_ITEM_TEXT_SIZE];
-				auto chars_written = MultiByteToWideChar(CODE_PAGE, MB_PRECOMPOSED, desc.c_str(), -1, wDesc, MAX_ITEM_TEXT_SIZE);
-
 				int aLen = wcslen(wTxt);
 				if (aLen < ITEM_TEXT_SIZE_LIMIT) {
 					swprintf_s(wTxt + aLen, ITEM_TEXT_SIZE_LIMIT - aLen,
 						L"%s%s\n",
-						(chars_written > 0) ? wDesc : L"\377c1Item Description is too long.",
+						desc.c_str(),
 						GetColorCode(TextColor::White).c_str()
 					);
 				}
@@ -2015,7 +2097,7 @@ void __stdcall Item::OnProperties(wchar_t* wTxt)
 	}
 }
 
-BOOL __stdcall Item::OnDamagePropertyBuild(UnitAny* pItem, DamageStats* pDmgStats, int nStat, wchar_t* wOut) {
+__declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuild(UnitAny* pItem, DamageStats* pDmgStats, int nStat, wchar_t* wOut) {
 	wchar_t newDesc[128];
 
 	// Ignore a max stat, use just a min dmg prop to gen the property string
@@ -2148,7 +2230,7 @@ BOOL __stdcall Item::OnDamagePropertyBuild(UnitAny* pItem, DamageStats* pDmgStat
 	if (newDesc[wcslen(newDesc) - 1] == L'\n')
 		newDesc[wcslen(newDesc) - 1] = L'\0';
 
-	OnPropertyBuild(newDesc, nStat, pItem, 0);
+	BHOnPropertyBuild(newDesc, nStat, pItem, 0);
 	// Beside this add-on the function is almost 1:1 copy of Blizzard's one -->
 	wcscat_s(wOut, 1024, newDesc);
 	wcscat_s(wOut, 1024, L"\n");
@@ -2156,8 +2238,9 @@ BOOL __stdcall Item::OnDamagePropertyBuild(UnitAny* pItem, DamageStats* pDmgStat
 	return TRUE;
 }
 
-void __stdcall Item::OnPropertyBuild(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam)
+__declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam)
 {
+	if (!pItem || pItem->dwType != UNIT_ITEM || !pItem->pItemData) return;
 	int nCorruptor = ItemGetCorruptor(pItem, STAT_UNUSED205);
 	BOOL isCorrupted = StatIsCorrupted(nStat, nCorruptor);
 	if (isCorrupted) {
@@ -2186,9 +2269,9 @@ void __stdcall Item::OnPropertyBuild(wchar_t* wOut, int nStat, UnitAny* pItem, i
 	}
 
 	if (!(App.lootfilter.alwaysShowStatRanges.value ||
+		(pItem->pItemData->dwFlags & ITEMFLAG_FAKE_COMPENDIUM_TAB) ||
 		GetKeyState(App.lootfilter.showStatRangesPrimary.value) & 0x8000 ||
-		GetKeyState(App.lootfilter.showStatRangesSecondary.value) & 0x8000) ||
-		pItem == nullptr || pItem->dwType != UNIT_ITEM)
+		GetKeyState(App.lootfilter.showStatRangesSecondary.value) & 0x8000))
 	{
 		return;
 	}
@@ -2236,6 +2319,136 @@ void __stdcall Item::OnPropertyBuild(wchar_t* wOut, int nStat, UnitAny* pItem, i
 			if (all_stat != nullptr) {
 				statMin += all_stat->dwMin;
 				statMax += all_stat->dwMax;
+			}
+
+			// For fake compendium items, replace the rolled value with the range
+			if ((pItem->pItemData->dwFlags & ITEMFLAG_FAKE_COMPENDIUM_TAB) &&
+				(statMin < statMax || max_elem_stat != nullptr))
+			{
+				DWORD nRolledValue = D2COMMON_GetUnitStat(pItem, nStat, nStatParam);
+
+				// Some stats need adjustment to match the displayed value
+				if (nStat == STAT_MAXHP || nStat == STAT_MAXMANA)
+				{
+					nRolledValue /= 256;
+				}
+				else if (nStat == STAT_ENHANCEDDEFENSE ||
+					nStat == STAT_ENHANCEDMAXIMUMDAMAGE || nStat == STAT_ENHANCEDMINIMUMDAMAGE ||
+					nStat == STAT_MINIMUMDAMAGE || nStat == STAT_MAXIMUMDAMAGE ||
+					nStat == STAT_SECONDARYMINIMUMDAMAGE || nStat == STAT_SECONDARYMAXIMUMDAMAGE ||
+					nStat == STAT_MINIMUMTHROWINGDAMAGE || nStat == STAT_MAXIMUMTHROWINGDAMAGE)
+				{
+					StatList* pStatList = D2COMMON_GetStatList(pItem, NULL, 0x40);
+					if (pStatList)
+					{
+						nRolledValue = D2COMMON_GetStatValueFromStatList(pStatList, nStat, 0);
+					}
+				}
+
+				wchar_t szRolledValue[20];
+				swprintf_s(szRolledValue, L"%d", nRolledValue);
+
+				wchar_t* pFound = wcsstr(wOut, szRolledValue);
+				if (pFound)
+				{
+					wchar_t szTemp[256] = {};
+					int prefixLen = (int)(pFound - wOut);
+					int numLen = (int)wcslen(szRolledValue);
+
+					wcsncpy_s(szTemp, wOut, prefixLen);
+
+					if (nStat >= STAT_DEFENSEPERLEVEL && nStat <= STAT_FINDGEMSPERLEVEL)
+					{
+						double fStatMin = statMin / 8.0;
+						double fStatMax = statMax / 8.0;
+						wchar_t fStatMinStr[20];
+						wchar_t fStatMaxStr[20];
+						swprintf_s(fStatMinStr, L"%.20g", fStatMin);
+						swprintf_s(fStatMaxStr, L"%.20g", fStatMax);
+						FixDecimalString(fStatMinStr, 3);
+						FixDecimalString(fStatMaxStr, 3);
+						swprintf_s(szTemp + prefixLen, 256 - prefixLen,
+							L"%s[%s - %s]%s",
+							GetColorCode(TextColor::DarkGreen).c_str(),
+							fStatMinStr, fStatMaxStr,
+							GetColorCode(statColor).c_str());
+						wcscat_s(szTemp, 256, pFound + numLen);
+					}
+					else if (max_elem_stat == nullptr)
+					{
+						swprintf_s(szTemp + prefixLen, 256 - prefixLen,
+							L"%s[%d - %d]%s",
+							GetColorCode(TextColor::DarkGreen).c_str(),
+							statMin, statMax,
+							GetColorCode(statColor).c_str());
+						wcscat_s(szTemp, 256, pFound + numLen);
+					}
+					else
+					{
+						int maxStatMin = max_elem_stat->dwMin;
+						int maxStatMax = max_elem_stat->dwMax;
+
+						DWORD nMaxRolledValue = 0;
+						StatList* pMaxStatList = D2COMMON_GetStatList(pItem, NULL, 0x40);
+						if (pMaxStatList)
+						{
+							DWORD nMaxStatId = 0;
+							if (nStat == STAT_MINIMUMFIREDAMAGE) nMaxStatId = STAT_MAXIMUMFIREDAMAGE;
+							else if (nStat == STAT_MINIMUMCOLDDAMAGE) nMaxStatId = STAT_MAXIMUMCOLDDAMAGE;
+							else if (nStat == STAT_MINIMUMLIGHTNINGDAMAGE) nMaxStatId = STAT_MAXIMUMLIGHTNINGDAMAGE;
+							else if (nStat == STAT_MINIMUMPOISONDAMAGE) nMaxStatId = STAT_MAXIMUMPOISONDAMAGE;
+							else if (nStat == STAT_MINIMUMMAGICALDAMAGE) nMaxStatId = STAT_MAXIMUMMAGICALDAMAGE;
+							else if (nStat == STAT_MINIMUMDAMAGE) nMaxStatId = STAT_MAXIMUMDAMAGE;
+							else if (nStat == STAT_SECONDARYMINIMUMDAMAGE) nMaxStatId = STAT_SECONDARYMAXIMUMDAMAGE;
+
+							if (nMaxStatId != 0)
+							{
+								nMaxRolledValue = D2COMMON_GetStatValueFromStatList(pMaxStatList, nMaxStatId, 0);
+							}
+						}
+
+						wchar_t szMaxRolledValue[20];
+						swprintf_s(szMaxRolledValue, L"%d", nMaxRolledValue);
+
+						wchar_t* pMaxFound = wcsstr(wOut, szMaxRolledValue);
+						int suffixStart = (pMaxFound && pMaxFound > pFound)
+							? (int)(pMaxFound - wOut) + (int)wcslen(szMaxRolledValue)
+							: prefixLen + numLen;
+
+						if (statMin < statMax && maxStatMin < maxStatMax)
+						{
+							swprintf_s(szTemp + prefixLen, 256 - prefixLen,
+								L"%s[%d - %d to %d - %d]%s",
+								GetColorCode(TextColor::DarkGreen).c_str(),
+								statMin, statMax, maxStatMin, maxStatMax,
+								GetColorCode(statColor).c_str());
+						}
+						else if (statMin < statMax)
+						{
+							swprintf_s(szTemp + prefixLen, 256 - prefixLen,
+								L"%s[%d - %d]%s",
+								GetColorCode(TextColor::DarkGreen).c_str(),
+								statMin, statMax,
+								GetColorCode(statColor).c_str());
+						}
+						else
+						{
+							swprintf_s(szTemp + prefixLen, 256 - prefixLen,
+								L"%s[%d to %d - %d]%s",
+								GetColorCode(TextColor::DarkGreen).c_str(),
+								statMin, maxStatMin, maxStatMax,
+								GetColorCode(statColor).c_str());
+						}
+
+						if (suffixStart < (int)wcslen(wOut))
+						{
+							wcscat_s(szTemp, 256, wOut + suffixStart);
+						}
+					}
+
+					wcscpy_s(wOut, 256, szTemp);
+				}
+				break;
 			}
 
 			if (statMin < statMax || max_elem_stat != nullptr) {
@@ -2655,6 +2868,10 @@ void __stdcall Item::OnPropertyBuild(wchar_t* wOut, int nStat, UnitAny* pItem, i
 	}
 }
 
+#ifdef __cplusplus
+}
+#endif
+
 /*
 	Search mod used in MagicPrefix.txt, UniqueItemsTxt, RunesTxt, etc. (index from Properties.txt) by ItemStatCost.txt stat index
 	@param nStatParam - param column for property (skill id etc)
@@ -2869,25 +3086,21 @@ RunesTxt* GetRunewordTxtById(int rwId)
 
 UnitAny* Item::GetViewUnit()
 {
-	UnitAny* view = (viewingUnit) ? viewingUnit : D2CLIENT_GetPlayerUnit();
-	if (view != NULL && view->dwUnitId == D2CLIENT_GetPlayerUnit()->dwUnitId)
-		return D2CLIENT_GetPlayerUnit();
-
-	return viewingUnit;
+	UnitAny* view = inspecting ? D2CLIENT_FindServerSideUnit(inspectedId, inspectedType) : nullptr;
+	return view && view->pInventory ? view : D2CLIENT_GetPlayerUnit();
 }
 
 UnitAny* Item::GetViewUnitAndDrawBox()
 {
-	UnitAny* view = (viewingUnit) ? viewingUnit : D2CLIENT_GetPlayerUnit();
-	if (view->dwUnitId == D2CLIENT_GetPlayerUnit()->dwUnitId)
-		return D2CLIENT_GetPlayerUnit();
+	UnitAny* view = GetViewUnit();
+	if (!view || view == D2CLIENT_GetPlayerUnit()) return view;
 
 	// Black out the player inventory when inspecting
 	Drawing::Boxhook::Draw(*p_D2CLIENT_PanelOffsetX + 320 + 14, 250, 289, 231, White, Drawing::BTBlack);
-	if (viewingUnit != NULL && viewingUnit->dwType == 0) {
-		Drawing::Texthook::Draw(*p_D2CLIENT_PanelOffsetX + 160 + 320, 300, Drawing::Center, 0, White, "%s", viewingUnit->pPlayerData->szName);
+	if (view->dwType == UNIT_PLAYER && view->pPlayerData) {
+		Drawing::Texthook::Draw(*p_D2CLIENT_PanelOffsetX + 160 + 320, 300, Drawing::Center, 0, White, "%s", view->pPlayerData->szName);
 	}
-	return viewingUnit;
+	return view;
 }
 
 void FixDecimalString(wchar_t* s, int n)
@@ -2912,91 +3125,6 @@ void FixDecimalString(wchar_t* s, int n)
 		if (*p == '.') {        // If all decimals were zeros, remove ".".
 			*p = '\0';
 		}
-	}
-}
-
-void __declspec(naked) ItemName_Interception()
-{
-	__asm {
-		mov ecx, edi
-		mov edx, ebx
-		push[esp + 0x1bec]
-		call Item::ItemNamePatch
-		mov al, [ebp + 0x12a]
-		ret
-	}
-}
-
-
-__declspec(naked) void __fastcall GetProperties_Interception()	// 3rd ItemProp func
-{
-	__asm
-	{
-		push eax
-		call Item::OnProperties
-		add esp, 0x808
-		ret 12
-	}
-}
-
-/*	Wrapper over D2CLIENT.0x2E04B (1.13d)
-	BOOL __userpurge ITEMS_BuildDamagePropertyDesc@<eax>(DamageStats *pStats@<eax>, int nStat, wchar_t *wOut)
-	Function is pretty simple so I decided to rewrite it.
-	@esp-0x20:	pItem
-*/
-void __declspec(naked) GetItemPropertyStringDamage_Interception()	// 1st ItemProp func
-{
-	__asm {
-		push[esp + 8]			// wOut
-		push[esp + 8]			// nStat
-		push eax				// pStats
-		push[esp - 0x20 + 12]	// pItem
-
-		call Item::OnDamagePropertyBuild
-
-		ret 8
-	}
-}
-
-/* Wrapper over D2CLIENT.0x2E06D (1.13d)
-	As far I know this: int __userpurge ITEMS_ParseStats_6FADCE40<eax>(signed __int32 nStat<eax>, wchar_t *wOut<esi>, UnitAny *pItem, StatListEx *pStatList, DWORD nStatParam, DWORD nStatValue, int a7)
-	Warning: wOut is 128 words length only!
-	@ebx the nStat value
-	@edi pStatListEx
-	@esp-0x10 seems to always keep pItem *careful*
-*/
-void __declspec(naked) GetItemPropertyString_Interception()	// 2nd ItemProp func
-{
-	static DWORD rtn = 0; // if something is stupid but works then it's not stupid!
-	__asm
-	{
-		pop rtn
-		// Firstly generate string using old function
-		call D2CLIENT_ParseStats_J
-		push rtn
-
-		push[esp - 4] // preserve nStatParam
-
-		push eax // Store result
-		mov eax, [esp - 0x10 + 8 + 4] // pItem
-		push ecx
-		push edx
-
-		// Then pass the output to our func
-		push[esp + 12] // nStatParam
-		push eax // pItem
-		push ebx // nStat
-		push esi // wOut
-
-		call Item::OnPropertyBuild
-
-		pop edx
-		pop ecx
-		pop eax
-
-		add esp, 4 // clean nStatParam
-
-		ret
 	}
 }
 

@@ -1,6 +1,19 @@
 #include "D2Handlers.h"
 
 
+void __declspec(naked) GameAutomapDraw_Interception()
+{
+   __asm
+   {
+      push eax;
+      call GameAutomapDraw;
+      pop eax;
+      pop edi;
+      pop esi;
+      ret;
+   }
+} 
+
 VOID __declspec(naked) OOGDraw_Interception()
 {
 	__asm
@@ -29,3 +42,4 @@ void __declspec(naked) GameLoop_Interception()
 		ret;
 	}
 }
+
