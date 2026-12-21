@@ -77,23 +77,9 @@ namespace {
     // while the D2Win hook bytes were verified in the changed S14 image.
     constexpr BYTE kGameLoopSite[] = { 0x83, 0xEC, 0x20, 0x89, 0x4C, 0x24, 0x0C };
     constexpr BYTE kOogDrawSite[] = { 0x8B, 0x76, 0x3C, 0x85, 0xF6 };
-    // Share the inventory-name callsite with the Item module so filtered
-    // names are built before adding run-specific lines.
+    // Share the filter's name hook only for localized names. All run-depth
+    // modifiers belong in the PD2 property list, including Tome inscriptions.
     constexpr BYTE kRunNameSite[] = { 0x8A, 0x85, 0x2A, 0x01, 0x00, 0x00 };
-    void __stdcall AppendDepthTooltip(UnitAny* item, wchar_t* out, unsigned capacity);
-    void AddDepthNameLines(UnitAny* item, wchar_t* name, unsigned capacity) {
-        if (capacity > 4096) return;
-        const size_t nameLength = wcsnlen_s(name, capacity);
-        if (nameLength == capacity || capacity - nameLength < 2) return;
-        wchar_t lines[1024] = {};
-        const unsigned available = static_cast<unsigned>(
-            std::min<size_t>(_countof(lines), capacity - nameLength));
-        AppendDepthTooltip(item, lines, available);
-        const size_t lineLength = wcslen(lines);
-        if (!lineLength) return;
-        wmemmove(name + lineLength, name, nameLength + 1);
-        wmemcpy(name, lines, lineLength);
-    }
 
     void __fastcall FixRunConsumableName(wchar_t* name, UnitAny* item, int size) {
         if (!name || !item || item->dwType != UNIT_ITEM || size < 8)
@@ -104,9 +90,6 @@ namespace {
         const char* code = text->szCode;
         const bool normalTome = RoguelikeDepthMagic::TomeIdentity(
             item->pItemData->dwQuality, code);
-        if (!normalTome && **Var_D2CLIENT_SelectedInvItem() == item &&
-            (item->pItemData->dwFlags & ITEM_IDENTIFIED))
-            AddDepthNameLines(item, name, static_cast<unsigned>(size));
         const bool runConsumable =
             (code[0] == 'r' &&
              (!std::memcmp(code, "rpr", 3) || !std::memcmp(code, "rrl", 3))) ||
@@ -122,8 +105,6 @@ namespace {
         const wchar_t* localized = GetTblEntryByIndex(text->wnamestr, TBLOFFSET_STRING);
         if (localized && *localized)
             wcsncpy_s(name, static_cast<size_t>(size < 128 ? size : 128) - 4, localized, _TRUNCATE);
-        if (normalTome && **Var_D2CLIENT_SelectedInvItem() == item)
-            AddDepthNameLines(item, name, static_cast<unsigned>(size));
     }
 
     void __declspec(naked) RunConsumableNameIntercept() {
@@ -203,40 +184,36 @@ namespace {
             MatchesSite("D2Client.dll", 0x626C9, automap, sizeof(automap));
     }
 
-    bool IsBankedTomeTooltipItem(const ItemData* item, const ItemsTxt* base) {
-        return item && base &&
-            RoguelikeDepthMagic::TomeIdentity(item->dwQuality, base->szCode);
-    }
-    void __stdcall AppendDepthTooltip(UnitAny* item, wchar_t* out, unsigned capacity) {
-        if (!item || item->dwType != UNIT_ITEM || !item->pItemData || !out ||
-            !capacity || capacity > 4096) return;
-        size_t length = wcsnlen_s(out, capacity);
-        if (length == capacity) return;
+}
+
+void AppendDepthAffixes(UnitAny* item, wchar_t* out) {
+        constexpr size_t capacity = ITEM_TEXT_SIZE_LIMIT;
+        if (!out || !item || item->dwType != UNIT_ITEM || !item->pItemData) return;
         UnitAny* player = D2CLIENT_GetPlayerUnit();
         const ItemData* data = item->pItemData;
         const bool ownedStorage = player && player->dwType == UNIT_PLAYER &&
             player->pInventory &&
             data->pOwnerInventory == player->pInventory &&
             item->dwMode == ITEM_MODE_INV_STASH_CUBE_STORE;
-        const bool carried = ownedStorage &&
-            data->ItemLocation == STORAGE_INVENTORY;
         const bool inCube = ownedStorage && data->ItemLocation == STORAGE_CUBE;
-        const ItemsTxt* text = carried || inCube ?
+        const ItemsTxt* text = inCube || (ownedStorage && data->ItemLocation == STORAGE_INVENTORY) ?
             D2COMMON_GetItemText(item->dwTxtFileNo) : nullptr;
-        const bool bankedTome = IsBankedTomeTooltipItem(data, text);
-        if (inCube && !bankedTome) return;
-        if (bankedTome) {
-            using namespace RoguelikeDepthMagic;
-            const auto active = ReadTome([item](unsigned stat) {
+        if (text && RoguelikeDepthMagic::TomeIdentity(data->dwQuality, text->szCode)) {
+            const size_t used = wcsnlen_s(out, capacity);
+            if (used == capacity) return;
+            const auto active = RoguelikeDepthMagic::ReadTome([item](unsigned stat) {
                 return D2COMMON_GetUnitStat(item, stat, 0);
             });
-            FormatTomeTooltip(out, capacity, ServerSpawns::TooltipRunDepth(), active);
+            RoguelikeDepthMagic::FormatTomeTooltip(out + used, capacity - used,
+                ServerSpawns::TooltipRunDepth(), active);
             return;
         }
+        if (inCube || !(data->dwFlags & ITEM_IDENTIFIED)) return;
         const bool charm = text && RoguelikeDepthMagic::LegacyCharmCode(text->szCode);
         const unsigned legacyMask = charm ?
             RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
                 item, RoguelikeDepthMagic::kLegacyCharmStatId, 0)) : 0;
+        size_t length = 0;
         unsigned depth = 0;
         bool depthLoaded = false;
         for (const auto& effect : RoguelikeDepthMagic::kEffects) {
@@ -246,11 +223,13 @@ namespace {
             if (!RoguelikeDepthMagic::Matches(effect, data->wPrefix, data->wSuffix) &&
                 !(charmMask & effect.charmBit)) continue;
             if (!depthLoaded) {
+                length = wcsnlen_s(out, capacity);
+                if (length == capacity) return;
                 depth = ServerSpawns::TooltipRunDepth();
                 depthLoaded = true;
             }
             wchar_t line[128];
-            const wchar_t* format = L"+%u%% to %ls (based on run depth)";
+            const wchar_t* format = L"\u00ffc3+%u%% to %ls (based on run depth)";
             const int lineLength = _snwprintf_s(line, _countof(line), _TRUNCATE,
                 format, RoguelikeDepthMagic::Bonus(effect, 1, depth), effect.tooltip);
             if (lineLength < 0 || wcsstr(out, line)) continue;
@@ -264,9 +243,6 @@ namespace {
             out[end + lineLength + 1] = 0;
             length = end + lineLength + 1;
         }
-    }
-
-
 }
 
 bool BH::Startup(HINSTANCE module, VOID* reserved) {

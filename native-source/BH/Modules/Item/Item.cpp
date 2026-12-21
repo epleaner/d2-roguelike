@@ -1479,12 +1479,15 @@ bool ShouldShowIlvl(UnitItemInfo* uInfo)
 static UnitAny* lastItem;
 static DWORD previousFlags;
 
+void AppendDepthAffixes(UnitAny* item, wchar_t* out);
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 __declspec(dllexport)void __stdcall BHOnProperties(wchar_t* wTxt)
 {
 	UnitAny* pItem = *p_D2CLIENT_SelectedInvItem;
+	AppendDepthAffixes(pItem, wTxt);
 	UnitItemInfo uInfo;
 	if (!pItem || pItem->dwType != UNIT_ITEM || CreateUnitItemInfo(&uInfo, pItem)) {
 		return; // unknown item code

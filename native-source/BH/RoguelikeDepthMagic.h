@@ -215,8 +215,8 @@ constexpr DepthValues ScaleBonuses(const DepthCoefficients& counts, unsigned dep
     return target;
 }
 
-// Keep the full descriptions on smaller Tomes. The client shares its limited
-// name buffer with the bonuses, so retry the entire list rather than omit stats.
+// The PD2 property buffer also holds native stats and filter text. Retry
+// the entire list with short labels rather than omit inscriptions.
 inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth,
     const Inscriptions& active) {
     struct Label {

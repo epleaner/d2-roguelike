@@ -185,7 +185,7 @@ If you roll a boss, the other portals disappear. Rerolling that same boss portal
 
 ### Gear and display settings
 
-A bonus marked **based on run depth** previews its current value even in a shop. Equip the item to get the bonus. At depth 3, a ring of Dawn adds 3% Magic Find on top of its other stats. On a crowded Tome, `1% Phys. DR@20` means physical damage reduction starts at depth 20.
+Bonuses marked **based on run depth** appear with the other item properties, below any level requirement. Shops preview the current value. Equip the gear to get the bonus. At depth 3, a ring of Dawn adds 3% Magic Find on top of its other stats. On a crowded Tome, `1% Phys. DR@20` means physical damage reduction starts at depth 20.
 
 Press **8** for advanced stats or **Tab** for the automap (default bindings). In PD2 settings, you can show item levels and stat ranges, hide potions, and keep undiscovered or unowned items visible even when your filter would hide them.
 
@@ -216,6 +216,7 @@ If you have the v0.8.67 launcher or newer, click **Play** to update. For older l
 | --- | --- |
 | Launcher rejects the folder | Select the full Diablo II folder, not `ProjectD2`. Check for Season 14 Patch #2 and use a short path with only ASCII characters. |
 | “Required authenticated map archive differs” | Get the [latest launcher](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe), select the same copy and click **Play**. Starting with v0.8.60, the launcher checks the files inside map archives instead of requiring an exact archive size. |
+| Antivirus flags a download or update | Leave protection on and don’t run or restore the flagged file. Report the antivirus product, detection name, affected filename, version and SHA-256 if available. Redact personal paths. The launcher and mod DLL are unsigned. |
 | Filter link points to your original install | In the copied PD2 launcher, select a filter inside the copy’s `ProjectD2\filters` folder. Leave the original alone. |
 | No entrance after switching characters | Save and exit, quit Diablo II completely, then click **Play** in the launcher and load the character again. |
 | Stuck on resume or unable to target monsters | Update to v0.8.57 or later. Choose **Return to the Abyss** to restart at the same depth on a replacement map. |
