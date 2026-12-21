@@ -78,7 +78,7 @@ class Launcher(tk.Tk):
         try:
             names = ("Python.txt", "PyInstaller.txt", "OpenSSL.txt", "zlib.txt",
                      "StormLib.txt", "StormLib-components.txt", "BH-AGPL.txt", "BH-Apache.txt",
-                     "Native-components.txt", "Portal-art.txt", "DS1-Studio.txt")
+                     "Native-components.txt", "Portal-art.txt", "DS1-Studio.txt", "Signature.txt")
             notices = [(name, (directory / name).read_text(encoding="utf-8")) for name in names]
         except (OSError, UnicodeError, ValueError) as error:
             messagebox.showerror(_TITLE, str(error), parent=self)

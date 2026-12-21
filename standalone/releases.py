@@ -7,9 +7,12 @@ import io
 import json
 import re
 import stat
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
+
+from standalone import release_signature
 
 
 _REPOSITORY = "epleaner/pd2-abyss"
@@ -41,6 +44,7 @@ class Package:
     revision: str
     plan: dict
     dll: bytes
+    proof: dict
 
 
 class _TrustedRedirects(HTTPRedirectHandler):
@@ -115,7 +119,21 @@ def _file(archive: zipfile.ZipFile, name: str, limit: int) -> bytes:
 
 
 def download(release: Release) -> Package:
-    """Download, hash and parse the exact package announced by GitHub."""
+    """Require the publisher and GitHub to agree before parsing any package."""
+    base = f"https://github.com/{_REPOSITORY}/releases/download/{release.version}/"
+    if release.url != base + _ASSET_NAME:
+        raise ValueError("Unexpected release source")
+    try:
+        proof = {
+            "manifest": _read_bounded(base + release_signature.MANIFEST,
+                                      release_signature.MAX_MANIFEST).decode("utf-8"),
+            "signature": _read_bounded(base + release_signature.SIGNATURE, 64).hex(),
+        }
+    except HTTPError as error:
+        raise ValueError("Cannot retrieve the signed release manifest") from error
+    signed = release_signature.verify(proof, release.version)
+    if signed["assets"].get(_ASSET_NAME) != {"bytes": release.size, "sha256": release.sha256}:
+        raise ValueError("GitHub's package digest does not match the signed release")
     raw = _read_bounded(release.url, min(release.size, _MAX_PACKAGE))
     if len(raw) != release.size or hashlib.sha256(raw).hexdigest() != release.sha256:
         raise ValueError("Downloaded package does not match GitHub's release digest")
@@ -143,4 +161,7 @@ def download(release: Release) -> Package:
     plan = json.loads(plan_bytes)
     if not isinstance(plan, dict):
         raise ValueError("Release data plan is invalid")
-    return Package(release.version, manifest["revision"], plan, dll)
+    if (manifest["revision"] != signed["revision"] or
+            expected["BH.dll"]["sha256"] != signed["dll_sha256"]):
+        raise ValueError("Package contents differ from the signed release")
+    return Package(release.version, manifest["revision"], plan, dll, proof)

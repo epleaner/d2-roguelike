@@ -14,7 +14,7 @@ import tempfile
 import uuid
 from urllib.error import URLError
 
-from standalone import mod_data_plan, releases
+from standalone import mod_data_plan, release_signature, releases
 from standalone.releases import Package
 
 
@@ -527,7 +527,8 @@ def _stage_release(folder: Path, transaction: Path, package: Package) -> tuple[d
     _atomic_json(transaction / "new-settings.json", settings)
     state = {"schema_version": 1, "installed": True, "copy": str(folder),
              "version": package.version, "revision": package.revision,
-             "dll_sha256": hashlib.sha256(package.dll).hexdigest(), "files": result["files"]}
+             "dll_sha256": hashlib.sha256(package.dll).hexdigest(), "files": result["files"],
+             "proof": package.proof}
     _atomic_json(transaction / "new-receipt.json", state)
     entries = []
     for index, (name, staged, directory) in enumerate(_TARGETS):
@@ -577,9 +578,14 @@ def install(folder: Path, package: Package) -> dict:
     if package.plan.get("revision", {}).get("revision") != package.revision:
         raise ValueError("Package revision does not match its data plan")
     _verify_x86_dll(package.dll)
+    digest = hashlib.sha256(package.dll).hexdigest()
+    release_signature.verify_install(package.proof, package.version, package.revision, digest)
+    if (before.get("installed") and release_signature.version_number(package.version) <
+            release_signature.version_number(before["version"])):
+        raise ValueError("Refusing to downgrade The Abyss to an older release")
     if (before.get("installed") and before.get("version") == package.version and
-            before.get("revision") == package.revision and
-            before.get("dll_sha256") == hashlib.sha256(package.dll).hexdigest()):
+            before.get("revision") == package.revision and before.get("proof") == package.proof and
+            before.get("dll_sha256") == digest):
         return before
     created_meta = not meta.exists()
     if created_meta:
@@ -697,6 +703,8 @@ def launch(folder: Path, *, wine: bool = False) -> int:
         state = inspect(folder)
         if not state.get("installed"):
             raise ValueError("Install The Abyss before launching")
+        release_signature.verify_install(state.get("proof"), state["version"],
+                                         state["revision"], state["dll_sha256"])
         project = folder / "ProjectD2"
         _require_stopped(project)
         if not (folder / "Save").is_dir():

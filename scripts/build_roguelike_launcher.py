@@ -28,6 +28,7 @@ SOURCE_FILES = (
     "scripts/mod_strings.py", "standalone/install.py", "standalone/launcher.py",
     "standalone/mod_data_plan.py", "standalone/map_recipes.py", "standalone/ds1_reconstruct.py",
     "standalone/title_art.py", "standalone/tome_art.py", "standalone/releases.py",
+    "standalone/release_signature.py", "standalone/requirements.txt", "standalone/licenses/Signature.txt",
     "standalone/assets/abyss-title.dc6",
     "standalone/licenses/Python.txt", "standalone/licenses/PyInstaller.txt",
     "standalone/licenses/DS1-Studio.txt",
@@ -61,6 +62,10 @@ def build(stormlib: Path, artwork: Path, output: Path) -> dict:
         raise RuntimeError("Build with the verified Windows x64 Python 3.12.10 environment")
     if importlib.metadata.version("pyinstaller") != "6.16.0":
         raise RuntimeError("Build with PyInstaller 6.16.0")
+    for pin in (ROOT / "standalone/requirements.txt").read_text().splitlines():
+        name, version = pin.split("==")
+        if importlib.metadata.version(name) != version:
+            raise RuntimeError("Build with " + pin)
     import tkinter
     if tkinter.Tcl().eval("info patchlevel") != "8.6.15":
         raise RuntimeError("Build with the verified Tcl/Tk 8.6.15 runtime")
@@ -82,7 +87,7 @@ def build(stormlib: Path, artwork: Path, output: Path) -> dict:
             env = os.environ.copy()
             env["PYINSTALLER_CONFIG_DIR"] = str(temporary / "config")
             # PyInstaller places the entry-point module at the bundle root.
-            command = [sys.executable, "-m", "PyInstaller", "--onefile", "--windowed",
+            command = [sys.executable, "-m", "PyInstaller", "--onefile", "--windowed", "--noupx",
                        "--name", LAUNCHER_NAME, "--icon", str(assets / "red-portal.ico"),
                        "--paths", str(ROOT), "--paths", str(ROOT / "scripts"),
                        "--add-binary", str(stormlib) + ";.",

@@ -121,7 +121,7 @@ using namespace Drawing;
 
 // Construct only after the client has been checked. Abyss owns the name
 // callsite; S14 calls the three property exports directly.
-static void SetDisplayPatches(bool install) {
+bool Item::SetDisplayPatches(bool install) {
 	static Patch viewInvPatch1(Call, D2CLIENT, { 0x953E2, 0x997B2 }, (int)ViewInventoryPatch1_ASM, 6);
 	static Patch viewInvPatch2(Call, D2CLIENT, { 0x94AB4, 0x98E84 }, (int)ViewInventoryPatch2_ASM, 6);
 	static Patch viewInvPatch3(Call, D2CLIENT, { 0x93A6F, 0x97E3F }, (int)ViewInventoryPatch3_ASM, 5);
@@ -138,17 +138,19 @@ static void SetDisplayPatches(bool install) {
 	static Patch oldGroundIntercept(Call, D2CLIENT, { 0xAE108 }, (int)GetItemFromPacket_OldGround, 5);
 	static Patch putInContainerIntercept(Call, D2CLIENT, { 0xAE117 }, (int)D2CLIENT_ItemPacketBuildAction4_PutInContainer_INTERCEPT_STUB, 5);
 
+	bool ok = true;
 	for (auto* patch : {&viewInvPatch1, &viewInvPatch2, &viewInvPatch3,
 		&permShowItems1, &permShowItems2, &permShowItems3, &permShowItems4, &permShowItems5,
 		&itemDropSoundIntercept1, &newGroundIntercept, &oldGroundIntercept, &dropToGroundIntercept, &putInContainerIntercept}) {
-		if (install) patch->Install();
-		else patch->Remove();
+		if (install) {
+			if (!patch->Install()) return false;
+		} else if (!patch->Remove()) ok = false;
 	}
+	return ok;
 }
 
 void Item::OnLoad() {
 	LoadConfig();
-	SetDisplayPatches(true);
 	DrawSettings();
 }
 
@@ -779,7 +781,6 @@ void Item::ChangeFilterLevels(int newLevel) {
 }
 
 void Item::OnUnload() {
-	SetDisplayPatches(false);
 	Inspect(nullptr);
 	ItemDisplay::UninitializeItemRules();
 }

@@ -1475,7 +1475,9 @@ bool InstallChoiceNames(std::string& error) {
         HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
             THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, entry.th32ThreadID);
         if (!thread) { ok = false; break; }
-        if (DetourUpdateThread(thread) != NO_ERROR) { CloseHandle(thread); ok = false; break; }
+        if (GetProcessIdOfThread(thread) != process || DetourUpdateThread(thread) != NO_ERROR) {
+            CloseHandle(thread); ok = false; break;
+        }
         threads[used++] = thread;
     } while (Thread32Next(snapshot, &entry));
     const DWORD endError = GetLastError();
@@ -4176,7 +4178,9 @@ bool InstallArenaActLookup(std::string& error) {
         HANDLE handle = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
             THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, thread.th32ThreadID);
         if (!handle) { ok = false; break; }
-        if (DetourUpdateThread(handle) != NO_ERROR) { CloseHandle(handle); ok = false; break; }
+        if (GetProcessIdOfThread(handle) != process || DetourUpdateThread(handle) != NO_ERROR) {
+            CloseHandle(handle); ok = false; break;
+        }
         threads[used++] = handle;
     } while (Thread32Next(snapshot, &thread));
     const DWORD endError = GetLastError();

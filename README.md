@@ -23,7 +23,7 @@ Requires Windows, classic Diablo II: Lord of Destruction and [Project Diablo 2](
 3. Run the launcher, select the copied Diablo II folder and click **Play**. The first install requires internet access.
 4. Choose **Single Player**. In the Rogue Encampment, click **Enter the Abyss**.
 
-Windows may warn you because the launcher is unsigned. If you already play The Abyss, [back up your run before updating](#updates-and-troubleshooting).
+Windows may warn you because the launcher and game DLL don’t have Windows publisher certificates. The launcher verifies a separate digital signature on mod updates. If you already play The Abyss, [back up your run before updating](#updates-and-troubleshooting).
 
 **Lutris and Wine (experimental).** Download the latest `The-Abyss.exe` even if you already have the mod. Play updates the mod, not the launcher. Run it in the same 64-bit Wine prefix as PD2, with 32-bit game support. Use a short ASCII path such as `C:\Games\Abyss`. Close the game in every prefix first: the launcher cannot see processes in another prefix.
 
@@ -212,7 +212,11 @@ Still missing an item? Try **Show All Items** or temporarily disable the filter.
 - The entire `Save` folder
 - `ProjectD2\roguelike-route-<name>.json` for each character
 
-If you have the v0.8.67 launcher or newer, click **Play** to update. For older launchers, replace the executable with the [latest download](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe) so it can install the updated Harem maps. Select the same copy and click **Play**. Play checks for mod updates but doesn’t replace the launcher itself.
+**If your launcher predates v0.8.72, replace it with the [latest download](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe).** Play updates the mod, not the launcher. Select the same copy and click **Play** with internet access once. After that, the new launcher checks the saved signature and game DLL even when you’re offline.
+
+Each [release](https://github.com/epleaner/pd2-abyss/releases/latest) includes [SHA-256 checksums](https://github.com/epleaner/pd2-abyss/releases/latest/download/SHA256SUMS) and a [Microsoft Defender scan report](https://github.com/epleaner/pd2-abyss/releases/latest/download/defender-scan.json). Before running the launcher, compare `Get-FileHash .\The-Abyss.exe -Algorithm SHA256` in PowerShell with the matching checksum. A clean scan can’t guarantee that another antivirus or a runtime check won’t flag the mod.
+
+The Ed25519 signature in `release-manifest.json.sig` covers `release-manifest.json`, including the checksums and scan report hashes. The launcher checks the mod archive against both the signed manifest and GitHub. The [verification key](standalone/release_signature.py) is built into the launcher. If verification fails, don’t disable protection or use an older launcher.
 
 | Problem | What to do |
 | --- | --- |

@@ -776,7 +776,9 @@ bool InstallNaturalHook(std::string& error) {
         HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
             THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, entry.th32ThreadID);
         if (!thread) { ok = false; break; }
-        if (DetourUpdateThread(thread) != NO_ERROR) { CloseHandle(thread); ok = false; break; }
+        if (GetProcessIdOfThread(thread) != process || DetourUpdateThread(thread) != NO_ERROR) {
+            CloseHandle(thread); ok = false; break;
+        }
         threads[used++] = thread;
     } while (Thread32Next(snapshot, &entry));
     const DWORD endError = GetLastError();

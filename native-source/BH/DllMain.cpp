@@ -1,5 +1,4 @@
 #include "BH.h"
-#include "McpServer.h"
 #include <Windows.h>
 
 namespace {
@@ -9,16 +8,11 @@ namespace {
     }
 }
 
-BOOL WINAPI DllMain(HMODULE instance, DWORD reason, VOID* reserved) {
+BOOL WINAPI DllMain(HMODULE instance, DWORD reason, VOID*) {
     if (reason == DLL_PROCESS_ATTACH) {
         HANDLE thread = CreateThread(nullptr, 0, InitializeLab, instance, 0, nullptr);
         if (!thread) return FALSE;
         CloseHandle(thread);
-    }
-    if (reason == DLL_PROCESS_DETACH && reserved) {
-        // Process termination: do not join HTTP workers under loader lock.
-        // Release the C++ thread handle before CRT static destruction.
-        McpServer::AbandonOnProcessExit();
     }
     return TRUE;
 }

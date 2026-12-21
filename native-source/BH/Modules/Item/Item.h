@@ -59,6 +59,7 @@ class Item : public Module {
 private:
 	Drawing::UITab* settingsTab;
 public:
+	static bool SetDisplayPatches(bool install);
 	static void Inspect(UnitAny* unit);
 	void OnGameExit() override { Inspect(nullptr); }
 	vector<string> ItemFilterNames;

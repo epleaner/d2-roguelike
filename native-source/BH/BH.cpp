@@ -6,7 +6,6 @@
 #include "D2Ptrs.h"
 #include "GameCallQueue.h"
 #include "LabProfile.h"
-#include "McpServer.h"
 #include "ObservationTelemetry.h"
 #include "CombatTelemetry.h"
 #include "RoguelikeDepthMagic.h"
@@ -149,6 +148,13 @@ namespace {
 
     Patch* automapDraw = nullptr;
 
+    bool RemoveEnginePatches() {
+        bool ok = true;
+        for (auto* patch : {normalTomeAffix, imbuePanelDraw, runConsumableName, BH::oogDraw, gameLoop})
+            if (!patch->Remove()) ok = false;
+        return ok;
+    }
+
     // S14 Patch 2: reject a different UI patch set before installing any hooks.
     bool ItemSitesMatch() {
         const DWORD labels = reinterpret_cast<DWORD>(GetModuleHandleA("D2Client.dll")) + 0xFADB4;
@@ -259,7 +265,7 @@ bool BH::Startup(HINSTANCE module, VOID* reserved) {
     // Defer startup out of DllMain's loader lock. The game may still be loading
     // the DLLs when our bootstrap thread first runs; fail closed after 30 sec.
     constexpr const char* requiredModules[] = {
-        "D2Client.dll", "D2Common.dll", "D2Win.dll", "D2Launch.dll",
+        "D2Client.dll", "D2Common.dll", "D2Game.dll", "D2Net.dll", "D2Win.dll", "D2Launch.dll",
         "D2Gfx.dll", "D2Lang.dll", "ProjectDiablo.dll"
     };
     for (int attempt = 0; attempt < 300; ++attempt) {
@@ -271,7 +277,7 @@ bool BH::Startup(HINSTANCE module, VOID* reserved) {
     }
 
     std::string error;
-    if (!LabProfile::LoadAndVerify(error)) {
+    if (!LabProfile::LoadAndVerify(error) || !LabProfile::VerifyServer(error)) {
         OutputDebugStringA(("Native lab refused startup: " + error + "\n").c_str());
         return false;
     }
@@ -345,17 +351,21 @@ void BH::Initialize() {
         !normalTomeAffix->Install() ||
         !InstalledAt("D2Game.dll", 0x10561,
                      reinterpret_cast<const void*>(NormalTomeAffixIntercept), sizeof(kTomeAffixSite))) {
-        normalTomeAffix->Remove();
-        imbuePanelDraw->Remove();
-        runConsumableName->Remove();
-        oogDraw->Remove();
-        gameLoop->Remove();
+        RemoveEnginePatches();
         startupApproved = false;
         OutputDebugStringA("Native lab could not install checked engine hooks\n");
         return;
     }
     moduleManager->LoadModules();
-    automapDraw->Install();
+    if (!Item::SetDisplayPatches(true) || !automapDraw->Install()) {
+        automapDraw->Remove();
+        Item::SetDisplayPatches(false);
+        moduleManager->UnloadModules();
+        RemoveEnginePatches();
+        startupApproved = false;
+        OutputDebugStringA("Native lab could not install checked display hooks\n");
+        return;
+    }
     initialized = true;
 }
 
@@ -364,20 +374,17 @@ bool BH::Shutdown() {
     // Only an explicit call outside loader lock may perform this shutdown.
     if (OldWNDPROC && reinterpret_cast<WNDPROC>(GetWindowLongPtr(D2GFX_GetHwnd(), GWLP_WNDPROC)) == GameWindowEvent)
         SetWindowLongPtr(D2GFX_GetHwnd(), GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(OldWNDPROC));
-    automapDraw->Remove();
+    bool ok = automapDraw->Remove();
+    if (!Item::SetDisplayPatches(false)) ok = false;
     moduleManager->UnloadModules();
     CombatTelemetry::Shutdown();
     ObservationTelemetry::Invalidate();
     GameCallQueue::Shutdown();
-    if (oogDraw) oogDraw->Remove();
     RoguelikeImbuePanel::Shutdown();
-    if (imbuePanelDraw) imbuePanelDraw->Remove();
-    if (normalTomeAffix) normalTomeAffix->Remove();
-    if (runConsumableName) runConsumableName->Remove();
-    if (gameLoop) gameLoop->Remove();
+    if (!RemoveEnginePatches()) ok = false;
     startupApproved = false;
     initialized = false;
-    return true;
+    return ok;
 }
 
 namespace {

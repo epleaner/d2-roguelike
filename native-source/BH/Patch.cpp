@@ -33,25 +33,21 @@ int Patch::GetDllOffset(Dll dll, int offset) {
 	return ((DWORD)hModule) + offset;
 }
 
-bool Patch::WriteBytes(int address, int len, BYTE* bytes) {
-	DWORD dwOld;
-
-	if(!VirtualProtect((void*)address, len, PAGE_READWRITE, &dwOld))
-		return FALSE;
-
-	::memcpy((void*)address, bytes, len);
-	return !!VirtualProtect((void*)address, len, dwOld, &dwOld);
+bool Patch::WriteBytes(const BYTE* bytes) {
+	DWORD previous;
+	if (!VirtualProtect(site, length, PAGE_EXECUTE_READWRITE, &previous))
+		return false;
+	// Preserve the first protection if rollback finds the page still writable.
+	if (!originalProtection) originalProtection = previous;
+	const bool copied = memcpy_s(site, length, bytes, length) == 0;
+	const bool restored = VirtualProtect(site, length, originalProtection, &previous) != FALSE;
+	const bool flushed = FlushInstructionCache(GetCurrentProcess(), site, length) != FALSE;
+	return copied && restored && flushed;
 }
 
 bool Patch::Install() {
-
-	//Check if we have already installed this patch.
-	if (IsInstalled())
-		return true;
-
-	//Initalize variables for the exactly commands we are injecting.
-	BYTE* code = new BYTE[length];
-	DWORD protect;
+	if (IsInstalled()) return true;
+	if (originalProtection) return false; // Incomplete rollback: preserve oldCode.
 
 	// Select an offset based on D2 version
 	int offset = *(&offsets._113c + D2Version::GetGameVersionID());
@@ -59,11 +55,18 @@ bool Patch::Install() {
 	//Get the proper address that we are patching
 	int address = GetDllOffset(dll, offset);
 
-	//Read the old code to allow proper patch removal
-	ReadProcessMemory(GetCurrentProcess(), (void*)address, oldCode, length, NULL);
-	
-	//Set the code with all NOPs by default
-	memset(code, 0x90, length);
+	// VirtualProtect reports only the first page's protection.
+	site = reinterpret_cast<void*>(address);
+	MEMORY_BASIC_INFORMATION region{};
+	if (!site || !VirtualQuery(site, &region, sizeof(region))) return false;
+	const SIZE_T position = reinterpret_cast<SIZE_T>(site) - reinterpret_cast<SIZE_T>(region.BaseAddress);
+	const SIZE_T size = static_cast<SIZE_T>(length);
+	SIZE_T read = 0;
+	if (size > region.RegionSize - position ||
+		!ReadProcessMemory(GetCurrentProcess(), site, oldCode, size, &read) || read != size)
+		return false;
+
+	std::vector<BYTE> code(size, 0x90);
 
 	if (type != NOP) {
 		//Set the opcode
@@ -77,36 +80,21 @@ bool Patch::Install() {
 		}
 	}
 
-	//Write the patch in
-	VirtualProtect((VOID*)address, length, PAGE_EXECUTE_READWRITE, &protect);
-	memcpy_s((VOID*)address, length, code, length);
-	VirtualProtect((VOID*)address, length, protect, &protect);
-
-
-	//Set that we successfully patched
+	if (!WriteBytes(code.data())) {
+		Remove();
+		return false;
+	}
 	injected = true;
-
 	return true;
 }
 
 bool Patch::Remove() {
-	if (!IsInstalled())
-		return true;
-
-	// Select an offset based on D2 version
-	int offset = *(&offsets._113c + D2Version::GetGameVersionID());
-
-	//Get the proper address
-	int address = GetDllOffset(dll, offset);
-	DWORD protect;
-
-	//Revert to the previous code
-	VirtualProtect((VOID*)address, length, PAGE_EXECUTE_READWRITE, &protect);
-	memcpy_s((VOID*)address, length, oldCode, length);
-	VirtualProtect((VOID*)address, length, protect, &protect);
-
-
+	if (!originalProtection) return true;
 	injected = false;
-
+	if (!WriteBytes(oldCode)) {
+		OutputDebugStringA("Native lab could not restore patch bytes, protection or instruction cache\n");
+		return false;
+	}
+	originalProtection = 0;
 	return true;
 }

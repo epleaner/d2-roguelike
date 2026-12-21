@@ -22,6 +22,9 @@ class Patch {
 		int length, function;
 		BYTE* oldCode;
 		bool injected;
+		void* site = nullptr;
+		DWORD originalProtection = 0;
+		bool WriteBytes(const BYTE* bytes);
 	public:
 		Patch(PatchType type, Dll dll, Offsets offsets, int function, int length);
 
@@ -31,5 +34,4 @@ class Patch {
 		bool IsInstalled() { return injected; };
 
 		static int GetDllOffset(Dll dll, int offset);
-		static bool WriteBytes(int address, int len, BYTE* bytes);
 };
