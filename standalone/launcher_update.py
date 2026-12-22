@@ -12,7 +12,7 @@ import time
 
 from standalone import releases
 
-VERSION = 'v0.8.77'
+VERSION = 'v0.8.78'
 
 
 def _digest(path: Path) -> str:
@@ -42,12 +42,12 @@ def _cleanup(executable: Path) -> None:
         pass  # A locked backup must not block Play or the next check.
 
 
-def check() -> Update | None:
+def check() -> tuple[releases.Release, Update | None]:
     executable = Path(sys.executable)
     _cleanup(executable)
     digest = _digest(executable)
-    release = releases.launcher_update(VERSION, digest)
-    return Update(release, executable, digest) if release else None
+    mod, release = releases.available_updates(VERSION, digest)
+    return mod, Update(release, executable, digest) if release else None
 
 
 @dataclass(frozen=True)

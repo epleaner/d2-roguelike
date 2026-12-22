@@ -38,6 +38,10 @@ class Release:
     sha256: str
     size: int
 
+    def newer_than(self, installed: str | None) -> bool:
+        return (installed is not None and release_signature.version_number(self.version)
+                > release_signature.version_number(installed))
+
 
 @dataclass(frozen=True)
 class Package:
@@ -77,10 +81,10 @@ def _read_bounded(url: str, limit: int) -> bytes:
 
 
 def latest() -> Release:
-    return _latest_asset(_ASSET_NAME)
+    return _asset(_latest_release(), _ASSET_NAME)
 
 
-def _latest_asset(name: str) -> Release:
+def _latest_release() -> dict:
     try:
         payload = json.loads(_read_bounded(_LATEST, _MAX_API))
     except (json.JSONDecodeError, UnicodeDecodeError) as error:
@@ -93,7 +97,12 @@ def _latest_asset(name: str) -> Release:
     assets = payload.get("assets")
     if not isinstance(assets, list):
         raise ValueError("Release has no asset list")
-    matches = [asset for asset in assets if isinstance(asset, dict) and asset.get("name") == name]
+    return payload
+
+
+def _asset(payload: dict, name: str) -> Release:
+    version = payload["tag_name"]
+    matches = [asset for asset in payload["assets"] if isinstance(asset, dict) and asset.get("name") == name]
     if len(matches) != 1 or matches[0].get("state") != "uploaded":
         raise ValueError(f"Release does not contain one complete {name}")
     asset = matches[0]
@@ -122,12 +131,14 @@ def _file(archive: zipfile.ZipFile, name: str, limit: int) -> bytes:
     return data
 
 
-def launcher_update(current: str, digest: str) -> Release | None:
-    candidate = _latest_asset(_LAUNCHER)
-    if (release_signature.version_number(candidate.version) > release_signature.version_number(current)
-            and candidate.sha256 != digest):
-        return candidate
-    return None
+def available_updates(current: str, digest: str) -> tuple[Release, Release | None]:
+    """Resolve both downloads from one stable release, even on mod-only releases."""
+    payload = _latest_release()
+    mod = _asset(payload, _ASSET_NAME)
+    launcher = _asset(payload, _LAUNCHER)
+    if launcher.newer_than(current) and launcher.sha256 != digest:
+        return mod, launcher
+    return mod, None
 
 
 def download_launcher(release: Release) -> bytes:

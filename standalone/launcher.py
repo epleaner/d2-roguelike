@@ -8,7 +8,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from standalone import install, launcher_update
+from standalone import install, launcher_update, releases
 
 _TITLE = "The Abyss"
 
@@ -22,6 +22,8 @@ class Launcher(tk.Tk):
         self.folder = tk.StringVar()
         self.status = tk.StringVar()
         self.version_check = None
+        self.installed = None
+        self.latest_mod = None
         self.events = queue.Queue()
         self.busy = False
         assets = Path(__file__).resolve().parent / "assets"
@@ -88,15 +90,21 @@ class Launcher(tk.Tk):
                                      anchor="w", justify="left", wraplength=width - 64, padx=32)
         if self.status.get():
             self.status_label.pack(fill="x", pady=(0, 16))
+
+        def update_row(text, command):
+            row = tk.Frame(self, bg=base, padx=32)
+            button = ttk.Button(row, text=text, command=command)
+            button.pack(side="right")
+            self.controls += (button,)
+            label = tk.Label(row, font=strong, bg=base, fg=gold)
+            label.pack(side="left")
+            return row, label
+
+        self.mod_row, self.mod_label = update_row("Update mod", self._update_mod)
+        self.launcher_row, self.launcher_label = update_row("Update launcher", self._update)
         self.folder.trace_add("write", self._refresh_version)
         self._initial_paths()
         if getattr(sys, "frozen", False):
-            self.notice = tk.Frame(self, bg=base, padx=32, pady=12)
-            self.update_button = ttk.Button(self.notice, text="Update launcher", command=self._update)
-            self.update_button.pack(side="right")
-            self.controls += (self.update_button,)
-            self.update_label = tk.Label(self.notice, font=strong, bg=base, fg=gold)
-            self.update_label.pack(side="left")
             self._worker(launcher_update.check, self._checked)
         self.after(100, self._deliver)
 
@@ -105,6 +113,8 @@ class Launcher(tk.Tk):
             self.after_cancel(self.version_check)
             self.version_check = None
         self.show_version("")
+        self.installed = None
+        self.mod_row.pack_forget()
         selected = self.folder.get().strip()
         if not selected or selected.startswith(("\\\\", "//")):
             return
@@ -115,22 +125,38 @@ class Launcher(tk.Tk):
                     self.show_version("Mod version unavailable")
                 else:
                     self.show_version(f"Installed mod: {version}" if version else "Mod not installed")
+                    self.installed = version
+                    self._show_mod_update()
 
         request = self.after(250, self._worker, lambda: install.installed_version(Path(selected)), display)
         self.version_check = request
 
-    def _checked(self, update, error):
+    def _checked(self, result, error):
         if error:
             self.title(self.title() + " — Update check unavailable")
-        elif update:
-            self.update = update
-            self.update_label.configure(text=f"Launcher {update.release.version} is available.")
-            self.notice.pack(fill="x")
+            return
+        self.latest_mod, self.launcher_offer = result
+        if self.launcher_offer:
+            self.launcher_label.configure(text=f"Launcher {self.launcher_offer.release.version} is available.")
+            self.launcher_row.pack(fill="x", pady=(0, 16))
+        self._show_mod_update()
+
+    def _show_mod_update(self):
+        if self.latest_mod and self.latest_mod.newer_than(self.installed):
+            self.mod_label.configure(text=f"Mod {self.latest_mod.version} is available.")
+            self.mod_row.pack(fill="x", pady=(0, 16), before=self.launcher_row if self.launcher_offer else None)
+
+    def _update_mod(self):
+        folder = self._path()
+        release = self.latest_mod
+        self._run(f"Updating The Abyss to {release.version}…",
+                  lambda: install.install(folder, releases.download(release)),
+                  lambda state: self.status.set(f"Mod updated to {state['version']}."))
 
     def _update(self):
         folder = self.folder.get()
         self._run("Verifying the new launcher before restarting…",
-                  lambda: self.update.restart(folder), lambda _: self.quit())
+                  lambda: self.launcher_offer.restart(folder), lambda _: self.quit())
 
     def _initial_paths(self):
         if selected := launcher_update.previous_selection():

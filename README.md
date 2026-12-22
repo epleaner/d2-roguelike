@@ -28,7 +28,7 @@ To update, close the game, select the same copy in the launcher and click **Play
 
 Using a launcher older than v0.8.76? Replace it once with the download above. The launcher now checks for updates when it opens. Click **Update launcher** when offered to install the new version and restart the launcher.
 
-**Installed mod** shows the version in the selected folder. The launcher version appears in the title bar.
+**Installed mod** shows the version in the selected folder. If a newer version is available, you’ll see it next to **Update mod**. Click it to update without starting the game. The launcher version appears in the title bar.
 
 [Set up a loot filter](#loot-filters)
 
