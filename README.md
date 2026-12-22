@@ -14,18 +14,31 @@ A single-player roguelike for Project Diablo 2. Each map ends with a choice of p
 
 ## Install
 
-Requires Windows, classic Diablo II: Lord of Destruction and [Project Diablo 2](https://www.projectdiablo2.com/download) **Season 14 Patch #2**. Diablo II: Resurrected won’t work.
+Requires Windows and [Project Diablo 2](https://www.projectdiablo2.com/download) Season 14 Patch #2.
 
-**Use a separate copy for Single Player.** The mod still lets you connect to PD2 Online. Doing so puts your account at risk.
+**Single Player only.** Connecting to PD2 Online with the mod installed puts your account at risk.
 
-1. Close Diablo II. Copy the entire game folder, including `ProjectD2`.
-2. Download [The-Abyss.exe](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe) and put it next to `ProjectD2` in the copy.
-3. Run the launcher, select the copied Diablo II folder and click **Play**. The first install requires internet access.
-4. Choose **Single Player**. In the Rogue Encampment, click **Enter the Abyss**.
+[Download The-Abyss.exe](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe)
 
-Windows may warn you because the launcher and game DLL don’t have Windows publisher certificates. The launcher verifies a separate digital signature on mod updates. Already playing? See [how to update](#updates-and-troubleshooting).
+1. Close the game and copy the entire Diablo II folder, including `ProjectD2`.
+2. Put the launcher in the copy, next to `ProjectD2`.
+3. Run the launcher, select the copy and click **Play**. The first install requires internet access.
 
-**Lutris and Wine (experimental).** Download the latest `The-Abyss.exe` even if you already have the mod. Play updates the mod, not the launcher. Run it in the same 64-bit Wine prefix as PD2, with 32-bit game support. Use a short ASCII path such as `C:\Games\Abyss`. Close the game in every prefix first: the launcher cannot see processes in another prefix.
+To update, close the game, select the same copy in the launcher and click **Play** while online. Updates leave your saves and run progress intact. [Release notes](https://github.com/epleaner/pd2-abyss/releases/latest)
+
+Using a launcher older than v0.8.76? Replace it once with the download above. The launcher now checks for updates when it opens. Click **Update launcher** when offered to install the new version and restart the launcher.
+
+[Set up a loot filter](#loot-filters)
+
+Windows may warn you because the launcher has no Windows publisher certificate. The launcher verifies signed mod and launcher updates. [Checksums](https://github.com/epleaner/pd2-abyss/releases/latest/download/SHA256SUMS) · [Defender scan](https://github.com/epleaner/pd2-abyss/releases/latest/download/defender-scan.json)
+
+Using Lutris or Wine? Choose **Play in Wine**. Read the [Wine setup notes](#wine-setup-notes) before enabling Windows 7 mode. Linux support is experimental.
+
+Seeing “Required authenticated map archive differs”? Replace the old launcher with the download above, select the same copy and click **Play**. The new launcher checks the files inside map archives instead of requiring an exact archive size.
+
+### Wine setup notes
+
+Run the launcher in the same 64-bit Wine prefix as PD2, with 32-bit game support. Use a short ASCII path such as `C:\Games\Abyss`. Close the game in every prefix first: the launcher cannot see processes in another prefix.
 
 Choose **Play in Wine** to start with sound enabled. The window maximizes after the intro. If prompted, confirm Windows 7 mode. This setting applies to every `Game.exe` in that prefix, not to the launcher or the entire prefix. To undo it, open **winecfg → Applications**, select `Game.exe` and restore the previous Windows version. Regular **Play** keeps the standard graphics and sound options but does not reset Wine settings.
 
@@ -217,7 +230,7 @@ Still missing an item? Try **Show All Items** or temporarily disable the filter.
 
 Close Diablo II, select the same game copy in the launcher and click **Play** while online. The updater leaves your character saves and run files untouched.
 
-**If your launcher predates v0.8.73, replace it with the [latest download](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe) first.** Play updates the mod, not the launcher. To get the new dark background, download the launcher again. After the first online update, the launcher checks the saved signature and game DLL even when you’re offline.
+For launcher updates, follow the [Install instructions](#install). After the first online update, the launcher checks the saved signature and game DLL even when you’re offline.
 
 Each [release](https://github.com/epleaner/pd2-abyss/releases/latest) includes [SHA-256 checksums](https://github.com/epleaner/pd2-abyss/releases/latest/download/SHA256SUMS) and a [Microsoft Defender scan report](https://github.com/epleaner/pd2-abyss/releases/latest/download/defender-scan.json). Before running the launcher, compare `Get-FileHash .\The-Abyss.exe -Algorithm SHA256` in PowerShell with the matching checksum. A clean scan can’t guarantee that another antivirus or a runtime check won’t flag the mod.
 

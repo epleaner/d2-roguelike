@@ -18,6 +18,7 @@ from standalone import release_signature
 _REPOSITORY = "epleaner/pd2-abyss"
 _LATEST = f"https://api.github.com/repos/{_REPOSITORY}/releases/latest"
 _ASSET_NAME = "roguelike-mod.zip"
+_LAUNCHER = "The-Abyss.exe"
 _ALLOWED_HOSTS = frozenset({"api.github.com", "github.com", "release-assets.githubusercontent.com",
                             "objects.githubusercontent.com", "github-releases.githubusercontent.com"})
 _TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -76,7 +77,10 @@ def _read_bounded(url: str, limit: int) -> bytes:
 
 
 def latest() -> Release:
-    """Resolve the one published mod package from the fixed public repository."""
+    return _latest_asset(_ASSET_NAME)
+
+
+def _latest_asset(name: str) -> Release:
     try:
         payload = json.loads(_read_bounded(_LATEST, _MAX_API))
     except (json.JSONDecodeError, UnicodeDecodeError) as error:
@@ -89,14 +93,14 @@ def latest() -> Release:
     assets = payload.get("assets")
     if not isinstance(assets, list):
         raise ValueError("Release has no asset list")
-    matches = [asset for asset in assets if isinstance(asset, dict) and asset.get("name") == _ASSET_NAME]
+    matches = [asset for asset in assets if isinstance(asset, dict) and asset.get("name") == name]
     if len(matches) != 1 or matches[0].get("state") != "uploaded":
-        raise ValueError("Release does not contain one complete mod package")
+        raise ValueError(f"Release does not contain one complete {name}")
     asset = matches[0]
     digest = asset.get("digest")
     size = asset.get("size")
     url = asset.get("browser_download_url")
-    expected_url = f"https://github.com/{_REPOSITORY}/releases/download/{version}/{_ASSET_NAME}"
+    expected_url = f"https://github.com/{_REPOSITORY}/releases/download/{version}/{name}"
     if (not isinstance(digest, str) or not digest.startswith("sha256:") or
             not _SHA256.fullmatch(digest[7:]) or type(size) is not int or
             not 0 < size <= _MAX_PACKAGE or url != expected_url):
@@ -118,10 +122,23 @@ def _file(archive: zipfile.ZipFile, name: str, limit: int) -> bytes:
     return data
 
 
-def download(release: Release) -> Package:
-    """Require the publisher and GitHub to agree before parsing any package."""
+def launcher_update(current: str, digest: str) -> Release | None:
+    candidate = _latest_asset(_LAUNCHER)
+    if (release_signature.version_number(candidate.version) > release_signature.version_number(current)
+            and candidate.sha256 != digest):
+        return candidate
+    return None
+
+
+def download_launcher(release: Release) -> bytes:
+    return _verified_asset(release, _LAUNCHER)[0]
+
+
+def _verified_asset(release: Release, name: str) -> tuple[bytes, dict, dict]:
+    """Require the publisher and GitHub to agree before using either asset."""
+    release_signature.version_number(release.version)
     base = f"https://github.com/{_REPOSITORY}/releases/download/{release.version}/"
-    if release.url != base + _ASSET_NAME:
+    if release.url != base + name:
         raise ValueError("Unexpected release source")
     try:
         proof = {
@@ -132,11 +149,16 @@ def download(release: Release) -> Package:
     except HTTPError as error:
         raise ValueError("Cannot retrieve the signed release manifest") from error
     signed = release_signature.verify(proof, release.version)
-    if signed["assets"].get(_ASSET_NAME) != {"bytes": release.size, "sha256": release.sha256}:
+    if signed["assets"].get(name) != {"bytes": release.size, "sha256": release.sha256}:
         raise ValueError("GitHub's package digest does not match the signed release")
     raw = _read_bounded(release.url, min(release.size, _MAX_PACKAGE))
     if len(raw) != release.size or hashlib.sha256(raw).hexdigest() != release.sha256:
         raise ValueError("Downloaded package does not match GitHub's release digest")
+    return raw, signed, proof
+
+
+def download(release: Release) -> Package:
+    raw, signed, proof = _verified_asset(release, _ASSET_NAME)
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         if sorted(archive.namelist()) != ["BH.dll", "data-plan.json", "manifest.json"]:
             raise ValueError("Release package has unexpected or duplicate members")

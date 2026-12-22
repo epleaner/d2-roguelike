@@ -8,7 +8,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from standalone import install
+from standalone import install, launcher_update
 
 _TITLE = "The Abyss"
 
@@ -16,7 +16,7 @@ _TITLE = "The Abyss"
 class Launcher(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title(_TITLE)
+        self.title(f"{_TITLE} — Launcher {launcher_update.VERSION}")
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.folder = tk.StringVar()
@@ -85,9 +85,33 @@ class Launcher(tk.Tk):
         tk.Label(self, textvariable=self.status, font=body, bg=base, fg="#e6daca",
                  anchor="w", justify="left", wraplength=width - 64, padx=32, pady=18).pack(fill="x")
         self._initial_paths()
+        if getattr(sys, "frozen", False):
+            self.notice = tk.Frame(self, bg=base, padx=32, pady=12)
+            self.update_button = ttk.Button(self.notice, text="Update launcher", command=self._update)
+            self.update_button.pack(side="right")
+            self.controls += (self.update_button,)
+            self.update_label = tk.Label(self.notice, font=strong, bg=base, fg=gold)
+            self.update_label.pack(side="left")
+            self._worker(launcher_update.check, self._checked)
         self.after(100, self._deliver)
 
+    def _checked(self, update, error):
+        if error:
+            self.title(self.title() + " — Update check unavailable")
+        elif update:
+            self.update = update
+            self.update_label.configure(text=f"Launcher {update.release.version} is available.")
+            self.notice.pack(fill="x")
+
+    def _update(self):
+        folder = self.folder.get()
+        self._run("Verifying the new launcher before restarting…",
+                  lambda: self.update.restart(folder), lambda _: self.quit())
+
     def _initial_paths(self):
+        if selected := launcher_update.previous_selection():
+            self.folder.set(selected)
+            return
         folder = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path.cwd()
         if (folder / "ProjectD2/Game.exe").is_file():
             self.folder.set(str(folder))
@@ -135,41 +159,40 @@ class Launcher(tk.Tk):
             raise ValueError("Choose the PD2 installation folder to modify.")
         return Path(folder)
 
+    def _worker(self, operation, callback):
+        def worker():
+            try:
+                self.events.put((callback, operation(), None))
+            except Exception as error:
+                self.events.put((callback, None, error))
+        threading.Thread(target=worker, daemon=True).start()
+
     def _run(self, message, operation, success):
         if self.busy:
-            return
-        try:
-            folder = self._path()
-        except ValueError as error:
-            messagebox.showerror(_TITLE, str(error), parent=self)
             return
         self.busy = True
         for control in self.controls:
             control.state(["disabled"])
         self.status.set(message)
 
-        def worker():
-            try:
-                self.events.put((success, operation(folder), None))
-            except Exception as error:
-                self.events.put((success, None, error))
-        threading.Thread(target=worker, daemon=True).start()
+        def finished(result, error):
+            self.busy = False
+            for control in self.controls:
+                control.state(["!disabled"])
+            if error:
+                self.status.set("Action failed. No automatic retry was attempted.")
+                messagebox.showerror(_TITLE, str(error), parent=self)
+            else:
+                success(result)
+        self._worker(operation, finished)
 
     def _deliver(self):
         try:
             while True:
-                success, result, error = self.events.get_nowait()
-                self.busy = False
-                for control in self.controls:
-                    control.state(["!disabled"])
-                if error:
-                    self.status.set("Action failed. No automatic retry was attempted.")
-                    messagebox.showerror(_TITLE, str(error), parent=self)
-                else:
-                    self.status.set(success(result))
+                callback, result, error = self.events.get_nowait()
+                callback(result, error)
         except queue.Empty:
-            pass
-        self.after(100, self._deliver)
+            self.after(100, self._deliver)
 
     def play(self, *, wine=False):
         if wine:
@@ -184,11 +207,17 @@ class Launcher(tk.Tk):
                     "It stays in effect until you change it in winecfg. Other programs are unaffected.\n\n"
                     "The Abyss will maximize after the intro, with sound enabled.", parent=self, default="no"):
                 return
+        try:
+            folder = self._path()
+        except ValueError as error:
+            messagebox.showerror(_TITLE, str(error), parent=self)
+            return
         self._run(f"Checking for updates and starting {_TITLE}…",
-                  lambda folder: install.play(folder, wine=wine),
-                  lambda result: "Choose Single Player, then Enter the Abyss or Return to the Abyss."
-                  if result[1] else
-                  "Update unavailable; started the installed version. Choose Single Player.")
+                  lambda: install.play(folder, wine=wine),
+                  lambda result: self.status.set(
+                      "Choose Single Player, then Enter the Abyss or Return to the Abyss."
+                      if result[1] else
+                      "Update unavailable; started the installed version. Choose Single Player."))
 
 
 def main():
