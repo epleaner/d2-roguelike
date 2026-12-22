@@ -1,4 +1,5 @@
 #pragma once
+struct tagPOINT;
 
 #include <nlohmann/json.hpp>
 #include <string>
@@ -12,5 +13,5 @@ namespace AreaPopulation {
 bool AppendInactive(void* game, UnitAny* player, nlohmann::json& census, std::string& error);
 bool PrepareRoomClear(std::string& error);
 // Game-thread query. No diagnostic census, allocations or retained game pointers.
-ServerMonsters::RoomClearState QueryInactiveRoomClear(void* game, UnitAny* player, unsigned expectedLevel, unsigned* remaining);
+ServerMonsters::RoomClearState QueryInactiveRoomClear(void* game, UnitAny* player, unsigned expectedLevel, unsigned* remaining, tagPOINT* positions, unsigned capacity);
 }

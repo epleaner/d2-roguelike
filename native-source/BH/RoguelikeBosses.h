@@ -165,9 +165,26 @@ constexpr bool EligibleAtDepth(int nativeNormalLevel, unsigned zoneDepth,
         zoneDepth >= (campaign ? kCampaignBossStartDepth : kMapBossStartDepth) &&
         nativeNormalLevel <= static_cast<int>(zoneDepth);
 }
-constexpr bool EligibleCandidateAtDepth(int nativeNormalLevel, unsigned zoneDepth,
-    int classId, std::string_view name, bool campaign) noexcept {
-    const bool uber = IsUberClass(classId) || IsUberName(name);
-    return EligibleAtDepth(nativeNormalLevel, zoneDepth, uber, campaign);
+// Act finales keep their Normal campaign milestones even when a loaded
+// MonStats row has a lower level. A higher native requirement still wins.
+constexpr int ActBossMinimum(int classId) noexcept {
+    switch (classId) {
+    case 156: return 12; // Andariel
+    case 211: return 22; // Duriel
+    case 242: return 26; // Mephisto
+    case 243: return 40; // Diablo
+    case 544: return 60; // Baal
+    default: return 0;
+    }
+}
+
+constexpr bool EligibleCandidate(int nativeNormalLevel, unsigned zoneDepth,
+    int playerLevel, int classId, std::string_view name, bool campaign) noexcept {
+    if (playerLevel < 1 || playerLevel > 99 || zoneDepth > 99) return false;
+    // Noncombat zones advance depth without granting a character level.
+    const unsigned level = static_cast<unsigned>(playerLevel);
+    const unsigned progress = level < zoneDepth ? level : zoneDepth;
+    return static_cast<int>(progress) >= ActBossMinimum(classId) &&
+        EligibleAtDepth(nativeNormalLevel, progress, IsUberClass(classId) || IsUberName(name), campaign);
 }
 } // namespace RoguelikeBosses

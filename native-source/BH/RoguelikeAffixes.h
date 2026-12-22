@@ -41,6 +41,10 @@ Quality RollQuality(unsigned depth, Random& random) {
 
 
 // Tier mask bits correspond to t1m, t2m, t3m, and t4m respectively.
+constexpr unsigned TierIndex(unsigned depth) noexcept {
+    return depth <= 15 ? 0u : depth <= 30 ? 1u : depth <= 50 ? 2u : 3u;
+}
+
 // The caller supplies spawnable stock map-affix rows (and any zone-only row).
 struct Candidate {
     unsigned id;
@@ -114,10 +118,11 @@ inline void ApplyRewardFocus(Roll& roll, RoguelikeLoot::RewardFocus focus,
             }
             break;
         case 400: // Flat physical reduction can absorb every hit, including pets'.
-        case 402: // Flat regeneration is tuned for geared map characters.
-            // Convert through the first two tiers, including restored offers.
-            // A zero-valued native map entry would still apply +1.
-            if (depth > 30 || stat.value < 0) return true;
+        case 402: // Monster life regeneration.
+        case 403: // Monster life leech.
+            // Through the last Stygian tier, convert map defenses that can
+            // negate finishing hits. Native zero entries still apply +1.
+            if (TierIndex(depth) == 3 || stat.value < 0) return true;
             break;
         case 375: // Legacy Champion's offers.
             divisor = 5;
@@ -200,9 +205,7 @@ template <class Random>
 Roll Generate(unsigned depth, const Candidate* pool, std::size_t poolCount, Random& random) {
     Roll result;
     if (depth == 0 || pool == nullptr || poolCount == 0) return result;
-    const unsigned tier =
-        depth <= 15 ? 0u : depth <= 30 ? 1u : depth <= 50 ? 2u : 3u;
-    const unsigned tierBit = 1u << tier;
+    const unsigned tierBit = 1u << TierIndex(depth);
     result.quality = RollQuality(depth, random);
     if (result.quality == Quality::Normal) return result;
     const unsigned target = result.quality == Quality::Magic ?

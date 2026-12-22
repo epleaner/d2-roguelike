@@ -61,7 +61,7 @@ struct RunLayout {
 };
 namespace ServerSpawns {
     void OfferChoices(void* game, int level, const RunLayout* layout = nullptr);
-    void TryCompleteClear(void* game, int level);
+    void TryCompleteClear(void* game, int level, UnitAny* starter = nullptr);
     void RestoreRoguelikeZones(bool saveSnapshot);
     void HandleRunDeath();
     bool SelectVanillaEncounterPool(unsigned depth, std::minstd_rand& random,
@@ -368,6 +368,7 @@ std::atomic<bool> runChoicePlacementPending{false};
 constexpr int kAbyssVoicePending = -1;
 constexpr int kAbyssVoiceAttempted = -2;
 std::atomic<int> abyssEntryVoice{0};
+std::atomic<int> pendingPortalSound{0}, lastPortalSound{0};
 int runArrivalLevel = 0; // Server-thread-only target while the fresh room is constructed.
 int runRootLevel = 0; // Current checkpoint, reached directly from town on resume.
 void* runAreaUsageGame = nullptr;
@@ -816,6 +817,7 @@ struct MarketEquipmentDiagnostic {
     bool gridCellsPresent = false;
     unsigned freeCells = 0;
     unsigned placed = 0;
+    unsigned totalPlaced = 0;
     unsigned unfillablePage = 255;
     unsigned unfillableFreeCells = 0;
     const char* status = "not_called";
@@ -860,6 +862,16 @@ bool MarketGridFreeCells(const Inventory* inventory, unsigned page,
     return true;
 }
 bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc);
+// S14 BF730 and BF810 set trade[0] (ready) unconditionally AFTER the
+// void fill callback. BF810 honors trade[7] by resetting the inventory
+// before filling again. Only request that reset for a failed initial
+// fill, never by inspecting an inventory the player may have bought out.
+void RecordMarketFill(void* trade, unsigned totalPlaced, DWORD tick) {
+    auto* bytes = static_cast<BYTE*>(trade);
+    bytes[7] = totalPlaced ? 0 : 1;
+    // Preserve BF2E0's last-fill timestamp for the native refresh timer.
+    memcpy(bytes + 8, &tick, sizeof(tick));
+}
 void __stdcall StockFillHook(void* game, UnitAny* player, UnitAny* npc,
     void* trade) {
     if (!MarketStockCall(game, npc)) {
@@ -868,10 +880,15 @@ void __stdcall StockFillHook(void* game, UnitAny* player, UnitAny* npc,
     }
     // All six trading roles use validated codes, qualities and item levels.
     // Never fall back to native random or permanent stock in an owned Market.
-    if (!Readable(player, sizeof(UnitAny)) || player->dwType != UNIT_PLAYER) return;
+    const DWORD tick = GetTickCount();
+    if (!Readable(player, sizeof(UnitAny)) || player->dwType != UNIT_PLAYER) {
+        RecordMarketFill(trade, 0, tick);
+        return;
+    }
     ScopedMarketStock marketScope(player, npc);
     if (!FillMarketRoleStock(game, player, npc))
         OutputDebugStringA("Roguelike: merchant role stock fill failed\n");
+    RecordMarketFill(trade, marketEquipmentDiagnostic.totalPlaced, tick);
 }
 Create originalNaturalDrop = nullptr;
 UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags);
@@ -2282,8 +2299,14 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
             }
             if (!CreateMarketStockItem(game, npc, candidate.code,
                     quality, itemLevel, playerLevel)) {
-                std::swap(pageIndices[page][draw], pageIndices[page][--remainingCandidates]);
-                continue;
+                // A failed rare roll must not eliminate the only eligible
+                // base on an empty page. Its magic quality was prevalidated.
+                if (placed || quality != 6 || !CreateMarketStockItem(game, npc,
+                        candidate.code, candidate.quality, itemLevel, playerLevel)) {
+                    std::swap(pageIndices[page][draw], pageIndices[page][--remainingCandidates]);
+                    continue;
+                }
+                quality = candidate.quality;
             }
             if (equipmentPage)
                 remainingCandidates = count;
@@ -2291,16 +2314,14 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
                 std::swap(pageIndices[page][draw], pageIndices[page][--remainingCandidates]);
             if (quality == 2) normalPlaced = true;
             if (quality == 3) superiorPlaced = true;
-            ++placed;
-            if (equipmentPage) {
-                unsigned remaining = 0;
-                if (!MarketGridFreeCells(npc->pInventory, page, remaining))
-                    return false;
-                if (remaining >= freeCells)
-                    return MarketEquipmentFailure("item_did_not_occupy_page");
-                freeCells = remaining;
-            }
-            marketEquipmentDiagnostic.placed = placed;
+            unsigned remaining = 0;
+            if (!MarketGridFreeCells(npc->pInventory, page, remaining))
+                return false;
+            if (remaining >= freeCells)
+                return MarketEquipmentFailure("item_did_not_occupy_page");
+            freeCells = remaining;
+            marketEquipmentDiagnostic.placed = ++placed;
+            ++marketEquipmentDiagnostic.totalPlaced;
         }
         if ((equipmentPage ? freeCells != 0 : placed < target) &&
             marketEquipmentDiagnostic.unfillablePage == 255) {
@@ -2309,6 +2330,8 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
             marketEquipmentDiagnostic.status = "no_candidate_fits";
         }
     }
+    if (!marketEquipmentDiagnostic.totalPlaced)
+        return MarketEquipmentFailure(totalCandidates ? "no_stock_placed" : "no_eligible_stock");
     marketEquipmentDiagnostic.status =
         marketEquipmentDiagnostic.unfillablePage == 255 ?
             "completed" : "completed_partial_grid";
@@ -3125,9 +3148,6 @@ void ReportCorruptionTest(void* game, UnitAny* player) {
 int GemTier(const char* code) {
     if (code[0] != 'g') return -1;
     switch (code[1]) {
-    case 'c': return 0;
-    case 'f': return 1;
-    case 's': return 2;
     case 'l': return 3;
     case 'p': return 4;
     default: return -1;
@@ -3144,17 +3164,6 @@ int RuneTier(const char* code) {
         code[2] < '0' || code[2] > '9') return -1;
     const int rank = (code[1] - '0') * 10 + code[2] - '0';
     return rank >= 1 && rank <= 33 ? rank - 1 : -1;
-}
-template <size_t N>
-int ClosestAvailableTier(const std::array<int, N>& bases, unsigned target) {
-    for (unsigned distance = 0; distance < N; ++distance) {
-        if (target >= distance && bases[target - distance] >= 0)
-            return static_cast<int>(target - distance);
-        const unsigned upper = target + distance;
-        if (distance && upper < N && bases[upper] >= 0)
-            return static_cast<int>(upper);
-    }
-    return -1;
 }
 int SelectMaterialBase(D2ItemDataTbl* bases, int itemLevel, int playerLevel,
     RunMaterial kind, DWORD entropy, int socketablesDepth) {
@@ -3173,10 +3182,8 @@ int SelectMaterialBase(D2ItemDataTbl* bases, int itemLevel, int playerLevel,
     for (auto& tier : gemBases) tier.fill(-1);
     for (int index = 0; index < bases->nMiscTxtRecordCount; ++index) {
         const ItemsTxt& row = bases->pMisc[index];
-        // Gem codes respect base level; rune tier is already depth-scaled.
+        // Both material tiers are run-scaled, independently of vanilla base level.
         if (!row.bspawnable || row.bquest ||
-            !RoguelikeLoot::MaterialBaseLevelEligible(
-                row.blevel, itemLevel, kind == RunMaterial::Rune) ||
             (row.szCode[3] != 0 && row.szCode[3] != ' '))
             continue;
         if (kind == RunMaterial::Rune) {
@@ -3198,21 +3205,10 @@ int SelectMaterialBase(D2ItemDataTbl* bases, int itemLevel, int playerLevel,
             RoguelikeLoot::RuneTierForRoll(itemLevel, ceilingRoll, random(), &runeBases);
         return tier < runeBases.size() ? miscOffset + runeBases[tier] : -1;
     }
-    std::array<int, 5> availableGemTiers;
-    availableGemTiers.fill(-1);
-    for (unsigned tier = 0; tier < gemBases.size(); ++tier)
-        for (unsigned color = 0; color < gemBases[tier].size(); ++color)
-            if (gemBases[tier][color] >= 0) {
-                availableGemTiers[tier] = static_cast<int>(tier);
-                break;
-            }
     const auto roll = static_cast<unsigned>(random()) % RoguelikeLoot::kBasisPoints;
-    const unsigned target = socketablesDepth > 0 ?
+    const unsigned tier = socketablesDepth > 0 ?
         RoguelikeLoot::SocketablesGemTier(socketablesDepth, roll) :
-        RoguelikeLoot::ScaledTier(itemLevel, static_cast<unsigned>(gemBases.size()), roll);
-    const int tier = socketablesDepth > 0 ? static_cast<int>(target) :
-        ClosestAvailableTier(availableGemTiers, target);
-    if (tier < 0) return -1;
+        RoguelikeLoot::GemRewardTier(itemLevel, roll);
     const unsigned firstColor = static_cast<unsigned>(random()) % 6u;
     for (unsigned offset = 0; offset < 6; ++offset) {
         const unsigned color = (firstColor + offset) % 6u;
@@ -3905,6 +3901,7 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
             {"skill_shrine_state", D2COMMON_GetUnitState(player, 0x86) != 0},
             {"root_level", runRootLevel},
             {"abyss_entry_voice", abyssEntryVoice.load(std::memory_order_acquire)},
+            {"last_portal_sound", lastPortalSound.load()},
             {"stage", runStage.load(std::memory_order_acquire)},
             {"cleared", source < 255 && runCleared[source]},
             {"population_ready", source < 255 && runPopulationReady[source]},
@@ -3973,6 +3970,7 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
                     marketEquipmentDiagnostic.gridCellsPresent},
                 {"free_cells", marketEquipmentDiagnostic.freeCells},
                 {"placed", marketEquipmentDiagnostic.placed},
+                {"total_placed", marketEquipmentDiagnostic.totalPlaced},
                 {"unfillable_page", marketEquipmentDiagnostic.unfillablePage},
                 {"unfillable_free_cells",
                     marketEquipmentDiagnostic.unfillableFreeCells}}},
@@ -6836,7 +6834,7 @@ bool PortalInView(RunTile entry, RunTile tile) {
     return std::abs(tile.x - entry.x) + std::abs(tile.y - entry.y) <= 16;
 }
 unsigned PlanClearChoices(Room1* current, UnitAny* player, RunLayout& layout,
-    const RunLayout* preferred = nullptr) {
+    const RunLayout* preferred = nullptr, bool fixedExits = false) {
     if (!player || !player->pPath || !Readable(current, sizeof(Room1)) ||
         !Readable(current->pRoom2, sizeof(Room2)) ||
         !Readable(current->pRoom2->pLevel, sizeof(Level))) return 0;
@@ -6845,7 +6843,10 @@ unsigned PlanClearChoices(Room1* current, UnitAny* player, RunLayout& layout,
         return std::all_of(plan.portals.begin(), plan.portals.end(),
             [&](RunTile tile) { return PortalInView(entry, tile); });
     };
-    if (preferred && visible(*preferred)) {
+    // Treasure and Evil Urns reserve an accessible row outside the container
+    // ring. Never replace it with the nearest free tiles inside the ring.
+    if (fixedExits && !preferred) return 0;
+    if (preferred && (fixedExits || visible(*preferred))) {
         layout = *preferred;
         return 3;
     }
@@ -8030,6 +8031,9 @@ json CompleteStarterEncounter(void* game, UnitAny* player) {
         table->pLevelsTxt[20].wMon[0], table->pLevelsTxt[20].wMonLvl[0], 1);
     if (!result.value("ok", false)) return DegradeEncounter(20, std::move(result));
     runEncounters[20] = result.value("status", "") == "natural_population" ? 1 : 2;
+    // A disappearing victim can lose its room before the death callback.
+    // Poll only after witnessing a live population or a successful spawn.
+    runClearRetry.store(true, std::memory_order_release);
     return result;
 }
 unsigned ExtraBossCount(const RoguelikeAffixes::Roll& roll) {
@@ -8561,6 +8565,8 @@ void CancelTownArm() {
     runRootLevel = 0;
     runArrivalLevel = 0;
     abyssEntryVoice.store(0, std::memory_order_release);
+    pendingPortalSound.store(0);
+    lastPortalSound.store(0);
     runItemUsePackets = 0;
     runItemUseStatus = 0;
 }
@@ -9715,6 +9721,8 @@ json ArmRun(void* game, UnitAny* player, const Pending& request) {
     runChoicePlacementPending.store(false, std::memory_order_release);
     runArrivalLevel = 0;
     abyssEntryVoice.store(0, std::memory_order_release);
+    pendingPortalSound.store(0);
+    lastPortalSound.store(0);
     runKillLootLedger.fill(0);
     runKillLootLedgerLevel = 0;
     urnChampionPacks = {}; // New game, including snapshot resume: never restore unit pointers.
@@ -9782,15 +9790,19 @@ bool CaptureRunCharacterName(UnitAny* player, std::string& character) {
     character.assign(name, length);
     return true;
 }
-bool RunSnapshotPath(const std::string& character, std::string& path) {
-    if (character.empty()) return false;
+bool GameDirectory(std::string& directory) {
     char executable[MAX_PATH] = {};
     const DWORD size = GetModuleFileNameA(nullptr, executable, MAX_PATH);
     if (!size || size >= MAX_PATH) return false;
-    std::string directory(executable, size);
+    directory.assign(executable, size);
     const size_t slash = directory.find_last_of("\\/");
     if (slash == std::string::npos) return false;
     directory.resize(slash + 1);
+    return true;
+}
+bool RunSnapshotPath(const std::string& character, std::string& path) {
+    std::string directory;
+    if (character.empty() || !GameDirectory(directory)) return false;
     path = directory + "roguelike-route-" + character + ".json";
     return path.size() < MAX_PATH;
 }
@@ -11152,7 +11164,8 @@ void SettleRunAfterArrival(void* game, UnitAny* player) {
     if (!runResume.active && runChoicePlacementPending.load(std::memory_order_acquire) &&
         ObservationTelemetry::MatchesContext(runEpoch, game, player))
         ServerSpawns::OfferChoices(game, level);
-    if (level == 20 && runClearRetry.load(std::memory_order_acquire))
+    if (level == 20 && runClearRetry.load(std::memory_order_acquire) &&
+        ObservationTelemetry::MatchesContext(runEpoch, game, player))
         ServerSpawns::TryCompleteClear(game, level);
     if (level != 20) {
         if (level >= 13 && level <= 254 && zoneGame == game && runError.empty() &&
@@ -11213,6 +11226,42 @@ struct BuffSnapshot {
     DWORD playerId = 0;
     std::array<unsigned, _countof(timedBuffs)> seconds{};
 };
+// Only copy coordinates across threads. The renderer never follows a server unit.
+struct MonsterDots {
+    std::mutex mutex;
+    std::array<POINT, 1024> points;
+    unsigned count = 0;
+    int level = 0;
+    ULONGLONG sampled = 0;
+};
+MonsterDots monsterDots;
+const std::string& MapSettingsPath() {
+    static const std::string path = [] {
+        std::string directory;
+        return GameDirectory(directory) ? directory + "Abyss.ini" : std::string{};
+    }();
+    return path;
+}
+std::atomic<bool>& MonsterDotsEnabled() {
+    static std::atomic<bool> enabled{MapSettingsPath().empty() ||
+        GetPrivateProfileIntA("Automap", "MonsterDots", 1, MapSettingsPath().c_str()) != 0};
+    return enabled;
+}
+std::atomic<bool> dotsChanged{false};
+void CaptureMonsterDots(void* game, UnitAny* player) {
+    const int level = runStage.load();
+    if (level < 13 || level > 254 || !game || game != runGame.load() ||
+        player != runPlayer || !player || !MonsterDotsEnabled().load()) return;
+    std::lock_guard<std::mutex> guard(monsterDots.mutex);
+    monsterDots.count = 0;
+    unsigned count = 0;
+    if (ServerMonsters::QueryRoomClear(game, player, level, &count,
+            monsterDots.points.data(), static_cast<unsigned>(monsterDots.points.size())) ==
+            ServerMonsters::RoomClearState::Unavailable) return;
+    monsterDots.count = (std::min)(count, static_cast<unsigned>(monsterDots.points.size()));
+    monsterDots.level = level;
+    monsterDots.sampled = GetTickCount64();
+}
 std::mutex buffMutex;
 BuffSnapshot buffSnapshot;
 std::atomic<bool> showBuffTimers{false};
@@ -11236,6 +11285,15 @@ void CaptureBuffTimers(void* game, UnitAny* player) {
 }
 int __fastcall ChatHook(void* game, UnitAny* player, BYTE* packet, int size) {
     const std::string_view command = ChatMessageText(packet, size);
+    if (command == "run map") {
+        CaptureMonsterDots(game, player);
+        return 0;
+    }
+    if (command == "run dots" && game && game == runGame.load() && player == runPlayer) {
+        MonsterDotsEnabled().store(!MonsterDotsEnabled().load());
+        dotsChanged.store(true);
+        return 0;
+    }
     if (command == "run timers") {
         CaptureBuffTimers(game, player);
         return 0;
@@ -11711,6 +11769,7 @@ struct BossSelection {
     const sgptDataTable* tables = nullptr;
     std::minstd_rand* random = nullptr;
     unsigned depth = 0;
+    int playerLevel = 0;
     unsigned availableActs = 0;
     unsigned candidates = 0;
     std::array<std::uint64_t, 512> superuniqueClasses{};
@@ -11753,8 +11812,8 @@ bool BossCandidateEligible(const BossSelection& selection,
         return false;
     const std::string& displayName = name->get_ref<const std::string&>();
     const int nativeLevel = selection.tables->pMonStatsTxt[classId].wLevel;
-    return RoguelikeBosses::EligibleCandidateAtDepth(
-        nativeLevel, selection.depth, classId, displayName,
+    return RoguelikeBosses::EligibleCandidate(
+        nativeLevel, selection.depth, selection.playerLevel, classId, displayName,
         CampaignBossAct(classId, superuniqueId) < 5);
 }
 bool ConsiderSuperuniqueBoss(const json& row, BossSelection& selection,
@@ -11819,6 +11878,7 @@ bool SelectBossCandidate(void* game, unsigned depth,
     selection.tables = tables;
     selection.random = &random;
     selection.depth = depth;
+    selection.playerLevel = MarketCharacterLevel();
     selection.availableActs = availableActs;
     if (!ForEachBossCatalog("superuniques",
             [&](const json& row, std::string& detail) {
@@ -12300,12 +12360,15 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
         runError = "choice layout has no current run player"; return;
     }
     const bool threeExits = RequiresThreeExits(zoneSlots[level].kind);
-    const bool summit = SummitEvent(zoneSlots[level].kind);
+    const auto kind = zoneSlots[level].kind;
+    const bool fixedExits = kind == Pending::ZoneKind::EvilUrns ||
+        (kind == Pending::ZoneKind::Chest && runEncounters[level] != kEncounterDegraded);
     Room1* current = D2COMMON_GetRoomFromUnit(runPlayer);
     RunLayout planned{}, summitPlan{};
-    if (!supplied && summit && PlanSummitForgeLayout(current, runPlayer, level, 0, summitPlan))
+    if (!supplied && (SummitEvent(kind) || fixedExits) &&
+        PlanSummitForgeLayout(current, runPlayer, level, 0, summitPlan))
         supplied = &summitPlan;
-    const unsigned choiceCount = PlanClearChoices(current, runPlayer, planned, supplied);
+    const unsigned choiceCount = PlanClearChoices(current, runPlayer, planned, supplied, fixedExits);
     const bool restoring = runResume.active && runResume.rootLevel == level;
     const unsigned savedCount = restoring ? static_cast<unsigned>(runResume.offers.size()) : 0;
     if (!choiceCount || savedCount > choiceCount || (threeExits && choiceCount < 3)) {
@@ -12614,6 +12677,7 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
             {"status", "native_item_consumed"}};
         choice->result = receipt;
     }
+    pendingPortalSound.store(RoguelikeLoot::PortalSound(effect));
     return true;
 }
 void ScaleRoguelikeDamage(void* game, UnitAny* attacker, UnitAny* defender,
@@ -12891,25 +12955,7 @@ void OnNaturalKill(void* game, UnitAny* defender) {
             runError = "starter zombie identity changed at death";
             return;
         }
-        const DWORD seed = defender->dwUnitId ^ GetTickCount();
-        const json tome = DropTome(game, runPlayer, defender, itemLevel, seed);
-        if (!tome.value("ok", false)) {
-            ReportRunDropFailure(game, runPlayer, tome);
-            runError = runDropError;
-            return;
-        }
-        constexpr const char* starterCodes[] = {
-            "box ", "rid "
-        };
-        for (unsigned i = 0; i < sizeof(starterCodes) / sizeof(starterCodes[0]); ++i) {
-            const json reward = DropRunMisc(game, runPlayer, defender,
-                itemLevel, seed ^ (0x9e3779b9u * (i + 1)), starterCodes[i]);
-            if (reward.value("ok", false)) continue;
-            ReportRunDropFailure(game, runPlayer, reward);
-            runError = runDropError;
-            return;
-        }
-        TryCompleteClear(game, level);
+        TryCompleteClear(game, level, defender);
         return;
     }
     if (BossZone(zoneSlots[level].kind) && !runBossUnit[level]) {
@@ -13030,13 +13076,34 @@ bool AwardScriptedBossLoot(void* game, UnitAny* player, const ZoneSlot& zone,
     // The bonus is independent of the guaranteed trophy and never replaces it.
     return AwardExclusiveBossLoot(game, player, zone.selectedClassId, seed);
 }
-void TryCompleteClear(void* game, int level) {
+// Pay the one-Zombie introduction once, on the certified clear. A later
+// settlement has no safe corpse pointer; ground drops then use the player.
+bool AwardStarterLoot(void* game, UnitAny* zombie) {
+    const DWORD seed = (zombie ? zombie : runPlayer)->dwUnitId ^ GetTickCount();
+    const json tome = DropTome(game, runPlayer, zombie, 1, seed);
+    if (!tome.value("ok", false)) {
+        ReportRunDropFailure(game, runPlayer, tome);
+        runError = runDropError;
+        return false;
+    }
+    constexpr const char* starterCodes[] = {"box ", "rid "};
+    for (unsigned i = 0; i < std::size(starterCodes); ++i) {
+        const json reward = DropRunMisc(game, runPlayer, zombie,
+            1, seed ^ (0x9e3779b9u * (i + 1)), starterCodes[i]);
+        if (reward.value("ok", false)) continue;
+        ReportRunDropFailure(game, runPlayer, reward);
+        runError = runDropError;
+        return false;
+    }
+    return true;
+}
+void TryCompleteClear(void* game, int level, UnitAny* starter) {
     if (!runError.empty() || runCleared[level]) return;
     const bool degraded = runEncounters[level] == kEncounterDegraded;
     if (degraded && runResume.active) return;
     if (!degraded && BossZone(zoneSlots[level].kind) &&
         !runBossDefeats[level].Complete()) return;
-    const bool pack = level != 20 && zoneSlots[level].kind == Pending::ZoneKind::Monster;
+    const bool pack = level == 20 || zoneSlots[level].kind == Pending::ZoneKind::Monster;
     if (pack && !degraded && (!runPopulationReady[level] ||
         (runEncounters[level] != 1 && runEncounters[level] != 2))) return;
     const auto clear = ServerMonsters::QueryRoomClear(game, runPlayer, level);
@@ -13044,6 +13111,8 @@ void TryCompleteClear(void* game, int level) {
         ((degraded || pack) && clear == ServerMonsters::RoomClearState::LivingHostiles),
         std::memory_order_release);
     if (clear != ServerMonsters::RoomClearState::Clear) return;
+    remainingMonstersChat.store(0, std::memory_order_release);
+    if (!degraded && level == 20 && runRootLevel == 20 && !AwardStarterLoot(game, starter)) return;
     if (level != 20 && !AwardFocusedClearLoot(game, runPlayer, level)) return;
     if (!degraded && BossZone(zoneSlots[level].kind) &&
         !RoguelikeBosses::DropsScriptedLootOnDeath(zoneSlots[level].selectedClassId) &&
@@ -13200,6 +13269,12 @@ void RequestAutomaticEntrance() {
     if (!eligible) return;
     QueueAutomaticEntrance();
 }
+bool PlayRunSound(UnitAny* player, int sound) {
+    using PlaySound = BOOL (__stdcall*)(UnitAny*, int, int, int, BOOL);
+    static const auto play = reinterpret_cast<PlaySound>(GetProcAddress(
+        GetModuleHandleA("ProjectDiablo.dll"), "_D2Client_PlaySoundWithCustomVolumeOrPriority@20"));
+    return player && play && play(player, sound, 255, 255, FALSE);
+}
 void PlayAbyssEntryVoice() {
     int pending = kAbyssVoicePending;
     if (abyssEntryVoice.load(std::memory_order_acquire) != pending || runResume.active)
@@ -13211,12 +13286,8 @@ void PlayAbyssEntryVoice() {
     constexpr int voices[] = {2969, 3281, 3125, 3203, 3047, 3437, 3359};
     if (!abyssEntryVoice.compare_exchange_strong(pending, kAbyssVoiceAttempted) ||
         player->dwTxtFileNo >= std::size(voices)) return;
-    HMODULE pd2 = GetModuleHandleA("ProjectDiablo.dll");
-    using PlaySound = BOOL (__stdcall*)(UnitAny*, int, int, int, BOOL);
-    const auto play = pd2 ? reinterpret_cast<PlaySound>(
-        GetProcAddress(pd2, "_D2Client_PlaySoundWithCustomVolumeOrPriority@20")) : nullptr;
     const int sound = voices[player->dwTxtFileNo];
-    if (play && play(player, sound, 255, 255, FALSE)) {
+    if (PlayRunSound(player, sound)) {
         int attempted = kAbyssVoiceAttempted;
         abyssEntryVoice.compare_exchange_strong(attempted, sound);
     }
@@ -13294,12 +13365,45 @@ void DrawBuffTimers(const std::string& directory) {
     }
     if (shown) D2WIN_SetTextSize(font);
 }
+void DrawMonsterDot(int x, int y);
+void DrawMonsterDots() {
+    const int level = runStage.load();
+    if (level < 13 || level > 254 || !runGame.load() || !MonsterDotsEnabled().load() ||
+        !PortalArea(D2CLIENT_GetPlayerUnit(), level)) return;
+    static ULONGLONG nextSample = 0;
+    const auto now = GetTickCount64();
+    if (now >= nextSample) {
+        nextSample = now + 250;
+        BYTE packet[13] = {0x15, 1, 0};
+        memcpy(packet + 3, "run map", 7);
+        D2NET_SendPacket(sizeof(packet), 0, packet);
+    }
+    static std::array<POINT, 1024> points;
+    unsigned count;
+    {
+        std::lock_guard<std::mutex> guard(monsterDots.mutex);
+        if (monsterDots.level != level || now > monsterDots.sampled + 750) return;
+        count = monsterDots.count;
+        std::copy_n(monsterDots.points.begin(), count, points.begin());
+    }
+    for (unsigned i = 0; i < count; ++i)
+        DrawMonsterDot(points[i].x, points[i].y);
+}
 void SettleRunFrame() {
     RequestAutomaticEntrance();
     PlayAbyssEntryVoice();
+    if (const int sound = pendingPortalSound.exchange(0))
+        lastPortalSound.store(PlayRunSound(D2CLIENT_GetPlayerUnit(), sound) ? sound : -1);
     RequestDepthMagicPulse();
     HandleRunDeath();
     FlushRemainingMonstersChat();
+    if (dotsChanged.exchange(false)) {
+        const bool enabled = MonsterDotsEnabled().load();
+        D2CLIENT_PrintGameString(enabled ? L"Monster dots on" : L"Monster dots off", Grey);
+        if (MapSettingsPath().empty() || !WritePrivateProfileStringA(
+                "Automap", "MonsterDots", enabled ? "1" : "0", MapSettingsPath().c_str()))
+            D2CLIENT_PrintGameString(L"Could not save automap setting", Grey);
+    }
     RequestRunAuraPulse();
     const int level = runStage.load(std::memory_order_acquire);
     UpdateArenaPalette(level);
@@ -13338,6 +13442,10 @@ void SettleRunFrame() {
 void RestoreRoguelikeZones(bool saveSnapshot) {
     RoguelikeImbuePanel::Invalidate();
     showBuffTimers.store(false);
+    {
+        std::lock_guard<std::mutex> guard(monsterDots.mutex);
+        monsterDots.count = 0;
+    }
     {
         std::lock_guard<std::mutex> guard(buffMutex);
         buffSnapshot = {};
@@ -13403,6 +13511,8 @@ void RestoreRoguelikeZones(bool saveSnapshot) {
     runMissileDamageSample = {};
     runArrivalLevel = 0;
     abyssEntryVoice.store(0, std::memory_order_release);
+    pendingPortalSound.store(0);
+    lastPortalSound.store(0);
     runPlayer = nullptr;
     armedReroll = {};
     runEpoch.clear();

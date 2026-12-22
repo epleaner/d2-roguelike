@@ -29,7 +29,7 @@ constexpr unsigned kJewelryAndBoots =
     (1u << 2) | (1u << 6) | (1u << 7) | (1u << 9);
 // One entry per ForgeEffect, in saved choice/token order. Each inscription
 // has one marker even if several stats scale from it.
-inline constexpr std::array<Effect, 16> kEffects{{
+inline constexpr std::array<Effect, 20> kEffects{{
     {AffixSide::Suffix, 748, 80, 1, 1, kJewelryAndBoots,
         L"Magic Find", 1u, 324u},
     {AffixSide::Prefix, 1713, 85, 1, 1, kJewelryAndBoots,
@@ -62,10 +62,15 @@ inline constexpr std::array<Effect, 16> kEffects{{
         L"Life and Mana After Each Kill", 2u, 140u, {138}, 1, 20},
     {AffixSide::Suffix, 0, 127, 1, 33, 0,
         L"All Skills", 4u, 140u, {}, 1, 33, 5},
+    // S14 Rainbow Facets grant positive passive_*_pierce, not negative player resists.
+    {AffixSide::Suffix, 0, 333, 1, 10, 0, L"Fire Pierce", 1u, 255u, {}, 1},
+    {AffixSide::Suffix, 0, 334, 1, 10, 0, L"Lightning Pierce", 2u, 255u, {}, 1},
+    {AffixSide::Suffix, 0, 335, 1, 10, 0, L"Cold Pierce", 4u, 255u, {}, 1},
+    {AffixSide::Suffix, 0, 336, 1, 10, 0, L"Poison Pierce", 8u, 255u, {}, 1},
 }};
 
 // Marker signatures are independent per stat bank.
-inline constexpr unsigned kTomeBankIds[] = {324u, 251u, 482u, 492u, 140u};
+inline constexpr unsigned kTomeBankIds[] = {324u, 251u, 482u, 492u, 140u, 255u};
 constexpr unsigned kCharmSignature = 16u;
 constexpr unsigned kCharmCapacityMask = 15u;
 constexpr unsigned kLegacyCharmStatId = 324u;
@@ -241,6 +246,10 @@ inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth
         {L"All Resistances +%u", L"+%u All Res"},
         {L"+%u Life and +%u Mana After Each Kill", L"+%u Life/+%u Mana per Kill"},
         {L"+%u to All Skills (depths 5, 33, 66, 99)", L"+%u All Skills", L"+%u to All Skills"},
+        {L"-%u%% to Enemy Fire Resistance", L"-%u%% Enemy Fire Res"},
+        {L"-%u%% to Enemy Lightning Resistance", L"-%u%% Enemy Light Res"},
+        {L"-%u%% to Enemy Cold Resistance", L"-%u%% Enemy Cold Res"},
+        {L"-%u%% to Enemy Poison Resistance", L"-%u%% Enemy Poison Res"},
     };
     static_assert(sizeof(labels) / sizeof(labels[0]) == kEffects.size());
     if (!capacity) return false;

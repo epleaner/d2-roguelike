@@ -76,10 +76,13 @@ constexpr unsigned ScaledTier(int level, unsigned tierCount,
     const unsigned sample = roll < kBasisPoints ? roll : kBasisPoints - 1;
     return lower + (lower + 1 < tierCount && sample < upperWeight ? 1u : 0u);
 }
-// Blend through five gem grades and reach Perfect-only at run depth 35.
+// Keep the Perfect drop curve, upgrading all lower rewards to Flawless.
+constexpr unsigned GemRewardTier(int level, std::uint32_t roll) noexcept {
+    return ScaledTier(level, 5, roll) == 4 ? 4u : 3u;
+}
 constexpr unsigned SocketablesGemTier(int depth, std::uint32_t roll) noexcept {
     const int progress = depth <= 1 ? 0 : depth >= 35 ? 34 : depth - 1;
-    return ScaledTier(1 + 98 * progress / 34, 5, roll);
+    return GemRewardTier(1 + 98 * progress / 34, roll);
 }
 // Full-pool basis points. Six tickets per basis point split even Pul–Mal
 // and Ber–Jah exactly. A partially unlocked band contributes only its share.
@@ -267,11 +270,6 @@ constexpr bool RewardNamedLevelsEligible(int rowLevel, int requiredLevel,
     return rowLevel > 0 && rowLevel <= itemLevel &&
         requiredLevel <= (dedicatedReward ? itemLevel : playerLevel);
 }
-// Rune tier is run-depth scaled even when its vanilla base level is higher.
-constexpr bool MaterialBaseLevelEligible(int baseLevel, int itemLevel,
-    bool rune) noexcept {
-    return rune || baseLevel <= itemLevel;
-}
 // Sparse armor families compete with dozens of weapon bases. Reweight
 // existing ordinary rares, never named rows or the number of drops.
 constexpr unsigned OrdinaryBaseTickets(int quality, int itemLevel, std::string_view type) noexcept {
@@ -397,6 +395,23 @@ enum class RerollEffect : std::uint8_t {
     EquipmentReward, SocketablesReward, UniqueReward, SetReward,
     JewelryReward, CharmsReward
 };
+// S14 Sounds.txt one-shots. Use convert_item, not the cursor-ready cue.
+constexpr int PortalSound(RerollEffect effect) noexcept {
+    switch (effect) {
+    case RerollEffect::Random: return 11;             // cursor_convert_item
+    case RerollEffect::BossZone: return 766;          // diablo_yell
+    case RerollEffect::MerchantZone: return 221;      // item_gold
+    case RerollEffect::ShrineZone: return 2608;       // object_shrine_holy
+    case RerollEffect::ChestZone: return 2548;        // object_chest_special
+    case RerollEffect::EquipmentReward: return 15;    // cursor_repair_item
+    case RerollEffect::SocketablesReward: return 2669;// shrine_gemupgrade
+    case RerollEffect::UniqueReward: return 240;      // item_rare
+    case RerollEffect::SetReward: return 14;          // cursor_questdone
+    case RerollEffect::JewelryReward: return 241;     // item_ring
+    case RerollEffect::CharmsReward: return 214;      // item_charm
+    default: return 0;
+    }
+}
 constexpr RerollEffect RerollEffectForCode(const char* code) noexcept {
     if (!code || (code[3] != ' ' && code[3] != '\0'))
         return RerollEffect::None;

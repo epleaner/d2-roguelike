@@ -640,6 +640,100 @@ bool ScaleEncounterMonster(UnitAny* unit, int level, int runDepth,
     return ScaleEncounterStat(unit, STAT_ATTACKRATING, level, nativeLevel) &&
         ScaleEncounterStat(unit, STAT_DEFENSE, level, nativeLevel);
 }
+bool PalaceCombatMap(const Level* level) {
+    if (level->dwLevelNo < 138 || level->dwLevelNo > 254 || level->dwSizeX != 16 ||
+        (level->dwSizeY != 16 && level->dwSizeY != 19)) return false;
+    const auto* table = Tables();
+    if (!table || !table->pLvlPrest || table->dwLvlPrestRecs > 8192 ||
+        !Readable(table->pLvlPrest, size_t(table->dwLvlPrestRecs) * 0x1B0)) return false;
+    const char* expected = level->dwSizeY == 16 ?
+        "DATA\\GLOBAL\\TILES\\Act2\\Palace\\RogC-palace.ds1" :
+        "DATA\\GLOBAL\\TILES\\Act2\\Palace\\RogHrm.ds1";
+    for (DWORD i = 0; i < table->dwLvlPrestRecs; ++i) {
+        const BYTE* row = table->pLvlPrest + i * 0x1B0;
+        if (*reinterpret_cast<const DWORD*>(row + 4) == level->dwLevelNo)
+            return !strncmp(reinterpret_cast<const char*>(row + 0x44), expected, 60);
+    }
+    return false;
+}
+// Rooms are populated independently, including when the player and the
+// intervening rooms aren't loaded. Seed the open gallery crossings of each
+// S14 DS1, then follow live ground collision, never a monster's flight mask.
+// In particular the Cellar has *paved* floor behind its eastern outer wall.
+struct PalaceFloor {
+    BYTE reachable[40 * 40];
+    bool Build(const Room1* room) {
+        const Level* level = room->pRoom2->pLevel;
+        const CollMap* map = room->Coll;
+        if (!Valid(map) || map->dwSizeGameX != 40 ||
+            (map->dwSizeGameY != 40 && map->dwSizeGameY != 15)) return false;
+        const DWORD left = map->dwPosGameX - 5 * level->dwPosX;
+        const DWORD top = map->dwPosGameY - 5 * level->dwPosY;
+        if ((left != 0 && left != 40) ||
+            !(top == 0 || top == 40 || (top == 80 && level->dwSizeY == 19)) ||
+            map->dwSizeGameY != (top == 80 ? 15u : 40u)) return false;
+        const int cells = 40 * int(map->dwSizeGameY);
+        if (!Readable(map->pMapStart, cells * sizeof(WORD))) return false;
+        memset(reachable, 0, cells);
+        WORD queue[40 * 40];
+        int tail = 0;
+        auto visit = [&](int pos) {
+            if (pos < 40 || pos >= cells - 40 || pos % 40 == 0 || pos % 40 == 39 ||
+                reachable[pos]) return;
+            // Require a player's footprint, not a diagonal or a one-cell crack.
+            // Live units stamp NO_PATH transiently; they aren't terrain.
+            for (int dy : {-40, 0, 40}) for (int dx = -1; dx <= 1; ++dx) {
+                const WORD flags = map->pMapStart[pos + dy + dx];
+                if (flags & ((flags & 0x180) ? 0x0C09 : 0x1C09)) return;
+            }
+            reachable[pos] = 1;
+            queue[tail++] = static_cast<WORD>(pos);
+        };
+        // Harem: the two widened arches straddle x=40. Cellar: the
+        // north chambers also open south into the hall across y=40.
+        const int row = top == 0 ? 37 : top == 40 ? 5 : 4;
+        visit(row * 40 + (left ? 2 : 37));
+        if (level->dwSizeY == 16 && !top) {
+            if (left) visit(row * 40 + 25);
+            else {
+                visit(row * 40 + 12);
+                visit(row * 40 + 32);
+            }
+        }
+        for (int head = 0; head < tail; ++head) {
+            const int pos = queue[head];
+            visit(pos - 1); visit(pos + 1);
+            visit(pos - 40); visit(pos + 40);
+        }
+        return tail != 0;
+    }
+};
+bool PlanPalaceSpawn(ConstructorRecord& spawn) {
+    PalaceFloor floor;
+    if (!floor.Build(spawn.room)) return false;
+    const CollMap* map = spawn.room->Coll;
+    int best = -1;
+    int64_t nearest = INT64_MAX;
+    for (int pos = 0; pos < 40 * int(map->dwSizeGameY); ++pos) {
+        if (!floor.reachable[pos]) continue;
+        const int64_t dx = int64_t(map->dwPosGameX) + pos % 40 - spawn.x;
+        const int64_t dy = int64_t(map->dwPosGameY) + pos / 40 - spawn.y;
+        const int64_t distance = (std::max)(std::abs(dx), std::abs(dy));
+        if (distance >= nearest) continue;
+        WORD occupied = 0;
+        for (int offset : {-40, 0, 40}) for (int x = -1; x <= 1; ++x)
+            occupied |= map->pMapStart[pos + offset + x];
+        if (occupied & 0x3F89) continue;
+        nearest = distance;
+        best = pos;
+        if (!distance) break;
+    }
+    if (best < 0) return false;
+    spawn.x = map->dwPosGameX + best % 40;
+    spawn.y = map->dwPosGameY + best / 40;
+    spawn.extra = -1;
+    return true;
+}
 // EEF10's E7B0 stat initialization completed when the trampoline returns.
 UnitAny* __fastcall NaturalHook(ConstructorRecord* record) {
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
@@ -676,6 +770,14 @@ UnitAny* __fastcall NaturalHook(ConstructorRecord* record) {
     }
     const bool nativeExtra = configuredArea &&
         ServerSpawns::PreserveNativeMonsterClass(record->game, configuredArea, originalClass);
+    // EEF10 can search around the request, past a wall. Use its exact-tile
+    // mode on the palace maps, without changing the caller's pack origin.
+    ConstructorRecord placed;
+    if (configured && PalaceCombatMap(record->room->pRoom2->pLevel)) {
+        placed = *record;
+        if (!PlanPalaceSpawn(placed)) return nullptr;
+        record = &placed;
+    }
     const bool remap = configured && !nativeExtra && !selectedClassMatched;
     if (remap) record->classId = int(configured >> 16);
     UnitAny* unit = gNaturalConstructor(record);
@@ -886,6 +988,9 @@ bool Reserve(Room1* room, int px, int py, size_t count, std::vector<Tile>& tiles
     const CollMap* map = room->Coll;
     const uint64_t cells = uint64_t(map->dwSizeGameX) * map->dwSizeGameY;
     if (!cells || cells > 65536 || !Readable(map->pMapStart, static_cast<size_t>(cells) * sizeof(WORD))) return false;
+    PalaceFloor floor;
+    const bool palace = PalaceCombatMap(room->pRoom2->pLevel);
+    if (palace && !floor.Build(room)) return false;
     for (int radius = firstRadius; radius <= lastRadius && tiles.size() < count; ++radius) {
         for (int dy = -radius; dy <= radius && tiles.size() < count; ++dy) {
             for (int dx = -radius; dx <= radius && tiles.size() < count; ++dx) {
@@ -901,6 +1006,8 @@ bool Reserve(Room1* room, int px, int py, size_t count, std::vector<Tile>& tiles
                         (map->pMapStart[size_t(my) * map->dwSizeGameX + size_t(mx)] & 0x3E01)) { free = false; break; }
                 }
                 if (!free) continue;
+                if (palace && !floor.reachable[(y - map->dwPosGameY) * 40 +
+                    (x - map->dwPosGameX)]) continue;
                 for (const Tile& reserved : tiles)
                     if (std::abs(x - reserved.x) <= 2 && std::abs(y - reserved.y) <= 2) { free = false; break; }
                 if (!free) continue;
@@ -1506,7 +1613,7 @@ bool PrepareRoomClear(std::string& error) {
     return AreaPopulation::PrepareRoomClear(error);
 }
 // The current game thread owns these room and unit lists for this traversal.
-RoomClearState QueryRoomClear(void* game, UnitAny* player, DWORD expectedLevel, unsigned* remaining) {
+RoomClearState QueryRoomClear(void* game, UnitAny* player, DWORD expectedLevel, unsigned* remaining, POINT* positions, unsigned capacity) {
     if (remaining) *remaining = 0;
     if (!game || !player || player->dwType != UNIT_PLAYER || !player->pPath ||
         !player->pPath->pRoom1 || !player->pPath->pRoom1->pRoom2 ||
@@ -1531,12 +1638,16 @@ RoomClearState QueryRoomClear(void* game, UnitAny* player, DWORD expectedLevel, 
                 continue;
             if (static_cast<int>(D2COMMON_GetUnitStat(unit, 6, 0)) > 0) {
                 if (!remaining) return RoomClearState::LivingHostiles;
+                if (positions && *remaining < capacity) {
+                    if (!unit->pPath) return RoomClearState::Unavailable;
+                    positions[*remaining] = {unit->pPath->xPos, unit->pPath->yPos};
+                }
                 ++*remaining;
             }
         }
     }
     if (!rooms) return RoomClearState::Unavailable;
-    return AreaPopulation::QueryInactiveRoomClear(game, player, expectedLevel, remaining);
+    return AreaPopulation::QueryInactiveRoomClear(game, player, expectedLevel, remaining, positions, capacity);
 }
 
 json Execute(void* game, UnitAny* serverPlayer, const Request& request) {

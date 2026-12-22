@@ -253,7 +253,7 @@ bool PrepareRoomClear(std::string& error) {
     if (!bound) error = "unsupported S13 inactive population bindings";
     return bound;
 }
-ServerMonsters::RoomClearState QueryInactiveRoomClear(void* game, UnitAny* player, unsigned expectedLevel, unsigned* remaining) {
+ServerMonsters::RoomClearState QueryInactiveRoomClear(void* game, UnitAny* player, unsigned expectedLevel, unsigned* remaining, POINT* positions, unsigned capacity) {
     using State = ServerMonsters::RoomClearState;
     if (!game || !player || !player->pPath || !player->pPath->pRoom1 ||
         !player->pPath->pRoom1->pRoom2 || !player->pPath->pRoom1->pRoom2->pLevel ||
@@ -300,6 +300,8 @@ ServerMonsters::RoomClearState QueryInactiveRoomClear(void* game, UnitAny* playe
                 monster->maxHp <= 0 || monster->hp <= 0 || monster->hp > monster->maxHp)
                 return State::Unavailable;
             if (!remaining) return State::LivingHostiles;
+            if (positions && *remaining < capacity)
+                positions[*remaining] = {monster->x, monster->y};
             ++*remaining;
         }
     }

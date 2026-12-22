@@ -21,6 +21,10 @@ ItemDisplay[fgd]: %NAME% // Mana Stolen
 ItemDisplay[fge]: %NAME% // All Resistances
 ItemDisplay[fgf]: %NAME% // Life and Mana After Each Kill
 ItemDisplay[fgg]: %NAME% // All Skills
+ItemDisplay[fgh]: %NAME% // Fire Pierce
+ItemDisplay[fgi]: %NAME% // Lightning Pierce
+ItemDisplay[fgj]: %NAME% // Cold Pierce
+ItemDisplay[fgk]: %NAME% // Poison Pierce
 
 // Talisman: general portal reroll
 ItemDisplay[rrl]: %NAME% // Talisman of Transmutation

@@ -212,10 +212,10 @@ void lootTables() {
     });
     std::cout << ',';
     table("Socketables gem grade", "Per Socketables-focus gem selection, not per kill or per socketable. Only eligible gem bases of the selected grade can drop; a missing grade is not replaced by a nearby one.",
-        {"Run depth", "Chipped %", "Flawed %", "Normal %", "Flawless %", "Perfect %"}, [](auto row) {
+        {"Run depth", "Flawless %", "Perfect %"}, [](auto row) {
         for (int d = 1; d <= 99; ++d) {
             auto grade = [d](unsigned g) { return percent([=](auto r) { return SocketablesGemTier(d, r) == g; }); };
-            row(d, grade(0), grade(1), grade(2), grade(3), grade(4));
+            row(d, grade(3), grade(4));
         }
     });
 }

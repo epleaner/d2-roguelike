@@ -39,6 +39,10 @@ After the last monster dies, look near your character for up to three red portal
 
 [Monster portals](https://abyss.elipleaner.com/gallery/#zones) show the reward, map size, modifiers and any change in monster density. Boss portals show just the boss’s name. When one appears, it’s the only way forward.
 
+Open the automap to find the last monsters. Each living enemy appears as a small white dot. Type `run dots` in chat to hide the dots or show them again. The setting carries over between games.
+
+In Treasure rooms, look to the left of the chests for the exits. In Evil Urn rooms, look below the urns.
+
 **Pick up your loot before you leave.** Portals are one-way. Even if you see the same map again, your old drops will be gone.
 
 ### Save and resume
@@ -55,8 +59,9 @@ Town Portal and Identify scrolls and tomes aren’t available. Monsters have an 
 
 ### Depth and difficulty
 
-- **Depth 5:** Your first Tome upgrade, if you’re carrying the Tome. Optional encounters and campaign bosses can start appearing here.
-- **Through depth 15:** Monsters don’t passively regenerate life. Map modifiers that add regeneration or flat physical damage reduction are excluded through depth 30.
+- **Depth 5:** Your first Tome upgrade, if you’re carrying the Tome. Optional encounters can start appearing here.
+- **Through depth 15:** Monsters don’t passively regenerate life. Through depth 50, map modifiers that grant monsters life leech, regeneration or flat physical damage reduction give you a reward bonus instead.
+- **Bosses:** Both your level and depth must qualify. Act bosses need at least 12 for Andariel, 22 for Duriel, 26 for Mephisto, 40 for Diablo and 60 for Baal. Higher monster level requirements still apply.
 - **Depths 31–80:** You lose 2 points of elemental and poison resistance per depth, for a total of −100. The All Resistances inscription offsets part of the penalty.
 - **Depth 80:** Map bosses can appear. Ubers follow at depth 85.
 - **Past depth 99:** Your character caps at level 99, but the run continues. Monsters and bosses gain life and physical attack damage. At depth 199, that’s 80% more life and 37.5% more damage before rounding.
@@ -68,7 +73,7 @@ Monster zones have at least four enemies at depth 100. The minimum rises by one 
 | Portal | Drops |
 | --- | --- |
 | Equipment | Normal, magic and rare gear. Base rare chance rises from 38% to 60% by depth 46. |
-| Socketables | Socketed bases, runes, gems and jewels. All gems are Perfect from depth 35. |
+| Socketables | Socketed bases, runes, Flawless or Perfect gems and jewels. All gems here are Perfect from depth 35. |
 | Unique or Set | Only items of the listed quality. Once a set piece drops, missing pieces of that set get double weight. Duplicates can still drop. |
 | Jewelry | Rings and amulets |
 | Charm | Charms |
@@ -161,14 +166,17 @@ Each effect can be learned once. Its strength depends on your current depth, no 
 | All Resistances | 10 | 30 | 49 |
 | Life and Mana After Each Kill | 3 / 2 | 7 / 4 | 10 / 5 |
 | All Skills | 1 | 2 | 4 |
+| Enemy Fire, Lightning, Cold or Poison Resistance (each) | −3% | −7% | −10% |
 
-All Skills starts at +1 at depth 5, then gains another point at 33, 66 and 99. The pool has 16 effects, but only 13 summit maps are available in one run.
+Each element has its own Pierce inscription. All Skills starts at +1 at depth 5, then gains another point at 33, 66 and 99. The pool has 20 effects, but only 13 summit maps are available in one run.
 
 [<img src="https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp" alt="Tome of Rememberance with 13 inscriptions at depth 99, including 99% Magic Find and 99% experience" width="380">](https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp)
 
 ## Roguelike items
 
 Right-click a **Talisman of Transmutation** (`rrl`) or **Edict**, then click an unopened portal. A Talisman rerolls it at random. An Edict targets a particular destination or reward.
+
+When the portal changes, a Talisman plays the Cube transmute sound. Each Edict has its own sound. Arming the item or choosing an invalid target won’t play it.
 
 If you roll a boss, the other portals disappear. Rerolling that same boss portal gives another boss. The effect ends when you enter: it doesn’t force the next set of exits.
 
@@ -209,7 +217,7 @@ Still missing an item? Try **Show All Items** or temporarily disable the filter.
 
 Close Diablo II, select the same game copy in the launcher and click **Play** while online. The updater leaves your character saves and run files untouched.
 
-**If your launcher predates v0.8.72, replace it with the [latest download](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe) first.** Play updates the mod, not the launcher. After the first online update, the new launcher checks the saved signature and game DLL even when you’re offline.
+**If your launcher predates v0.8.73, replace it with the [latest download](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe) first.** Play updates the mod, not the launcher. After the first online update, the new launcher checks the saved signature and game DLL even when you’re offline.
 
 Each [release](https://github.com/epleaner/pd2-abyss/releases/latest) includes [SHA-256 checksums](https://github.com/epleaner/pd2-abyss/releases/latest/download/SHA256SUMS) and a [Microsoft Defender scan report](https://github.com/epleaner/pd2-abyss/releases/latest/download/defender-scan.json). Before running the launcher, compare `Get-FileHash .\The-Abyss.exe -Algorithm SHA256` in PowerShell with the matching checksum. A clean scan can’t guarantee that another antivirus or a runtime check won’t flag the mod.
 

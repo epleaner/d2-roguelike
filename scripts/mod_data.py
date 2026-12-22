@@ -570,10 +570,10 @@ def _validated_row_templates(operations, baseline):
     return operations
 
 _CUBE = "data/global/excel/cubemain.txt"
-_MAX_CUBE_RECIPES = 80
+_MAX_CUBE_RECIPES = 112
 _BASE_ITEM_TABLES = ("misc.txt", "armor.txt", "weapons.txt")
 _ITEM_CODE = re.compile(r"[a-z0-9]{3,4}\Z")
-_FORGE_TOKEN = re.compile(r"fg[1-9a-g]")
+_FORGE_TOKEN = re.compile(r"fg[1-9a-k]")
 _RECIPE_DESCRIPTION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{1,63}\Z")
 _UNIQUE_ITEMS = "data/global/excel/uniqueitems.txt"
 _PROPERTIES = "data/global/excel/properties.txt"

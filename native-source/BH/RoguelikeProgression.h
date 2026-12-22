@@ -309,22 +309,25 @@ enum class ForgeEffect : std::uint8_t {
     MagicFind, Experience, Attributes, MaximumLife, MaximumMana, FasterCastRate,
     IncreasedAttackSpeed, FasterRunWalk, FasterHitRecovery,
     PhysicalDamageReduction, AttackRating, LifeSteal, ManaSteal,
-    AllResistances, LifeAndManaAfterEachKill, AllSkills
+    AllResistances, LifeAndManaAfterEachKill, AllSkills,
+    FirePierce, LightningPierce, ColdPierce, PoisonPierce
 };
 
-inline constexpr unsigned forgeEffectCount = 16;
+inline constexpr unsigned forgeEffectCount = 20;
 inline constexpr unsigned forgeChanceDenominator = 5;
 
 inline constexpr const char* forgeTokens[] = {
     "fg1", "fg2", "fg3", "fg4", "fg5", "fg6", "fg7",
-    "fg8", "fg9", "fga", "fgb", "fgc", "fgd", "fge", "fgf", "fgg"
+    "fg8", "fg9", "fga", "fgb", "fgc", "fgd", "fge", "fgf", "fgg",
+    "fgh", "fgi", "fgj", "fgk"
 };
 inline constexpr const wchar_t* forgeOutcomes[] = {
     L"Magic Find", L"Experience", L"All Attributes", L"Maximum Life",
     L"Maximum Mana", L"Faster Cast Rate", L"Increased Attack Speed",
     L"Faster Run/Walk", L"Faster Hit Recovery",
     L"Physical Damage Reduction", L"Attack Rating", L"Life Steal",
-    L"Mana Steal", L"All Resistances", L"Life and Mana After Each Kill", L"All Skills"
+    L"Mana Steal", L"All Resistances", L"Life and Mana After Each Kill", L"All Skills",
+    L"Fire Pierce", L"Lightning Pierce", L"Cold Pierce", L"Poison Pierce"
 };
 static_assert(sizeof(forgeTokens) / sizeof(*forgeTokens) == forgeEffectCount);
 static_assert(sizeof(forgeOutcomes) / sizeof(*forgeOutcomes) == forgeEffectCount);

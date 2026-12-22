@@ -4,7 +4,19 @@
 #include "D2Ptrs.h"
 #include "ServerSpawns.h"
 #include "BH.h"
+#include "Drawing.h"
 namespace RoguelikeImbuePanel { void Tick(); void OutOfGame(); }
+namespace ServerSpawns {
+void DrawMonsterDot(int x, int y) {
+    POINT p;
+    Drawing::Hook::ScreenToAutomap(&p, x, y);
+    constexpr int radius = 1;
+    if (p.x < radius || p.y < radius || p.x + radius > int(*p_D2CLIENT_ScreenSizeX) ||
+        p.y + radius > int(*p_D2CLIENT_ScreenSizeY)) return;
+    Drawing::Boxhook::Draw(p.x - radius, p.y - radius, 2 * radius, 2 * radius,
+        0x20, Drawing::BTHighlight);
+}
+}
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -87,8 +99,10 @@ void GameLoop() {
 #include "D2Handlers.h"
 
 void GameAutomapDraw() {
-	if (BH::initialized && GameState::IsGameReady())
+	if (BH::initialized && GameState::IsGameReady()) {
 		__raise BH::moduleManager->OnAutomapDraw();
+		ServerSpawns::DrawMonsterDots();
+	}
 }
 
 // ProjectDiablo already owns the command-input callsite on S14.

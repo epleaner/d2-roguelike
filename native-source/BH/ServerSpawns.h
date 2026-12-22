@@ -27,6 +27,7 @@ namespace ServerSpawns {
     unsigned TooltipRunDepth();
     void SettleRunFrame();
     void DrawBuffTimers(const std::string& directory);
+    void DrawMonsterDots();
     nlohmann::json CreateRoguelikePortal(const nlohmann::json& args);
     nlohmann::json CreateRoguelikeTrigger(const nlohmann::json& args);
     nlohmann::json InteractRoguelikePortal(const nlohmann::json& args);
