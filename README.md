@@ -48,7 +48,7 @@ Choose **Play in Wine** to start with sound enabled. The window maximizes after 
 
 Kill the first Zombie and pick up the **Tome of Rememberance**, **Horadric Cube** and **Horadric Almanac**. Keep the Tome in your charm inventory.
 
-Clear a combat map to earn a level on top of your kill XP. Chat shows how many monsters are left, including any you haven’t seen yet.
+Clear a combat map to earn a level on top of your kill XP. Your living mercenary also gains a level, up to your level and level 99. Chat shows how many monsters are left, including any you haven’t seen yet.
 
 After the last monster dies, look near your character for up to three red portals. If you’re in a tight corner and the exits haven’t opened, step onto open floor. The game retries nearby rather than placing portals in a distant room. This also applies to events and saved choices.
 
@@ -120,9 +120,9 @@ Some rings, amulets and boots grant 1% Magic Find or monster XP per zone entered
 | Alkor | Craft Infusions and bases for crafting |
 | Gheed | Magic and rare weapons and armor |
 
-Markets have no stash or waypoint. Merchants don’t sell sets or uniques.
+Anya and Alkor display rings on the left and amulets on the right. Markets have no stash or waypoint. Merchants don’t sell sets or uniques.
 
-**Sanctuary:** Five shrines surround a well in Upper Kurast: experience, stamina, skill and two random shrines. The chest holds 4–10 rejuvenations, all full from character level 65.
+**Sanctuary:** Five shrines surround a well in Upper Kurast: experience, stamina, skill and two random shrines. Shrine buffs keep their remaining time when you take a portal. The chest holds 4–10 rejuvenations, all full from character level 65.
 
 **Treasure:** Each of the five palace chests drops 1–3 items and 1–3 piles of gold, with a separate chance at a Talisman or Edict. The first chest you open also drops 1–5 Worldstone Shards.
 

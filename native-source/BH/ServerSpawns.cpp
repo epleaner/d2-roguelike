@@ -557,6 +557,51 @@ bool AttachAutomapOptions(BYTE* client) {
     return DetourAttach(&originalPageSelection, reinterpret_cast<void*>(SelectOptionsPage)) == NO_ERROR &&
         DetourAttach(&originalOptionLabel, reinterpret_cast<void*>(DrawOptionLabel)) == NO_ERROR;
 }
+// PD2 S14 clears ten shrine lists on map entry. Leave the original lists and
+// expiry events alone for the run player; do not bypass the rest of map setup.
+void* originalMapShrineClear = nullptr;
+void* afterMapShrineClear = nullptr;
+bool __fastcall KeepRunShrines(void* game, UnitAny* player, int level) {
+    const int active = runArrivalLevel ? runArrivalLevel : runStage.load();
+    return game && game == runGame.load() && player == runPlayer &&
+        level == active && level >= 138 && level <= 254 && zoneSlots[level].configured;
+}
+__declspec(naked) void MapShrineClearHook() {
+    __asm {
+        push dword ptr [ebp + 0x10]
+        mov edx, esi
+        mov ecx, edi
+        call KeepRunShrines
+        test al, al
+        jz stock
+        jmp dword ptr [afterMapShrineClear]
+    stock:
+        jmp dword ptr [originalMapShrineClear]
+    }
+}
+bool AttachMapShrineClear() {
+    BYTE* pd = reinterpret_cast<BYTE*>(GetModuleHandleA("ProjectDiablo.dll"));
+    if (!pd) return false;
+    BYTE* first = pd + 0x38b0de;
+    constexpr BYTE states[] = {128,129,137,135,132,131,130,133,134,136};
+    constexpr BYTE next[] = {0xff,0x75,0x10,0x8d,0x87,0xfa,0x21,0,0,0x8b,0xd6};
+    BYTE* end = first + sizeof(states) * 12;
+    if (!Readable(first, end - first + sizeof(next)) || memcmp(end, next, sizeof(next)))
+        return false;
+    BYTE* site = first;
+    for (BYTE state : states) {
+        // mov edx,state; mov ecx,esi; call RemoveState
+        const BYTE args[] = {0xba,state,0,0,0,0x8b,0xce,0xe8};
+        int displacement;
+        memcpy(&displacement, site + 8, sizeof(displacement));
+        if (memcmp(site, args, sizeof(args)) || displacement != (pd + 0x37f4f0) - (site + 12))
+            return false;
+        site += 12;
+    }
+    originalMapShrineClear = first;
+    afterMapShrineClear = end;
+    return DetourAttach(&originalMapShrineClear, reinterpret_cast<void*>(MapShrineClearHook)) == NO_ERROR;
+}
 // Authenticated client level-entry renderer; non-run areas retain the stock DC6.
 using EntryBanner = void (__cdecl*)();
 EntryBanner originalEntryBanner = nullptr;
@@ -929,7 +974,8 @@ bool MarketEquipmentFailure(const char* reason) {
     return false;
 }
 bool MarketGridFreeCells(const Inventory* inventory, unsigned page,
-    unsigned& freeCells) {
+    unsigned& freeCells, UnitAny**& cells) {
+    cells = nullptr;
     // S14 inventory grid is indexed by page+2; Monster inventory.txt is 10x10.
     static_assert(sizeof(InventoryStore) == 16, "pinned S14 merchant grid");
     if (!Readable(inventory, sizeof(Inventory)) ||
@@ -945,8 +991,7 @@ bool MarketGridFreeCells(const Inventory* inventory, unsigned page,
             size_t(inventory->dwStoresCount) * sizeof(InventoryStore)))
         return MarketEquipmentFailure("unreadable_grid_stores");
     const InventoryStore& grid = inventory->pStores[index];
-    const UnitAny* const* cells = nullptr;
-    memcpy(&cells, reinterpret_cast<const BYTE*>(&grid) + 12, sizeof(cells));
+    cells = reinterpret_cast<UnitAny**>(grid.pArray);
     marketEquipmentDiagnostic.gridWidth = grid.Width;
     marketEquipmentDiagnostic.gridHeight = grid.Height;
     marketEquipmentDiagnostic.gridCellsPresent = cells != nullptr;
@@ -1622,6 +1667,7 @@ bool InstallChoiceNames(std::string& error) {
         DetourAttach(reinterpret_cast<void**>(&originalNaturalDrop),
             reinterpret_cast<void*>(NaturalDropHook)) != NO_ERROR ||
         !AttachAutomapOptions(client) ||
+        !AttachMapShrineClear() ||
         !AttachArmoryRackOperators(gameImage) ||
         !AttachEvilUrnOperator(gameImage) ||
         !AttachImbueAltarOperator(gameImage) ||
@@ -2297,6 +2343,42 @@ bool MarketRoleCandidateForBase(const D2ItemDataTbl* bases,
     candidate = {base.dwcode, category, quality, superiorAllowed, rareAllowed};
     return true;
 }
+// Before the trade is marked ready, pack the native rolls from opposite
+// edges. Unequal counts can share one boundary column. Keep each item's
+// server coordinates in sync with its cell for purchases and removal.
+bool ArrangeMarketJewelry(UnitAny** cells, int itemLevel) {
+    std::array<UnitAny*, 100> ordered{};
+    unsigned left = 0, right = 100;
+    for (unsigned i = 0; i < 100; ++i) {
+        UnitAny* item = cells[i];
+        if (!item) continue;
+        if (!Readable(item, sizeof(UnitAny)) || item->dwType != UNIT_ITEM ||
+            !Readable(item->pItemPath, sizeof(ItemPath)) ||
+            item->pItemPath->dwPosX != i % 10 || item->pItemPath->dwPosY != i / 10)
+            return MarketEquipmentFailure("invalid_jewelry_position");
+        MerchantQuality::ItemTypeFacts facts{};
+        if (!MarketTypeFactsForBase(stockMarketBases, stockMarketTypes,
+                item->dwTxtFileNo, itemLevel, facts))
+            return MarketEquipmentFailure("invalid_jewelry_base");
+        if (facts.traits & MerchantQuality::TypeRing)
+            ordered[left++] = item;
+        else if (facts.traits & MerchantQuality::TypeAmulet)
+            ordered[--right] = item;
+        else
+            return MarketEquipmentFailure("invalid_jewelry_type");
+    }
+    // Native cells are row-major; the display order here is column-major.
+    for (unsigned i = 0; i < 100; ++i) {
+        const unsigned x = i / 10, y = i % 10;
+        UnitAny* item = ordered[i];
+        cells[y * 10 + x] = item;
+        if (item) {
+            item->pItemPath->dwPosX = x;
+            item->pItemPath->dwPosY = y;
+        }
+    }
+    return true;
+}
 bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
     const unsigned attempts = marketEquipmentDiagnostic.attempts + 1;
     marketEquipmentDiagnostic = {};
@@ -2359,7 +2441,10 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
         marketEquipmentDiagnostic.placed = 0;
         if (!count) continue;
         unsigned freeCells = 0;
-        if (!MarketGridFreeCells(npc->pInventory, page, freeCells)) return false;
+        UnitAny** cells = nullptr;
+        if (!MarketGridFreeCells(npc->pInventory, page, freeCells, cells)) return false;
+        const bool freshJewelry = freeCells == 100 && static_cast<int>(page) ==
+            MerchantQuality::StoreTab(role, MerchantQuality::Category::Jewelry);
         marketEquipmentDiagnostic.freeCells = freeCells;
         if (!freeCells) continue;
         const bool equipmentPage = [&]() {
@@ -2417,7 +2502,7 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
             if (quality == 2) normalPlaced = true;
             if (quality == 3) superiorPlaced = true;
             unsigned remaining = 0;
-            if (!MarketGridFreeCells(npc->pInventory, page, remaining))
+            if (!MarketGridFreeCells(npc->pInventory, page, remaining, cells))
                 return false;
             if (remaining >= freeCells)
                 return MarketEquipmentFailure("item_did_not_occupy_page");
@@ -2425,6 +2510,8 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
             marketEquipmentDiagnostic.placed = ++placed;
             ++marketEquipmentDiagnostic.totalPlaced;
         }
+        if (freshJewelry && placed && !ArrangeMarketJewelry(cells, itemLevel))
+            return false;
         if ((equipmentPage ? freeCells != 0 : placed < target) &&
             marketEquipmentDiagnostic.unfillablePage == 255) {
             marketEquipmentDiagnostic.unfillablePage = page;
@@ -3555,6 +3642,96 @@ UnitAny* FindServerMonster(void* game, DWORD id) {
     return found && Readable(found, sizeof(UnitAny)) &&
         found->dwType == UNIT_MONSTER && found->dwUnitId == id ? found : nullptr;
 }
+// D2Game+DEA88: hireable pet bucket 7, excluding inactive records. Resolve
+// the GUID on the server instead of trusting the client's mercenary portrait.
+UnitAny* LiveClearMerc(void* game, UnitAny* player) {
+    if (!game || !player || !Readable(player->pPlayerData, sizeof(PlayerData))) return nullptr;
+    const DWORD* list = player->pPlayerData->pPetList;
+    if (!Readable(list, sizeof(DWORD))) return nullptr;
+    const auto* buckets = reinterpret_cast<const DWORD*>(*list);
+    constexpr unsigned hireable = 7 * 3; // 12 bytes per pet type
+    if (!Readable(buckets, (hireable + 1) * sizeof(DWORD))) return nullptr;
+    auto* pet = reinterpret_cast<const DWORD*>(buckets[hireable]);
+    for (unsigned i = 0; i < 32 && Readable(pet, 6 * sizeof(DWORD)); ++i) {
+        if (!(pet[0] & 1)) {
+            UnitAny* merc = FindServerMonster(game, pet[1]);
+            if (!merc || merc->dwMode == 0 || merc->dwMode == 12 ||
+                static_cast<int>(D2COMMON_GetUnitStat(merc, STAT_HP, 0)) <= 0) return nullptr;
+            return merc;
+        }
+        pet = reinterpret_cast<const DWORD*>(pet[5]);
+    }
+    return nullptr;
+}
+json InspectLiveMerc(void* game, UnitAny* player) {
+    UnitAny* merc = LiveClearMerc(game, player);
+    if (!merc) return nullptr;
+    return {{"unit_id", merc->dwUnitId}, {"class_id", merc->dwTxtFileNo},
+        {"level", D2COMMON_GetBaseStatSigned(merc, STAT_LEVEL, 0)},
+        {"experience", D2COMMON_GetBaseStatSigned(merc, STAT_EXP, 0)},
+        {"next_experience", D2COMMON_GetBaseStatSigned(merc, STAT_NEXTEXPERIENCE, 0)}};
+}
+bool AwardMercClearLevel(void* game, UnitAny* player) {
+    UnitAny* merc = LiveClearMerc(game, player);
+    if (!merc) return true;
+    const int level = D2COMMON_GetBaseStatSigned(merc, STAT_LEVEL, 0);
+    if (level < 1) return false;
+    if (level >= 99 || level >= static_cast<int>(D2COMMON_GetUnitStat(player, STAT_LEVEL, 0)))
+        return true;
+    const auto* image = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2Game.dll"));
+    if (!image) return false;
+    const int next = D2COMMON_GetBaseStatSigned(merc, STAT_NEXTEXPERIENCE, 0);
+    // PD2 stops setting the next XP threshold at 98. Its hireling stat
+    // refresh still supports 99 and raises XP to that level's saved floor.
+    if (level == 98 && !next) {
+        const BYTE* grow = image + 0x48BA0;
+        const BYTE* notify = image + 0x48950;
+        static const BYTE growth[] = {0x83,0xec,0x50,0x55,0x8b,0x6c,0x24,0x60};
+        static const BYTE update[] = {0x56,0x50,0x8b,0xf1,0xe8,0x67,0x1b,0xfc,0xff};
+        if (!Readable(grow, sizeof(growth)) || memcmp(grow, growth, sizeof(growth)) ||
+            !Readable(notify, sizeof(update)) || memcmp(notify, update, sizeof(update))) return false;
+        __asm {
+            push 99
+            push merc
+            push player
+            push game
+            call grow
+            mov eax, player
+            mov ecx, game
+            call notify
+        }
+        return D2COMMON_GetBaseStatSigned(merc, STAT_LEVEL, 0) == 99;
+    }
+    // D2Common #10448: threshold(n) = n*n*(n+1)*Exp/Lvl. The coefficient
+    // is constant across each hireling's tiers. Keep partial progress by
+    // awarding the current level's interval; the next interval is larger.
+    const int xp = D2COMMON_GetBaseStatSigned(merc, STAT_EXP, 0);
+    const int scale = (level + 1) * (level + 1) * (level + 2);
+    if (next <= 0 || next % scale != 0) return false;
+    const int floorXp = level * level * (level + 1) * (next / scale);
+    if (xp < floorXp || xp >= next) return false;
+    const int interval = next - floorXp;
+    // D2Game+DEB35 passes half XP in EAX. Use the game's award routine
+    // so stat growth, skill refresh, packets and level events stay native.
+    const BYTE* entry = image + 0xDDCB0;
+    static const BYTE prologue[] = {0x51,0x55,0x8b,0x6c,0x24,0x14,0x57,0x8b,0xf8,0x85,0xff};
+    static const BYTE addXp[] = {0x8b,0xd8,0x8d,0x3c,0x7b,0x6a,0x00};
+    static const BYTE refresh[] = {0xe8,0xec,0xad,0xf6,0xff,0x8b,0xc6,0x8b,0xcf,0xe8,0x93,0xab,0xf6,0xff};
+    if (!Readable(entry, 0xDDDDD - 0xDDCB0) || memcmp(entry, prologue, sizeof(prologue)) ||
+        memcmp(image + 0xDDD22, addXp, sizeof(addXp)) ||
+        memcmp(image + 0xDDDAF, refresh, sizeof(refresh))) return false;
+    const int bonus = interval / 2;
+    __asm {
+        push level
+        push merc
+        push player
+        push game
+        mov eax, bonus
+        call entry
+    }
+    return D2COMMON_GetBaseStatSigned(merc, STAT_LEVEL, 0) == level + 1 &&
+        D2COMMON_GetBaseStatSigned(merc, STAT_EXP, 0) == xp + interval;
+}
 // D2Common S13 GetLevel caches one Level per numeric ID in ActMisc+0x47C.
 // An allocated Level stub is still fresh until its Room2 list is generated.
 struct TargetStatus {
@@ -3985,6 +4162,13 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
     StatList* auraState = auraSkill ?
         D2COMMON_GetStateStatList(player, auraSkill->wAuraState) : nullptr;
     const bool auraStatePresent = auraState != nullptr;
+    json shrineExpiry = json::object();
+    for (DWORD id = 128; id <= 137; ++id) {
+        if (!D2COMMON_GetUnitState(player, id)) continue;
+        const StatList* list = D2COMMON_GetStateStatList(player, id);
+        if (list && list->_2[0] == id)
+            shrineExpiry[std::to_string(id)] = list->_2[1];
+    }
     const bool auraActive = auraContext &&
         runAuraPending.load(std::memory_order_acquire) &&
         static_cast<LONG>(auraFrame - runAura.endFrame) < 0;
@@ -4001,6 +4185,8 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
             {"run_serial", runActiveSerial},
             {"test_portal_before_clear", LabProfile::Port() > 0},
             {"skill_shrine_state", D2COMMON_GetUnitState(player, 0x86) != 0},
+            {"shrine_expiry_frames", std::move(shrineExpiry)}, {"server_frame", auraFrame},
+            {"mercenary", InspectLiveMerc(game, player)},
             {"root_level", runRootLevel},
             {"abyss_entry_voice", abyssEntryVoice.load(std::memory_order_acquire)},
             {"last_portal_sound", lastPortalSound.load()},
@@ -13227,6 +13413,8 @@ void TryCompleteClear(void* game, int level, UnitAny* starter) {
         runError = "native clear level award failed";
         return;
     }
+    if (!AwardMercClearLevel(game, runPlayer))
+        OutputDebugStringA("Roguelike: mercenary clear level award did not verify.\n");
     if (!zoneSlots[level].testOnly)
         OfferChoices(game, level);
 }
