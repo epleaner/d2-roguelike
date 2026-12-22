@@ -17,48 +17,73 @@ class Launcher(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(_TITLE)
-        self.minsize(600, 420)
-        self.columnconfigure(0, weight=1)
+        self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.folder = tk.StringVar()
-        self.status = tk.StringVar(value="Select the PD2 folder; Play installs or updates the mod automatically.")
+        self.status = tk.StringVar(value="Play installs or updates The Abyss in the selected folder.")
         self.events = queue.Queue()
         self.busy = False
         assets = Path(__file__).resolve().parent / "assets"
-        self.portal_image = tk.PhotoImage(file=str(assets / "red-portal.png")).subsample(3, 3)
+        self.background = tk.PhotoImage(file=str(assets / "launcher-background.png"))
         self.iconbitmap(default=str(assets / "red-portal.ico"))
 
-        frame = ttk.Frame(self, padding=18)
-        frame.grid(sticky="nsew")
-        frame.columnconfigure(0, weight=1)
-        heading = ttk.Frame(frame)
-        heading.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
-        ttk.Label(heading, image=self.portal_image).grid(row=0, column=0, padx=(0, 12))
-        ttk.Label(heading, text=_TITLE, font=("TkDefaultFont", 18, "bold")).grid(
-            row=0, column=1, sticky="w")
-        ttk.Label(frame, text="Single Player only • PD2 Season 14 patch 2\n"
-                              "The selected folder will be modified. Copy PD2 first to protect your original.\n"
-                              "This does not block PD2 Online; using the mod online may risk your account.\n"
-                              "In Single Player, click Enter the Abyss or Return to the Abyss.",
-                  justify="left", wraplength=560).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 12))
-        ttk.Label(frame, text="PD2 installation folder to modify").grid(row=2, column=0, columnspan=2, sticky="w")
-        self.folder_entry = ttk.Entry(frame, textvariable=self.folder)
-        self.folder_entry.grid(row=3, column=0, sticky="ew", pady=(3, 12))
-        self.folder_button = ttk.Button(frame, text="Browse…", command=self.browse)
-        self.folder_button.grid(row=3, column=1, padx=(8, 0), pady=(3, 12))
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=4, column=0, columnspan=2, sticky="w")
-        self.play_button = ttk.Button(buttons, text="Play", command=self.play)
-        self.play_button.grid(row=0, column=0, padx=(0, 8))
+        base, ivory, gold = "#100f10", "#fff5e3", "#efbf82"
+        body = ("Segoe UI", -15)
+        strong = ("Segoe UI", -15, "bold")
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure("TButton", font=strong, padding=(14, 6), foreground=ivory,
+                        background="#302a27", bordercolor="#796453",
+                        lightcolor="#302a27", darkcolor="#302a27")
+        style.map("TButton", background=[("disabled", "#302a27"), ("pressed", "#211c1a"),
+                                         ("active", "#493b30")],
+                  foreground=[("disabled", "#bbb1a9")], bordercolor=[("focus", gold)])
+        style.configure("Play.TButton", background=gold, foreground=base,
+                        lightcolor=gold, darkcolor=gold, bordercolor=gold)
+        style.map("Play.TButton", background=[("disabled", "#433932"), ("pressed", "#d59e64"),
+                                              ("active", "#ffdaa3")],
+                  bordercolor=[("focus", ivory)])
+        style.configure("TEntry", padding=7, fieldbackground="#201e1f", foreground=ivory,
+                        insertcolor=ivory, bordercolor="#887766", lightcolor="#201e1f",
+                        darkcolor="#201e1f")
+        style.map("TEntry", bordercolor=[("focus", gold)], fieldbackground=[("disabled", "#201e1f")],
+                  foreground=[("disabled", "#c2b9ae")])
+
+        width = self.background.width()
+        canvas = tk.Canvas(self, width=width, height=310, background=base, highlightthickness=0)
+        canvas.pack()
+        canvas.create_image(0, 0, image=self.background, anchor="nw")
+        canvas.create_text(32, 24, anchor="nw", text="SINGLE PLAYER ONLY   /   PD2 SEASON 14 PATCH 2",
+                           font=("Segoe UI", -12, "bold"), fill=gold)
+        canvas.create_text(30, 44, anchor="nw", text="The Abyss",
+                           font=("Georgia", -48, "bold"), fill=ivory)
+        canvas.create_text(32, 116, anchor="nw", text="Use a separate copy of Diablo II.",
+                           font=strong, fill=ivory)
+        canvas.create_text(32, 141, anchor="nw", font=body, fill=ivory,
+                           text="The launcher modifies the selected folder.\n"
+                                "PD2 Online is not blocked. Playing online with\n"
+                                "the mod installed puts your account at risk.")
+        canvas.create_text(32, 225, anchor="nw", text="PD2 installation folder", font=strong, fill=ivory)
+        fields = tk.Frame(canvas, bg=base)
+        canvas.create_window(32, 253, anchor="nw", width=width - 64, window=fields)
+        fields.columnconfigure(0, weight=1)
+        self.folder_entry = ttk.Entry(fields, textvariable=self.folder, font=body)
+        self.folder_entry.grid(row=0, column=0, sticky="ew")
+        self.folder_button = ttk.Button(fields, text="Browse…", command=self.browse)
+        self.folder_button.grid(row=0, column=1, padx=(10, 0))
+        buttons = tk.Frame(self, bg=base, padx=32)
+        buttons.pack(fill="x")
+        self.play_button = ttk.Button(buttons, text="Play", style="Play.TButton", command=self.play)
+        self.play_button.pack(side="right")
         self.controls = (self.folder_entry, self.folder_button, self.play_button)
         if install.is_wine():
             wine_button = ttk.Button(buttons, text="Play in Wine", command=lambda: self.play(wine=True))
-            wine_button.grid(row=0, column=1, padx=(0, 8))
+            wine_button.pack(side="right", padx=(0, 10))
             self.controls += (wine_button,)
             self.status.set("Play in Wine maximizes the game after the intro, with sound enabled.")
-        ttk.Button(buttons, text="Licenses", command=self.show_licenses).grid(row=0, column=2)
-        ttk.Label(frame, textvariable=self.status, wraplength=540, justify="left").grid(
-            row=5, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        ttk.Button(buttons, text="Licenses", command=self.show_licenses).pack(side="left")
+        tk.Label(self, textvariable=self.status, font=body, bg=base, fg="#e6daca",
+                 anchor="w", justify="left", wraplength=width - 64, padx=32, pady=18).pack(fill="x")
         self._initial_paths()
         self.after(100, self._deliver)
 
@@ -161,7 +186,7 @@ class Launcher(tk.Tk):
                 return
         self._run(f"Checking for updates and starting {_TITLE}…",
                   lambda folder: install.play(folder, wine=wine),
-                  lambda result: "Choose Single Player. Online play is not blocked and may risk your account."
+                  lambda result: "Choose Single Player, then Enter the Abyss or Return to the Abyss."
                   if result[1] else
                   "Update unavailable; started the installed version. Choose Single Player.")
 

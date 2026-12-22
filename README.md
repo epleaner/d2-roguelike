@@ -39,7 +39,7 @@ After the last monster dies, look near your character for up to three red portal
 
 [Monster portals](https://abyss.elipleaner.com/gallery/#zones) show the reward, map size, modifiers and any change in monster density. Boss portals show just the boss’s name. When one appears, it’s the only way forward.
 
-The automap shows living enemies as small white dots by default. To hide them, set **Esc → Options → Automap Options → Show Monsters** to **No**. The game remembers your choice.
+The automap shows living enemies as small red dots by default. To hide them, set **Esc → Options → Automap Options → Show Monsters** to **No**. The game remembers your choice.
 
 In Treasure rooms, look to the left of the chests for the exits. In Evil Urn rooms, look below the urns.
 
@@ -217,7 +217,7 @@ Still missing an item? Try **Show All Items** or temporarily disable the filter.
 
 Close Diablo II, select the same game copy in the launcher and click **Play** while online. The updater leaves your character saves and run files untouched.
 
-**If your launcher predates v0.8.73, replace it with the [latest download](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe) first.** Play updates the mod, not the launcher. After the first online update, the new launcher checks the saved signature and game DLL even when you’re offline.
+**If your launcher predates v0.8.73, replace it with the [latest download](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe) first.** Play updates the mod, not the launcher. To get the new dark background, download the launcher again. After the first online update, the launcher checks the saved signature and game DLL even when you’re offline.
 
 Each [release](https://github.com/epleaner/pd2-abyss/releases/latest) includes [SHA-256 checksums](https://github.com/epleaner/pd2-abyss/releases/latest/download/SHA256SUMS) and a [Microsoft Defender scan report](https://github.com/epleaner/pd2-abyss/releases/latest/download/defender-scan.json). Before running the launcher, compare `Get-FileHash .\The-Abyss.exe -Algorithm SHA256` in PowerShell with the matching checksum. A clean scan can’t guarantee that another antivirus or a runtime check won’t flag the mod.
 

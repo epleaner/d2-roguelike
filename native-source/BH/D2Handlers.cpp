@@ -14,7 +14,7 @@ void DrawMonsterDot(int x, int y) {
     if (p.x < radius || p.y < radius || p.x + radius > int(*p_D2CLIENT_ScreenSizeX) ||
         p.y + radius > int(*p_D2CLIENT_ScreenSizeY)) return;
     Drawing::Boxhook::Draw(p.x - radius, p.y - radius, 2 * radius, 2 * radius,
-        0x20, Drawing::BTHighlight);
+        0x62, Drawing::BTHighlight); // Bright red in the act palettes.
 }
 }
 #include <cstdint>

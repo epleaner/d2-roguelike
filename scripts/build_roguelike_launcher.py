@@ -18,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER_NAME = "The-Abyss"
 STORMLIB_SHA256 = "88eac929abe2c16503778f3fd44aa567670e9025349925ded8153682e0eb0167"
 ARTWORK_SHA256 = {
-    "red-portal.png": "0b1ba7a4ef6997df642266a0d411c8bb94cca595c57d5939ba36c593586d4991",
     "red-portal.ico": "db6e3b87f6e9404e02bb1708f9634d21c867d08a340cefd59d5a1ea6220dd25f",
 }
 SOURCE_FILES = (
@@ -29,7 +28,7 @@ SOURCE_FILES = (
     "standalone/mod_data_plan.py", "standalone/map_recipes.py", "standalone/ds1_reconstruct.py",
     "standalone/title_art.py", "standalone/tome_art.py", "standalone/releases.py",
     "standalone/release_signature.py", "standalone/requirements.txt", "standalone/licenses/Signature.txt",
-    "standalone/assets/abyss-title.dc6",
+    "standalone/assets/abyss-title.dc6", "standalone/assets/launcher-background.png",
     "standalone/licenses/Python.txt", "standalone/licenses/PyInstaller.txt",
     "standalone/licenses/DS1-Studio.txt",
     "standalone/licenses/OpenSSL.txt", "standalone/licenses/zlib.txt",
@@ -92,7 +91,7 @@ def build(stormlib: Path, artwork: Path, output: Path) -> dict:
                        "--paths", str(ROOT), "--paths", str(ROOT / "scripts"),
                        "--add-binary", str(stormlib) + ";.",
                        "--add-data", str(licenses) + ";licenses",
-                       "--add-data", str(assets / "red-portal.png") + ";assets",
+                       "--add-data", str(ROOT / "standalone/assets/launcher-background.png") + ";assets",
                        "--add-data", str(assets / "red-portal.ico") + ";assets",
                        "--add-data", str(ROOT / "standalone/assets/abyss-title.dc6") + ";assets",
                        "--workpath", str(temporary / "build"), "--distpath", str(output),
@@ -120,7 +119,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stormlib", required=True, type=Path, help="Verified StormLib.dll")
     parser.add_argument("--output", required=True, type=Path, help="New output directory")
-    parser.add_argument("--artwork", required=True, type=Path, help="Private directory containing the approved PNG and ICO")
+    parser.add_argument("--artwork", required=True, type=Path, help="Private directory containing the approved ICO")
     args = parser.parse_args()
     print(json.dumps(build(args.stormlib, args.artwork, args.output), indent=2))
 

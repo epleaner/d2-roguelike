@@ -1,6 +1,6 @@
 Red portal artwork
 
-The portal image is derived from the original Diablo II game artwork.
+The application icon is derived from the original Diablo II game artwork.
 Diablo II and its content are copyright Blizzard Entertainment, Inc.
 All rights reserved.
 
