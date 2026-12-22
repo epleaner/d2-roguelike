@@ -456,6 +456,107 @@ json ZoneAffixReceipt(const RoguelikeAffixes::Roll& roll) {
 }
 bool Readable(const void* address, size_t size);
 bool PortalArea(UnitAny* player, int expected);
+// S14 Patch #2 builds two Automap Options pages. Borrow their initialized
+// cells only while the page is open; PD2 still owns and frees the originals.
+struct MapPage { int count, spacing, baseline, cursor, height, reserved; };
+struct MapRow {
+    int type, expansion, y;
+    char name[260];
+    void* enabled;
+    void (__fastcall* change)(MapRow*);
+    void (__fastcall* load)(MapRow*);
+    void (__fastcall* refresh)(MapRow*);
+    int choices, value, reserved;
+    char choiceNames[4][260];
+    void* label;
+    void* cells[4];
+};
+static_assert(sizeof(MapPage) == 24 && sizeof(MapRow) == 0x550);
+static_assert(offsetof(MapRow, value) == 0x124 && offsetof(MapRow, label) == 0x53c);
+MapPage mapPage{};
+MapRow mapRows[10]{};
+MapRow* monsterRow = nullptr;
+void* originalPageSelection = nullptr;
+void* originalOptionLabel = nullptr;
+void* afterOptionLabel = nullptr;
+BYTE* settingsModule = nullptr;
+std::atomic<bool>& MonsterDotsEnabled();
+void __fastcall ChangeMonsterVisibility(MapRow* row);
+void __fastcall ExtendAutomapPage(MapPage** page, MapRow** rows) {
+    if (page != *reinterpret_cast<MapPage***>(settingsModule + 0x5d89ec) ||
+        rows != *reinterpret_cast<MapRow***>(settingsModule + 0x5d892c)) return;
+    const bool expansion = *rows == reinterpret_cast<MapRow*>(settingsModule + 0x476c88);
+    if (!expansion && *rows != reinterpret_cast<MapRow*>(settingsModule + 0x4916c0)) return;
+    if (*page != reinterpret_cast<MapPage*>(settingsModule + (expansion ? 0x470218 : 0x48f6b0)) ||
+        (*page)->count != (expansion ? 9 : 6)) return;
+    const int back = (*page)->count - 1;
+    const auto& party = (*rows)[expansion ? 5 : 3];
+    if (strcmp((*rows)[0].name, "AutoMapOptions") || strcmp((*rows)[back].name, "SPrevious") ||
+        strcmp(party.name, "AutoMapParty") || party.type != 1 || party.choices != 2 ||
+        !party.cells[0] || !party.cells[1]) return;
+    mapPage = **page;
+    ++mapPage.count;
+    std::copy_n(*rows, back, mapRows);
+    mapRows[back + 1] = (*rows)[back];
+    monsterRow = &mapRows[back];
+    *monsterRow = party;
+    monsterRow->change = ChangeMonsterVisibility;
+    monsterRow->load = monsterRow->refresh = nullptr;
+    monsterRow->value = MonsterDotsEnabled().load() ? 1 : 0;
+    *rows = mapRows;
+    *page = &mapPage;
+}
+// Before PD2 selects Previous, EDX/EAX point to the current page and row slots.
+__declspec(naked) void SelectOptionsPage() {
+    __asm {
+        pushad
+        mov ecx, edx
+        mov edx, eax
+        call ExtendAutomapPage
+        popad
+        jmp dword ptr [originalPageSelection]
+    }
+}
+void __fastcall DrawMonsterLabel(int baseline) {
+    const DWORD font = D2WIN_SetTextSize(D2FONT_FONT30);
+    wchar_t label[] = L"Show Monsters";
+    D2WIN_DrawText(label, int(*p_D2CLIENT_ScreenSizeX) / 2 - 230, baseline + 4, 4, 0);
+    D2WIN_SetTextSize(font);
+}
+// Only replace the left-hand DC6 label. The game draws the localized Yes/No,
+// handles mouse and keyboard input, and positions the selection markers.
+__declspec(naked) void DrawOptionLabel() {
+    __asm {
+        lea eax, [ecx + edi]
+        cmp eax, dword ptr [monsterRow]
+        jne stock
+        pushad
+        mov ecx, ebx
+        call DrawMonsterLabel
+        popad
+        jmp dword ptr [afterOptionLabel]
+    stock:
+        jmp dword ptr [originalOptionLabel]
+    }
+}
+bool AttachAutomapOptions(BYTE* client) {
+    settingsModule = reinterpret_cast<BYTE*>(GetModuleHandleA("ProjectDiablo.dll"));
+    if (!client || !settingsModule || !D2WIN_SetTextSize || !D2WIN_DrawText) return false;
+    const BYTE select[] = {0x8b,0x02,0x5f,0x5e,0x5b,0x8b,0x08,0xa1};
+    const BYTE label[] = {0x8b,0x8c,0x0f,0x3c,0x05,0x00,0x00,0x99,0x6a,0xff};
+    BYTE* selection = settingsModule + 0x2c3574;
+    BYTE* draw = client + 0x653b8;
+    if (!Readable(settingsModule + 0x5d89ec, sizeof(void*)) ||
+        !Readable(settingsModule + 0x5d892c, sizeof(void*)) ||
+        !Readable(selection, sizeof(select)) || memcmp(selection, select, sizeof(select)) ||
+        !Readable(draw, 0x29) || draw[0] != 0xa1 || draw[0x24] != 0xa1 ||
+        memcmp(draw + 5, label, sizeof(label)) || memcmp(draw + 1, draw + 0x25, 4)) return false;
+    originalPageSelection = selection;
+    originalOptionLabel = draw;
+    afterOptionLabel = draw + 0x24;
+    return DetourAttach(&originalPageSelection, reinterpret_cast<void*>(SelectOptionsPage)) == NO_ERROR &&
+        DetourAttach(&originalOptionLabel, reinterpret_cast<void*>(DrawOptionLabel)) == NO_ERROR;
+}
 // Authenticated client level-entry renderer; non-run areas retain the stock DC6.
 using EntryBanner = void (__cdecl*)();
 EntryBanner originalEntryBanner = nullptr;
@@ -1520,6 +1621,7 @@ bool InstallChoiceNames(std::string& error) {
         DetourAttach(&originalHoverCall, reinterpret_cast<void*>(PortalHoverHook)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalNaturalDrop),
             reinterpret_cast<void*>(NaturalDropHook)) != NO_ERROR ||
+        !AttachAutomapOptions(client) ||
         !AttachArmoryRackOperators(gameImage) ||
         !AttachEvilUrnOperator(gameImage) ||
         !AttachImbueAltarOperator(gameImage) ||
@@ -11247,7 +11349,13 @@ std::atomic<bool>& MonsterDotsEnabled() {
         GetPrivateProfileIntA("Automap", "MonsterDots", 1, MapSettingsPath().c_str()) != 0};
     return enabled;
 }
-std::atomic<bool> dotsChanged{false};
+void __fastcall ChangeMonsterVisibility(MapRow* row) {
+    const bool enabled = row->value != 0;
+    MonsterDotsEnabled().store(enabled);
+    if (MapSettingsPath().empty() || !WritePrivateProfileStringA(
+            "Automap", "MonsterDots", enabled ? "1" : "0", MapSettingsPath().c_str()))
+        D2CLIENT_PrintGameString(L"Could not save automap setting", Grey);
+}
 void CaptureMonsterDots(void* game, UnitAny* player) {
     const int level = runStage.load();
     if (level < 13 || level > 254 || !game || game != runGame.load() ||
@@ -11287,11 +11395,6 @@ int __fastcall ChatHook(void* game, UnitAny* player, BYTE* packet, int size) {
     const std::string_view command = ChatMessageText(packet, size);
     if (command == "run map") {
         CaptureMonsterDots(game, player);
-        return 0;
-    }
-    if (command == "run dots" && game && game == runGame.load() && player == runPlayer) {
-        MonsterDotsEnabled().store(!MonsterDotsEnabled().load());
-        dotsChanged.store(true);
         return 0;
     }
     if (command == "run timers") {
@@ -13397,13 +13500,6 @@ void SettleRunFrame() {
     RequestDepthMagicPulse();
     HandleRunDeath();
     FlushRemainingMonstersChat();
-    if (dotsChanged.exchange(false)) {
-        const bool enabled = MonsterDotsEnabled().load();
-        D2CLIENT_PrintGameString(enabled ? L"Monster dots on" : L"Monster dots off", Grey);
-        if (MapSettingsPath().empty() || !WritePrivateProfileStringA(
-                "Automap", "MonsterDots", enabled ? "1" : "0", MapSettingsPath().c_str()))
-            D2CLIENT_PrintGameString(L"Could not save automap setting", Grey);
-    }
     RequestRunAuraPulse();
     const int level = runStage.load(std::memory_order_acquire);
     UpdateArenaPalette(level);

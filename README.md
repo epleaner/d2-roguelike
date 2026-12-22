@@ -39,7 +39,7 @@ After the last monster dies, look near your character for up to three red portal
 
 [Monster portals](https://abyss.elipleaner.com/gallery/#zones) show the reward, map size, modifiers and any change in monster density. Boss portals show just the boss’s name. When one appears, it’s the only way forward.
 
-Open the automap to find the last monsters. Each living enemy appears as a small white dot. Type `run dots` in chat to hide the dots or show them again. The setting carries over between games.
+The automap shows living enemies as small white dots by default. To hide them, set **Esc → Options → Automap Options → Show Monsters** to **No**. The game remembers your choice.
 
 In Treasure rooms, look to the left of the chests for the exits. In Evil Urn rooms, look below the urns.
 
