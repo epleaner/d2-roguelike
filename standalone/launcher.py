@@ -20,7 +20,8 @@ class Launcher(tk.Tk):
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.folder = tk.StringVar()
-        self.status = tk.StringVar(value="Play installs or updates The Abyss in the selected folder.")
+        self.status = tk.StringVar()
+        self.version_check = None
         self.events = queue.Queue()
         self.busy = False
         assets = Path(__file__).resolve().parent / "assets"
@@ -53,9 +54,7 @@ class Launcher(tk.Tk):
         canvas = tk.Canvas(self, width=width, height=310, background=base, highlightthickness=0)
         canvas.pack()
         canvas.create_image(0, 0, image=self.background, anchor="nw")
-        canvas.create_text(32, 24, anchor="nw", text="SINGLE PLAYER ONLY   /   PD2 SEASON 14 PATCH 2",
-                           font=("Segoe UI", -12, "bold"), fill=gold)
-        canvas.create_text(30, 44, anchor="nw", text="The Abyss",
+        canvas.create_text(30, 32, anchor="nw", text="The Abyss",
                            font=("Georgia", -48, "bold"), fill=ivory)
         canvas.create_text(32, 116, anchor="nw", text="Use a separate copy of Diablo II.",
                            font=strong, fill=ivory)
@@ -64,6 +63,8 @@ class Launcher(tk.Tk):
                                 "PD2 Online is not blocked. Playing online with\n"
                                 "the mod installed puts your account at risk.")
         canvas.create_text(32, 225, anchor="nw", text="PD2 installation folder", font=strong, fill=ivory)
+        version_label = canvas.create_text(width - 32, 225, anchor="ne", font=strong, fill=gold)
+        self.show_version = lambda text: canvas.itemconfigure(version_label, text=text)
         fields = tk.Frame(canvas, bg=base)
         canvas.create_window(32, 253, anchor="nw", width=width - 64, window=fields)
         fields.columnconfigure(0, weight=1)
@@ -72,7 +73,7 @@ class Launcher(tk.Tk):
         self.folder_button = ttk.Button(fields, text="Browse…", command=self.browse)
         self.folder_button.grid(row=0, column=1, padx=(10, 0))
         buttons = tk.Frame(self, bg=base, padx=32)
-        buttons.pack(fill="x")
+        buttons.pack(fill="x", pady=(0, 16))
         self.play_button = ttk.Button(buttons, text="Play", style="Play.TButton", command=self.play)
         self.play_button.pack(side="right")
         self.controls = (self.folder_entry, self.folder_button, self.play_button)
@@ -82,8 +83,12 @@ class Launcher(tk.Tk):
             self.controls += (wine_button,)
             self.status.set("Play in Wine maximizes the game after the intro, with sound enabled.")
         ttk.Button(buttons, text="Licenses", command=self.show_licenses).pack(side="left")
-        tk.Label(self, textvariable=self.status, font=body, bg=base, fg="#e6daca",
-                 anchor="w", justify="left", wraplength=width - 64, padx=32, pady=18).pack(fill="x")
+        self.configure(bg=base)
+        self.status_label = tk.Label(self, textvariable=self.status, font=body, bg=base, fg="#e6daca",
+                                     anchor="w", justify="left", wraplength=width - 64, padx=32)
+        if self.status.get():
+            self.status_label.pack(fill="x", pady=(0, 16))
+        self.folder.trace_add("write", self._refresh_version)
         self._initial_paths()
         if getattr(sys, "frozen", False):
             self.notice = tk.Frame(self, bg=base, padx=32, pady=12)
@@ -94,6 +99,25 @@ class Launcher(tk.Tk):
             self.update_label.pack(side="left")
             self._worker(launcher_update.check, self._checked)
         self.after(100, self._deliver)
+
+    def _refresh_version(self, *_):
+        if self.version_check is not None:
+            self.after_cancel(self.version_check)
+            self.version_check = None
+        self.show_version("")
+        selected = self.folder.get().strip()
+        if not selected or selected.startswith(("\\\\", "//")):
+            return
+
+        def display(version, error):
+            if request == self.version_check and not self.busy:
+                if error:
+                    self.show_version("Mod version unavailable")
+                else:
+                    self.show_version(f"Installed mod: {version}" if version else "Mod not installed")
+
+        request = self.after(250, self._worker, lambda: install.installed_version(Path(selected)), display)
+        self.version_check = request
 
     def _checked(self, update, error):
         if error:
@@ -174,9 +198,11 @@ class Launcher(tk.Tk):
         for control in self.controls:
             control.state(["disabled"])
         self.status.set(message)
+        self.status_label.pack(fill="x", pady=(0, 16))
 
         def finished(result, error):
             self.busy = False
+            self._refresh_version()
             for control in self.controls:
                 control.state(["!disabled"])
             if error:

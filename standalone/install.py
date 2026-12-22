@@ -299,13 +299,7 @@ def _check_owner(meta: Path, folder: Path) -> None:
         raise ValueError("Launcher metadata belongs to a different game folder")
 
 
-def inspect(folder: Path) -> dict:
-    """Validate the selected game folder and return its installed state."""
-    folder = _selected_root(folder)
-    _no_links_in_copy(folder)
-    project = folder / "ProjectD2"
-    _verify_images(project)
-    config = _load_json(project / "ProjectDiablo.json")
+def _receipt(folder: Path) -> dict | None:
     meta = folder / _METADATA
     receipt = meta / _RECEIPT
     if (meta / _PENDING).exists():
@@ -317,6 +311,32 @@ def inspect(folder: Path) -> dict:
         if (state.get("schema_version") != 1 or not isinstance(state.get("copy"), str)
                 or not _same_path(state["copy"], folder)):
             raise ValueError("Installed launcher state does not match this game folder")
+        return state
+    return None
+
+
+def installed_version(folder: Path) -> str | None:
+    """Read only the local receipt for display. Play still validates the whole installation."""
+    folder = _selected_root(folder)
+    if not (folder / "ProjectD2/Game.exe").is_file():
+        raise ValueError("Select the Diablo II folder")
+    state = _receipt(folder)
+    if state is None:
+        return None
+    version = state.get("version")
+    release_signature.version_number(version)
+    return version
+
+
+def inspect(folder: Path) -> dict:
+    """Validate the selected game folder and return its installed state."""
+    folder = _selected_root(folder)
+    _no_links_in_copy(folder)
+    project = folder / "ProjectD2"
+    _verify_images(project)
+    config = _load_json(project / "ProjectDiablo.json")
+    state = _receipt(folder)
+    if state is not None:
         if not _same_path(_configured_path(config, "installpath"), folder):
             raise ValueError("Selected PD2 install path changed; inspect before continuing")
         if not _same_path(_configured_path(config, "save_path"), folder / "Save"):
