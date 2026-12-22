@@ -324,12 +324,16 @@ json Pickup(const json& args) {
         room->pRoom2->pLevel->dwLevelNo !=
         ctx.player->pPath->pRoom1->pRoom2->pLevel->dwLevelNo)
         return Failure("ground item is not in the active player's level");
+    if (args.contains("automatic") && !args["automatic"].is_boolean())
+        return Failure("automatic must be boolean");
+    const bool automatic = args.value("automatic", false);
     BYTE packet[13] = {0x16};
     Put32(packet, 1, UNIT_ITEM);
     Put32(packet, 5, id);
-    Put32(packet, 9, 1); // 1 = pickup onto cursor; avoid guessing automatic inventory space.
+    Put32(packet, 9, automatic ? 0 : 1);
     D2NET_SendPacket(sizeof(packet), 0, packet);
-    return {{"ok", true}, {"status", "requested"}, {"item_id", id}, {"destination", "cursor"}};
+    return {{"ok", true}, {"status", "requested"}, {"item_id", id},
+        {"destination", automatic ? "automatic" : "cursor"}};
 }
 
 json Drop(const json& args) {

@@ -52,6 +52,34 @@ constexpr std::array<int, 3> EncounterClasses(int classId) noexcept {
     }
 }
 
+// Stable route values. Only ordinary S14 act finales may be combined.
+enum class Formation : std::uint8_t { Standard = 0, AndarielBaal = 1, ThreeDiablos = 2 };
+constexpr unsigned FinaleBit(int classId) noexcept {
+    return classId == 156 ? 1u : classId == 544 ? 2u : classId == 243 ? 4u : 0u;
+}
+constexpr bool ValidFormation(Formation formation, int absoluteDepth, int root,
+    int superuniqueId) noexcept {
+    if (formation == Formation::Standard) return true;
+    if (superuniqueId != -1) return false;
+    return (formation == Formation::AndarielBaal && absoluteDepth >= 80 && root == 156) ||
+        (formation == Formation::ThreeDiablos && absoluteDepth >= 100 && root == 243);
+}
+constexpr Formation RollFormation(int absoluteDepth, int root, unsigned eligible,
+    unsigned ticket) noexcept {
+    // Separate tickets out of 100; never substitute for an event encounter.
+    if (IsUberEncounterRoot(root) || root == kLucion) return Formation::Standard;
+    if (ticket < 8 && absoluteDepth >= 80 && (eligible & 3u) == 3u)
+        return Formation::AndarielBaal;
+    if (ticket >= 8 && ticket < 11 && absoluteDepth >= 100 && (eligible & 4u))
+        return Formation::ThreeDiablos;
+    return Formation::Standard;
+}
+constexpr std::array<int, 3> Roster(int root, Formation formation) noexcept {
+    if (formation == Formation::AndarielBaal) return {156, 544, -1};
+    if (formation == Formation::ThreeDiablos) return {243, 243, 243};
+    return EncounterClasses(root);
+}
+
 struct BossDefeats {
     std::array<std::uint32_t, 3> ids{};
     unsigned defeated = 0;
@@ -63,9 +91,24 @@ struct BossDefeats {
         for (std::size_t i = 0; i < ids.size(); ++i)
             if (id && id == ids[i]) defeated |= 1u << i;
     }
-    bool Complete() const noexcept {
-        const unsigned required = 1u | (ids[1] ? 2u : 0u) | (ids[2] ? 4u : 0u);
-        return ids[0] && defeated == required;
+    unsigned Spawned() const noexcept {
+        return ids[2] ? 3u : ids[1] ? 2u : ids[0] ? 1u : 0u;
+    }
+    bool Append(std::uint32_t id) noexcept {
+        const unsigned index = Spawned();
+        if (!id || index >= ids.size() || Contains(id)) return false;
+        ids[index] = id;
+        return true;
+    }
+    bool NextWave(Formation formation) const noexcept {
+        const unsigned count = Spawned();
+        return formation == Formation::ThreeDiablos && count && count < 3 &&
+            defeated == (1u << count) - 1;
+    }
+    bool Complete(Formation formation = Formation::Standard) const noexcept {
+        const unsigned required = formation == Formation::ThreeDiablos ? 3u :
+            formation == Formation::AndarielBaal ? 2u : Spawned();
+        return required && Spawned() == required && defeated == (1u << required) - 1;
     }
 };
 

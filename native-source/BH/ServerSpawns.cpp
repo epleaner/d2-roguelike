@@ -10,8 +10,10 @@
 #include "RoguelikeAffixes.h"
 #include "RoguelikePortalLabels.h"
 #include "RoguelikeProgression.h"
+#include "RoguelikeInvaders.h"
 #include "RoguelikeAura.h"
 #include "RoguelikeBosses.h"
+#include "RoguelikeEssences.h"
 #include "MerchantQuality.h"
 #include "RoguelikeLoot.h"
 #include "RoguelikeSummitGeometry.h"
@@ -61,6 +63,7 @@ struct RunLayout {
 };
 namespace ServerSpawns {
     void OfferChoices(void* game, int level, const RunLayout* layout = nullptr);
+    bool RecordBossDefeat(void* game, UnitAny* defender, int level);
     void TryCompleteClear(void* game, int level, UnitAny* starter = nullptr);
     void RestoreRoguelikeZones(bool saveSnapshot);
     void HandleRunDeath();
@@ -126,6 +129,7 @@ struct Pending {
         int marketAct = 0;
         bool merchantRoleOverride = false;
         std::array<int, 3> merchantRoleClasses{};
+        bool essenceStocked = false;
         bool resumeCleared = false;
         bool replayCombat = false;
         int densityBaseline = 0;
@@ -142,6 +146,7 @@ struct Pending {
         bool malusGuardDead = false, malusClaimed = false;
         unsigned fallenCount = 0, fallenHalfMask = 0, fallenKilledMask = 0;
         std::array<bool, 5> urnOpened{};
+        RoguelikeBosses::Formation bossFormation = RoguelikeBosses::Formation::Standard;
         bool bossDeathLootPaid = false;
         bool bossRewardsPaid = false;
         int lootScaleBP = 0;
@@ -225,6 +230,8 @@ struct ZoneSlot {
     const RoguelikeSummitGeometry::EventPreset* preset = nullptr;
     bool merchantRoleOverride = false;
     std::array<int, 3> merchantRoleClasses{};
+    RoguelikeEssences::MarketOffer essenceOffer{};
+    json bossEssence;
     RoguelikeAffixes::Roll affixes{};
     Pending::ZoneKind kind = Pending::ZoneKind::Monster;
     BYTE otherShrine = 0;
@@ -258,10 +265,13 @@ struct ZoneSlot {
     std::array<json, kArmoryRackCount> armoryRackDrops{};
     std::array<DWORD, 5> urnIds{};
     std::array<bool, 5> urnOpened{};
+    RoguelikeBosses::Formation bossFormation = RoguelikeBosses::Formation::Standard;
     bool bossDeathLootPaid = false;
     bool bossRewardsPaid = false;
     int lootScaleBP = 0;
+    json fortifiedPack; // Server identities at construction, not snapshot state.
     bool replayCombat = false, killedHostile = false;
+    json invaders;
     json bossRewards;
     // Forge UnitAny records retain native room pointers until tome retirement.
     struct SummitLease {
@@ -326,6 +336,7 @@ std::atomic<bool> depthMagicActive{false};
 std::atomic<int> fallenPulseLevel{0}; // Only the server inspects runner health and pays milestones.
 unsigned mapMonsterApplied = 0;
 unsigned mapMonsterStockExisting = 0;
+unsigned mapMonsterMissing = 0;
 DWORD mapMonsterSampleUnit = 0;
 int mapMonsterSampleArea = 0;
 int mapMonsterSampleBefore = 0;
@@ -384,7 +395,7 @@ std::string runEncounterWarning; // Only exposed for the active degraded room.
 std::array<DWORD, 255> runBossUnit{};
 std::array<RoguelikeBosses::BossDefeats, 255> runBossDefeats{};
 struct BossDamageSource { DWORD id = 0; UnitAny* unit = nullptr; WORD nativeLevel = 0; };
-std::array<BossDamageSource, 32> runBossDamageSources{};
+std::array<BossDamageSource, 3 * 17> runBossDamageSources{}; // Three waves, up to 16 native adds each.
 unsigned runBossDamageCount = 0;
 unsigned runScaledHits = 0;
 unsigned runScaledMissileHits = 0;
@@ -764,6 +775,21 @@ void* originalStoreItem = nullptr;
 void* originalMarketRandom = nullptr;
 using MarketStorePage = BYTE (__stdcall*)(UnitAny*);
 MarketStorePage originalMarketStorePage = nullptr;
+// Publish only the merchant class and server-issued stock GUID to the
+// shared client/server quote routine. Never use a server pointer on the UI thread.
+std::atomic<std::uint64_t> essenceQuoteId{0};
+// S14 redirects D2Common ordinal 10107 through ProjectDiablo+3A3CE0.
+// Hook the six-argument PD2 implementation so normal quotes retain its rules.
+using MarketPrice = DWORD (__stdcall*)(UnitAny*, UnitAny*, DWORD, void*, DWORD, DWORD);
+MarketPrice originalMarketPrice = nullptr;
+DWORD __stdcall MarketPriceHook(UnitAny* player, UnitAny* item, DWORD difficulty,
+    void* quest, DWORD vendor, DWORD transaction) {
+    const auto quote = essenceQuoteId.load(std::memory_order_acquire);
+    if (transaction == 0 && quote && item && item->dwType == UNIT_ITEM &&
+        quote == RoguelikeEssences::QuoteId(vendor, item->dwUnitId))
+        return RoguelikeEssences::kPrice;
+    return originalMarketPrice(player, item, difficulty, quest, vendor, transaction);
+}
 thread_local UnitAny* stockMarketPlayer = nullptr;
 thread_local UnitAny* stockMarketNpc = nullptr;
 thread_local sgptDataTable* stockMarketTypes = nullptr;
@@ -851,8 +877,28 @@ SetUnitStat setNativeItemStat = nullptr;
 BYTE __stdcall MarketStorePageHook(UnitAny* item) {
     if (Readable(item, sizeof(UnitAny)) && item->dwType == UNIT_ITEM) {
         const ItemsTxt* base = D2COMMON_GetItemText(item->dwTxtFileNo);
-        if (Readable(base, sizeof(ItemsTxt)) && MerchantQuality::ForbiddenCode(base->dwcode))
-            return 0xff; // Includes sold-back duplicates, not just generated stock.
+        if (Readable(base, sizeof(ItemsTxt))) {
+            if (MerchantQuality::ForbiddenCode(base->dwcode)) return 0xff;
+            if (RoguelikeEssences::Mask(base->dwcode) &&
+                MarketActive(runStage.load(std::memory_order_acquire))) {
+                MerchantQuality::Merchant role{};
+                if (stockMarketNpc && MarketMerchantRole(stockMarketNpc->dwTxtFileNo, role)) {
+                    // BF080 checks this before placing the item. Reject a malformed
+                    // stack while the constructor still owns cleanup.
+                    if (stockMarketPlayer == runPlayer &&
+                        D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0) != 1) {
+                        setNativeItemStat(item, STAT_AMMOQUANTITY, 1, 0);
+                        if (D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0) != 1) return 0xff;
+                    }
+                    return static_cast<BYTE>(RoguelikeEssences::MarketPage(role));
+                }
+                const auto quote = essenceQuoteId.load(std::memory_order_acquire);
+                if (quote && item->dwUnitId == static_cast<DWORD>(quote) &&
+                    MarketMerchantRole(static_cast<DWORD>(quote >> 32), role))
+                    return static_cast<BYTE>(RoguelikeEssences::MarketPage(role));
+                return 0xff; // Never sell a player's essence back as a second offer.
+            }
+        }
     }
     return MarketPlacementPage(item, originalMarketStorePage(item));
 }
@@ -1035,6 +1081,37 @@ void __stdcall StockFillHook(void* game, UnitAny* player, UnitAny* npc,
     if (!FillMarketRoleStock(game, player, npc))
         OutputDebugStringA("Roguelike: merchant role stock fill failed\n");
     RecordMarketFill(trade, marketEquipmentDiagnostic.totalPlaced, tick);
+}
+// S14 D2Game+12380 applies treasure-class multipliers and Gold Find *after*
+// the item constructor. Keep only newly rolled piles until that call returns,
+// not the caller's whole output list (which can be null). Nesting is per thread.
+using TreasureClassRoll = DWORD (__stdcall*)(void*, UnitAny*, UnitAny*, void*,
+    DWORD, DWORD, DWORD, UnitAny**, int*, int);
+TreasureClassRoll originalTreasureClassRoll = nullptr;
+thread_local std::vector<UnitAny*> pendingNativeGold;
+thread_local unsigned treasureClassDepth = 0;
+struct GoldRoll { DWORD id; int rolled, paid; };
+GoldRoll lastGoldRoll{};
+void ScaleNativeGold(UnitAny* item) {
+    const int amount = static_cast<int>(D2COMMON_GetUnitStat(item, STAT_GOLD, 0));
+    if (amount > 1)
+        setNativeItemStat(item, STAT_GOLD, RoguelikeLoot::DroppedGold(amount), 0);
+    lastGoldRoll = {item->dwUnitId, amount, static_cast<int>(D2COMMON_GetUnitStat(item, STAT_GOLD, 0))};
+}
+DWORD __stdcall TreasureClassRollHook(void* game, UnitAny* source, UnitAny* killer,
+    void* treasureClass, DWORD level, DWORD quality, DWORD flags,
+    UnitAny** items, int* count, int limit) {
+    const size_t first = pendingNativeGold.size();
+    ++treasureClassDepth;
+    const DWORD result = originalTreasureClassRoll(game, source, killer, treasureClass,
+        level, quality, flags, items, count, limit);
+    --treasureClassDepth;
+    while (pendingNativeGold.size() > first) {
+        UnitAny* item = pendingNativeGold.back();
+        pendingNativeGold.pop_back();
+        ScaleNativeGold(item);
+    }
+    return result;
 }
 Create originalNaturalDrop = nullptr;
 UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags);
@@ -1516,6 +1593,19 @@ bool InstallChoiceNames(std::string& error) {
         return false;
     }
     originalMarketStorePage = reinterpret_cast<MarketStorePage>(pageGetter);
+    const BYTE priceEntry[] = {0x55,0x8b,0xec,0x83,0xe4,0xf8,0x51,0x56,0x8b,0x75,0x08};
+    BYTE* pricing = reinterpret_cast<BYTE*>(GetModuleHandleA("ProjectDiablo.dll"));
+    const BYTE* priceCall = commonImage + 0x29D7D;
+    DWORD relative = 0;
+    if (Readable(priceCall, 5)) memcpy(&relative, priceCall + 1, sizeof(relative));
+    if (!pricing || !relative || *priceCall != 0xe8 ||
+        reinterpret_cast<uintptr_t>(priceCall + 5) + relative != reinterpret_cast<uintptr_t>(pricing + 0x3A3CE0) ||
+        !Readable(pricing + 0x385090, sizeof(priceEntry)) ||
+        memcmp(pricing + 0x385090, priceEntry, sizeof(priceEntry))) {
+        error = "unrecognized pinned S14 transaction price routine";
+        return false;
+    }
+    originalMarketPrice = reinterpret_cast<MarketPrice>(pricing + 0x385090);
     const BYTE setterPrefix[] = {
         0x8b,0x44,0x24,0x04,0x85,0xc0,0x74,0x13,0x83,0x38,0x04};
     const BYTE fallbackCall[] = {
@@ -1562,6 +1652,16 @@ bool InstallChoiceNames(std::string& error) {
         error = "unrecognized pinned S13 natural item constructor"; return false;
     }
     originalNaturalDrop = reinterpret_cast<Create>(naturalDrop);
+    const BYTE rollPrefix[] = {0x55,0x8b,0xec,0x83,0xe4,0xf8,0x81,0xec,
+        0x2c,0x05,0x00,0x00,0x8b,0x55,0x14,0x85,0xd2};
+    const BYTE rollReturn[] = {0x5f,0x5e,0x5b,0x8b,0xe5,0x5d,0xc2,0x28,0x00};
+    if (!Readable(gameImage + 0x12380, sizeof(rollPrefix)) ||
+        memcmp(gameImage + 0x12380, rollPrefix, sizeof(rollPrefix)) ||
+        !Readable(gameImage + 0x12AC2, sizeof(rollReturn)) ||
+        memcmp(gameImage + 0x12AC2, rollReturn, sizeof(rollReturn))) {
+        error = "unrecognized pinned S14 treasure-class roll"; return false;
+    }
+    originalTreasureClassRoll = reinterpret_cast<TreasureClassRoll>(gameImage + 0x12380);
     BYTE* filler = gameImage + 0xBF2E0;
     const BYTE fillPrefix[] = {0x83,0xec,0x20,0x53,0x55,0x8b,0x6c,0x24,0x2c};
     if (!Readable(filler, sizeof(fillPrefix)) ||
@@ -1664,6 +1764,8 @@ bool InstallChoiceNames(std::string& error) {
         (originalEntryBanner && DetourAttach(reinterpret_cast<void**>(&originalEntryBanner),
             reinterpret_cast<void*>(AbyssEntryBanner)) != NO_ERROR) ||
         DetourAttach(&originalHoverCall, reinterpret_cast<void*>(PortalHoverHook)) != NO_ERROR ||
+        DetourAttach(reinterpret_cast<void**>(&originalTreasureClassRoll),
+            reinterpret_cast<void*>(TreasureClassRollHook)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalNaturalDrop),
             reinterpret_cast<void*>(NaturalDropHook)) != NO_ERROR ||
         !AttachAutomapOptions(client) ||
@@ -1673,6 +1775,7 @@ bool InstallChoiceNames(std::string& error) {
         !AttachImbueAltarOperator(gameImage) ||
         !AttachMalusOperator(gameImage) ||
         !AttachTreasureTowerCasts(gameImage, client) ||
+        DetourAttach(reinterpret_cast<void**>(&originalMarketPrice), reinterpret_cast<void*>(MarketPriceHook)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalMarketStorePage),
             reinterpret_cast<void*>(MarketStorePageHook)) != NO_ERROR ||
         DetourAttach(&marketFallbackPage,
@@ -1686,8 +1789,10 @@ bool InstallChoiceNames(std::string& error) {
         originalUnitName = nullptr;
         originalHoverCall = nullptr;
         originalStoreItem = nullptr;
+        originalTreasureClassRoll = nullptr;
         originalNaturalDrop = nullptr;
         originalStockFill = nullptr;
+        originalMarketPrice = nullptr;
         originalMarketStorePage = nullptr;
         originalMarketSetInvPage = nullptr;
         error = "cannot attach pinned client, drop, and market detours"; return false;
@@ -1698,8 +1803,10 @@ bool InstallChoiceNames(std::string& error) {
         originalUnitName = nullptr;
         originalHoverCall = nullptr;
         originalStoreItem = nullptr;
+        originalTreasureClassRoll = nullptr;
         originalNaturalDrop = nullptr;
         originalStockFill = nullptr;
+        originalMarketPrice = nullptr;
         originalMarketStorePage = nullptr;
         originalMarketSetInvPage = nullptr;
         error = "cannot commit pinned client, drop, and market detours"; return false;
@@ -2379,6 +2486,48 @@ bool ArrangeMarketJewelry(UnitAny** cells, int itemLevel) {
     }
     return true;
 }
+unsigned OwnedEssences(UnitAny* player) {
+    Inventory* inventory = player->pInventory;
+    if (!Readable(inventory, sizeof(Inventory)) ||
+        inventory->dwSignature != 0x01020304 || inventory->pOwner != player) return 0;
+    unsigned mask = 0, visited = 0;
+    for (UnitAny* item = D2COMMON_GetItemFromInventory(inventory); item;
+         item = D2COMMON_GetNextItemFromInventory(item)) {
+        if (++visited > 4096 || !Readable(item, sizeof(UnitAny)) || item->dwType != UNIT_ITEM ||
+            !Readable(item->pItemData, sizeof(ItemData)) ||
+            item->pItemData->pOwnerInventory != inventory) break;
+        if (item->dwMode != ITEM_MODE_INV_STASH_CUBE_STORE) continue;
+        const ItemsTxt* base = D2COMMON_GetItemText(item->dwTxtFileNo);
+        if (Readable(base, sizeof(ItemsTxt))) mask |= RoguelikeEssences::Mask(base->dwcode);
+        if (mask == 15) break;
+    }
+    return mask;
+}
+// The essence is not spawnable random equipment, nor permanent vendor stock.
+// Insert once before equipment consumes the grid. BCAA0 only allows bulk
+// buying for permanent stock, so a shift-click also removes this one unit.
+bool StockMarketEssence(void* game, UnitAny* npc, int itemLevel, int playerLevel) {
+    const int area = runStage.load(std::memory_order_acquire);
+    if (!MarketActive(area)) return true;
+    auto& offer = zoneSlots[area].essenceOffer;
+    if (!offer.npcId || offer.npcId != npc->dwUnitId || offer.stocked) return true;
+    const DWORD code = RoguelikeEssences::Code(offer.index);
+    int baseId = -1;
+    const ItemsTxt* base = D2COMMON_GetItemTextFromItemCode(code, &baseId);
+    if (baseId < stockMarketBases->nWeaponsTxtRecordCount + stockMarketBases->nArmorTxtRecordCount ||
+        baseId >= stockMarketBases->nItemsTxtRecordCount ||
+        base != stockMarketBases->pItemsTxt + baseId || base->dwcode != code ||
+        !base->bstackable || base->dwspawnstack != 1)
+        return MarketEquipmentFailure("invalid_essence_base");
+    UnitAny* item = CreateMarketStockItem(game, npc, code, 2, itemLevel, playerLevel);
+    if (!item) return MarketEquipmentFailure("essence_placement_failed");
+    offer.stocked = true;
+    offer.itemId = item->dwUnitId;
+    essenceQuoteId.store(RoguelikeEssences::QuoteId(npc->dwTxtFileNo, offer.itemId),
+        std::memory_order_release);
+    ++marketEquipmentDiagnostic.totalPlaced;
+    return true;
+}
 bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
     const unsigned attempts = marketEquipmentDiagnostic.attempts + 1;
     marketEquipmentDiagnostic = {};
@@ -2410,6 +2559,7 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
     DWORD* seed = MarketStoreSeed(game);
     if (!seed) return MarketEquipmentFailure("invalid_market_seed");
     const int itemLevel = (std::min)(99, playerLevel + 5);
+    if (!StockMarketEssence(game, npc, itemLevel, playerLevel)) return false;
     std::array<MarketRoleCandidate, 2048> candidates;
     std::array<std::array<unsigned, 2048>, 4> pageIndices;
     std::array<unsigned, 4> pageCounts{};
@@ -2896,18 +3046,16 @@ bool SuppressRunBossEventDrop(void* game, const Drop& drop, const ItemsTxt& base
     const unsigned length = base.szCode[3] && base.szCode[3] != ' ' ? 4u : 3u;
     const std::string_view code(base.szCode, length);
     if (SuppressNativeExclusive(drop, code)) return true;
+    if (RoguelikeEssences::Mask(base.dwcode)) return true; // Only the primary's settled roll.
     const int level = runStage.load(std::memory_order_acquire);
     if (level < 13 || level > 254 || !BossZone(zoneSlots[level].kind)) return false;
     return RoguelikeBosses::SuppressNativeEventReward(
         zoneSlots[level].selectedClassId, code, drop.quality);
 }
 
-UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags) {
-    if (SuppressTreasureFallenDrop(game, drop)) return nullptr;
+UnitAny* RollNaturalDrop(void* game, Drop* drop, int flags, const ItemsTxt* base) {
     // The pinned data revision still contains the legacy potion treasure
     // classes. Suppress only the shelved elixirs, not other potion/Edict rolls.
-    const ItemsTxt* base = drop && drop->baseId >= 0 ?
-        D2COMMON_GetItemText(drop->baseId) : nullptr;
     if (base && base->szCode[0] == 'r' &&
         RoguelikeAura::FindByCode(base->szCode)) return nullptr;
     if (base && MerchantQuality::IsSkeletonKeyCode(base->dwcode) &&
@@ -2967,6 +3115,21 @@ UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags) {
     if (!item) {
         if (!omitted) ++naturalEquipmentRejected;
         return nullptr;
+    }
+    return item;
+}
+UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags) {
+    if (SuppressTreasureFallenDrop(game, drop)) return nullptr;
+    const ItemsTxt* base = drop && drop->baseId >= 0 ?
+        D2COMMON_GetItemText(drop->baseId) : nullptr;
+    UnitAny* item = RollNaturalDrop(game, drop, flags, base);
+    // Native player transfers construct in cursor mode. Scripted Treasure uses
+    // the original constructor directly with its already scaled exact amount.
+    if (item && base && !memcmp(base->szCode, "gld ", 4) &&
+        drop->spawnType == ITEM_MODE_ON_GROUND && item->dwMode == ITEM_MODE_ON_GROUND &&
+        game && game == drop->game && game == runGame.load(std::memory_order_acquire)) {
+        if (treasureClassDepth) pendingNativeGold.push_back(item);
+        else ScaleNativeGold(item);
     }
     return item;
 }
@@ -4194,7 +4357,9 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
             {"cleared", source < 255 && runCleared[source]},
             {"population_ready", source < 255 && runPopulationReady[source]},
             {"loot_scale_bp", source < 255 ? zoneSlots[source].lootScaleBP : 0},
+            {"fortified_pack", source < 255 ? zoneSlots[source].fortifiedPack : json(nullptr)},
             {"encounter", source < 255 ? runEncounters[source] : 0},
+            {"invaders", source < 255 ? zoneSlots[source].invaders : json(nullptr)},
             {"encounter_warning", source < 255 && runEncounters[source] == kEncounterDegraded ?
                 runEncounterWarning : std::string{}},
             {"clear_reward_item_ids", source < 255 ?
@@ -4228,8 +4393,18 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
             {"aura_last_error", runAura.error},
             {"extra_boss_unit_id", source < 255 && runBossUnit[source] ?
                 json(runBossUnit[source]) : json(nullptr)},
+            {"boss_formation", source < 255 ? static_cast<int>(zoneSlots[source].bossFormation) : 0},
+            {"boss_unit_ids", source < 255 ? json(runBossDefeats[source].ids) : json(nullptr)},
+            {"boss_defeated_mask", source < 255 ? runBossDefeats[source].defeated : 0u},
             {"boss_rewards_paid", source < 255 && zoneSlots[source].bossRewardsPaid},
             {"boss_rewards", source < 255 ? zoneSlots[source].bossRewards : json(nullptr)},
+            {"boss_essence", source < 255 ? zoneSlots[source].bossEssence : json(nullptr)},
+            {"market_essence", source < 255 && zoneSlots[source].kind == Pending::ZoneKind::Merchant ?
+                json{{"npc_id", zoneSlots[source].essenceOffer.npcId},
+                    {"code", zoneSlots[source].essenceOffer.npcId ?
+                        json(std::string(RoguelikeEssences::kCodes[zoneSlots[source].essenceOffer.index], 3)) : json(nullptr)},
+                    {"price", RoguelikeEssences::kPrice}, {"stocked", zoneSlots[source].essenceOffer.stocked},
+                    {"item_id", zoneSlots[source].essenceOffer.itemId}} : json(nullptr)},
             {"natural_drop_failures", runDropFailureCount},
             {"last_natural_drop_error", runDropError},
             {"last_error", runError},
@@ -4262,6 +4437,8 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
                 {"unfillable_page", marketEquipmentDiagnostic.unfillablePage},
                 {"unfillable_free_cells",
                     marketEquipmentDiagnostic.unfillableFreeCells}}},
+            {"last_gold_drop", {{"id", lastGoldRoll.id}, {"rolled", lastGoldRoll.rolled},
+                {"paid", lastGoldRoll.paid}}},
             {"natural_equipment_constructor_calls", naturalEquipmentCalls},
             {"natural_equipment_last_quality", naturalEquipmentQuality},
             {"natural_equipment_last_base", naturalEquipmentBase},
@@ -4294,6 +4471,7 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
                     {"missile", runDamageMissile}} : json(nullptr)},
             {"native_map_monster", {{"applied", mapMonsterApplied},
                 {"stock_existing", mapMonsterStockExisting},
+                {"missing", mapMonsterMissing},
                 {"unit_id", mapMonsterSampleUnit}, {"area", mapMonsterSampleArea},
                 {"before_raw", mapMonsterSampleBefore},
                 {"after_raw", mapMonsterSampleAfter}}},
@@ -4706,6 +4884,7 @@ bool ResetZoneRows(std::string& error, void* currentGame,
     mapPlayerBeforeMagicFind = mapPlayerAfterMagicFind = 0;
     mapMonsterApplied = 0;
     mapMonsterStockExisting = 0;
+    mapMonsterMissing = 0;
     mapMonsterSampleUnit = 0;
     mapMonsterSampleArea = 0;
     mapMonsterSampleBefore = 0;
@@ -6112,6 +6291,9 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     slot.legacySummit = zone.legacySummit;
     slot.merchantRoleOverride = zone.merchantRoleOverride;
     slot.merchantRoleClasses = zone.merchantRoleClasses;
+    slot.essenceOffer = {};
+    slot.essenceOffer.stocked = zone.essenceStocked;
+    slot.bossEssence = nullptr;
     slot.affixes = zone.resumeCleared ? zone.affixes : mapAffixes;
     slot.kind = zone.kind;
     slot.forgeEffects = zone.forgeEffects;
@@ -6132,6 +6314,7 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     slot.otherShrine = zone.otherShrine;
     slot.secondOtherShrine = zone.secondOtherShrine;
     slot.bossSuperuniqueId = zone.bossSuperuniqueId;
+    slot.bossFormation = zone.bossFormation;
     slot.selectedClassId = zone.classId;
     slot.bossDeathLootPaid = zone.bossDeathLootPaid;
     slot.bossRewardsPaid = zone.bossRewardsPaid;
@@ -7131,8 +7314,8 @@ unsigned PlanClearChoices(Room1* current, UnitAny* player, RunLayout& layout,
         return std::all_of(plan.portals.begin(), plan.portals.end(),
             [&](RunTile tile) { return PortalInView(entry, tile); });
     };
-    // Treasure and Evil Urns reserve an accessible row outside the container
-    // ring. Never replace it with the nearest free tiles inside the ring.
+    // Armory, Treasure and Evil Urns reserve a reachable row beyond the
+    // containers. Never move those exits back beside the player.
     if (fixedExits && !preferred) return 0;
     if (preferred && (fixedExits || visible(*preferred))) {
         layout = *preferred;
@@ -7333,7 +7516,11 @@ bool FormatChoiceName(wchar_t (&text)[2048], const wchar_t* monsterName,
     const wchar_t* displayName = monsterName;
     wchar_t prefixName[32]{}, suffixName[32]{};
     bool hasPrefix = false, hasSuffix = false;
-    if (BossZone(zone.kind) && zone.classId == RoguelikeBosses::kUberTristram) {
+    if (zone.bossFormation == RoguelikeBosses::Formation::AndarielBaal) {
+        displayName = L"Andariel and Baal";
+    } else if (zone.bossFormation == RoguelikeBosses::Formation::ThreeDiablos) {
+        displayName = L"Diablo (3 waves)";
+    } else if (BossZone(zone.kind) && zone.classId == RoguelikeBosses::kUberTristram) {
         displayName = L"Uber Tristram";
     } else if (BossZone(zone.kind) && zone.classId == RoguelikeBosses::kRathmaAndMendeln) {
         displayName = L"Rathma and Mendeln";
@@ -8221,9 +8408,21 @@ bool DeferArrivalCensus(int level) {
     runPopulationReady[level] = false;
     return true;
 }
+// Use the first two supplemental slots before adding any bodies over the floor.
+unsigned PlanArenaFill(ServerMonsters::Request& pack, int absoluteDepth, int classId,
+    unsigned livingHostiles, unsigned requiredHostiles) {
+    const unsigned missing = RoguelikeProgression::MissingMobPackMembers(livingHostiles, requiredHostiles);
+    if (absoluteDepth < 40) return missing;
+    using Rank = ServerMonsters::Rank;
+    pack.fortifiedPack = true;
+    pack.enemies.reserve(2);
+    pack.enemies.push_back({classId, -1, Rank::Unique, 1});
+    pack.enemies.push_back({classId, -1, absoluteDepth >= 60 ? Rank::Champion : Rank::Normal, 1});
+    return (std::max)(missing, 2u);
+}
 json EnsureArenaEncounter(void* game, UnitAny* player, int level,
     const std::array<int, 4>& monsterClasses, unsigned monsterClassCount,
-    int monsterLevel, unsigned requiredHostiles = RoguelikeProgression::minimumMobPackSize) {
+    int monsterLevel, unsigned requiredHostiles, ZoneSlot* ordinary = nullptr) {
     if (!monsterClassCount || monsterClassCount > monsterClasses.size())
         return Failure("arena encounter roster is empty or oversized");
     for (unsigned index = 0; index < monsterClassCount; ++index) {
@@ -8248,8 +8447,9 @@ json EnsureArenaEncounter(void* game, UnitAny* player, int level,
     unsigned livingHostiles = static_cast<unsigned>(inactiveHostiles);
     for (const auto& monster : census["enemies"])
         if (!monster.value("dead", false)) ++livingHostiles;
-    const unsigned toSpawn =
-        RoguelikeProgression::MissingMobPackMembers(livingHostiles, requiredHostiles);
+    ServerMonsters::Request pack;
+    const unsigned toSpawn = PlanArenaFill(pack, ordinary ? ordinary->absoluteDepth : 0,
+        monsterClasses[0], livingHostiles, requiredHostiles);
     if (!toSpawn)
         return {{"ok", true}, {"status", "natural_population"},
             {"living_hostiles", livingHostiles}};
@@ -8258,14 +8458,26 @@ json EnsureArenaEncounter(void* game, UnitAny* player, int level,
         seedClasses[i] = SupplementalMonsterClass(monsterClasses[i]);
         if (seedClasses[i] < 0) return Failure("arena pack has no valid supplemental monster class");
     }
-    ServerMonsters::Request seed;
-    seed.operation = ServerMonsters::Operation::Spawn;
-    seed.encounterLevel = monsterLevel;
-    seed.enemies.push_back(ServerMonsters::Enemy{seedClasses[0], -1,
-        ServerMonsters::Rank::Normal, 1});
-    for (unsigned i = 0; i < toSpawn; ++i) {
-        seed.enemies[0].classId = seedClasses[i % monsterClassCount];
-        const json result = ServerMonsters::Execute(game, player, seed);
+    unsigned seeded = 0;
+    pack.encounterLevel = monsterLevel;
+    if (pack.fortifiedPack) {
+        for (auto& enemy : pack.enemies) enemy.classId = seedClasses[0];
+        json spawned = ServerMonsters::Execute(game, player, pack);
+        if (!spawned.value("ok", false) || !spawned.value("group_observation_complete", false) ||
+            spawned.value("spawned_count", 0u) != 2 || !runError.empty())
+            return {{"ok", false}, {"status", "fortified_pack_failed"}, {"detail", std::move(spawned)}};
+        ordinary->fortifiedPack = std::move(spawned["enemies"]);
+        seeded = 2;
+    }
+    if (seeded < toSpawn) {
+        pack.fortifiedPack = false;
+        pack.enemies.resize(1);
+        pack.enemies[0] = ServerMonsters::Enemy{seedClasses[0], -1, ServerMonsters::Rank::Normal, 1};
+    }
+    unsigned nextClass = seeded ? 1 : 0; // The pair used the first class together.
+    for (unsigned i = seeded; i < toSpawn; ++i) {
+        pack.enemies[0].classId = seedClasses[nextClass++ % monsterClassCount];
+        const json result = ServerMonsters::Execute(game, player, pack);
         if (!result.value("ok", false) ||
             result.value("spawned_count", 0) != 1 ||
             !result.value("group_observation_complete", false) ||
@@ -8346,11 +8558,14 @@ bool BossRosterMatches(const json& result, const std::vector<ServerMonsters::Ene
     }
     return true;
 }
-const char* RegisterBossDamageSources(void* game, const json& result, int encounterLevel) {
+const char* RegisterBossDamageSources(void* game, const json& result, int encounterLevel,
+    bool continuation) {
     const sgptDataTable* table = Tables();
     if (!table || !table->pMonStatsTxt) return "boss level table unavailable";
-    std::array<BossDamageSource, 32> sources{};
-    unsigned count = 0;
+    // Only publish the new range after the whole server census is authenticated.
+    auto& sources = runBossDamageSources;
+    const unsigned first = continuation ? runBossDamageCount : 0;
+    unsigned count = first;
     for (const char* group : {"enemies", "additional_enemies"}) {
         if (!result.contains(group) || !result[group].is_array())
             return "boss group census incomplete";
@@ -8366,16 +8581,58 @@ const char* RegisterBossDamageSources(void* game, const json& result, int encoun
             UnitAny* owner = FindServerMonster(game, id);
             if (!owner || owner->dwTxtFileNo != static_cast<DWORD>(classId))
                 return "boss damage owner unit could not be authenticated";
+            for (unsigned i = 0; i < count; ++i)
+                if (sources[i].id == id) return "duplicate boss group unit identity";
             sources[count++] = {id, owner, static_cast<WORD>(nativeLevel)};
         }
     }
-    if (!count) return "boss population has no damage owners";
-    runBossDamageSources = sources;
+    if (count == first) return "boss population has no damage owners";
     runBossDamageCount = count;
     return nullptr;
 }
-json SpawnBossEncounter(void* game, UnitAny* player, int level,
-    const ZoneSlot& zone) {
+json SpawnBossWave(void* game, UnitAny* player, int level, const ZoneSlot& zone) {
+    const auto formation = zone.bossFormation;
+    const int boss = zone.selectedClassId;
+    auto& defeats = runBossDefeats[level];
+    const unsigned first = defeats.Spawned();
+    if (boss < 0 || boss >= 32768 || zone.bossSuperuniqueId < -1 ||
+        !RoguelikeBosses::ValidFormation(formation, zone.absoluteDepth, boss, zone.bossSuperuniqueId) ||
+        (first && !defeats.NextWave(formation)))
+        return Failure("invalid procedural boss wave");
+    const auto roster = RoguelikeBosses::Roster(boss, formation);
+    if (!first && formation != RoguelikeBosses::Formation::Standard) {
+        const auto* table = Tables();
+        const int playerLevel = MarketCharacterLevel();
+        for (const int id : roster) {
+            if (id < 0) break;
+            if (!table || !table->pMonStatsTxt || static_cast<DWORD>(id) >= table->dwMonStatsRecs ||
+                !RoguelikeBosses::EligibleCandidate(table->pMonStatsTxt[id].wLevel,
+                    zone.depth, playerLevel, id, "", true))
+                return Failure("ineligible act boss formation");
+        }
+    }
+    ServerMonsters::Request spawn;
+    spawn.operation = ServerMonsters::Operation::Spawn;
+    spawn.encounterLevel = zoneSlots[level].configuredRow.wMonLvl[0];
+    spawn.bossEncounter = true;
+    for (unsigned i = first; i < roster.size() && roster[i] >= 0; ++i) {
+        spawn.enemies.push_back(ServerMonsters::Enemy{roster[i],
+            i == 0 ? zone.bossSuperuniqueId : -1, ServerMonsters::Rank::Normal, 1});
+        if (formation == RoguelikeBosses::Formation::ThreeDiablos) break;
+    }
+    json result = ServerMonsters::Execute(game, player, spawn);
+    if (!BossRosterMatches(result, spawn.enemies))
+        return {{"ok", false}, {"status", "boss_spawn_uncertain"}, {"detail", result}};
+    if (const char* error = RegisterBossDamageSources(game, result, spawn.encounterLevel, first != 0))
+        return Failure(error);
+    for (const auto& enemy : result["enemies"])
+        if (!defeats.Append(enemy.value("id", DWORD{0}))) return Failure("invalid boss identity");
+    if (!first) runBossUnit[level] = defeats.ids[0];
+    runClearRetry.store(true, std::memory_order_release);
+    return {{"ok", true}, {"status", "boss_population"},
+        {"boss", result["enemies"][0]}, {"spawn", result}};
+}
+json SpawnBossEncounter(void* game, UnitAny* player, int level, const ZoneSlot& zone) {
     ServerMonsters::Request inspect;
     inspect.operation = ServerMonsters::Operation::Area;
     json before = ServerMonsters::Execute(game, player, inspect);
@@ -8384,29 +8641,41 @@ json SpawnBossEncounter(void* game, UnitAny* player, int level,
         return {{"ok", true}, {"status", "awaiting_native_population"}};
     if (!ready || before.value("inactive_hostile_alive_count", -1) != 0 || !before["enemies"].empty())
         return Failure("boss arena is not an empty certified native population");
-    const int boss = zone.selectedClassId;
-    if (boss < 0 || boss >= 32768 || zone.bossSuperuniqueId < -1)
-        return Failure("invalid procedural boss candidate");
-    ServerMonsters::Request spawn;
-    spawn.operation = ServerMonsters::Operation::Spawn;
-    spawn.encounterLevel = zoneSlots[level].configuredRow.wMonLvl[0];
-    spawn.bossEncounter = true;
-    for (const int classId : RoguelikeBosses::EncounterClasses(boss)) {
-        if (classId < 0) break;
-        spawn.enemies.push_back(ServerMonsters::Enemy{classId,
-            classId == boss ? zone.bossSuperuniqueId : -1,
-            ServerMonsters::Rank::Normal, 1});
+    return SpawnBossWave(game, player, level, zone);
+}
+// An act boss can kill its partner through a native death sweep, without a
+// second combat callback. Absence from the room is never a death witness.
+void RecoverBossDeaths(void* game, int level) {
+    auto& defeats = runBossDefeats[level];
+    for (unsigned i = 0; i < defeats.Spawned(); ++i) {
+        if (defeats.defeated & (1u << i)) continue;
+        const DWORD id = defeats.ids[i];
+        UnitAny* boss = FindServerMonster(game, id);
+        if (!boss || boss->dwMode != NPC_MODE_DEAD) continue;
+        for (unsigned j = 0; j < runBossDamageCount; ++j) {
+            const auto& source = runBossDamageSources[j];
+            if (source.id != id || source.unit != boss) continue;
+            ServerSpawns::RecordBossDefeat(game, boss, level);
+            break;
+        }
     }
-    json result = ServerMonsters::Execute(game, player, spawn);
-    if (!BossRosterMatches(result, spawn.enemies))
-        return {{"ok", false}, {"status", "boss_spawn_uncertain"}, {"detail", result}};
-    if (const char* error = RegisterBossDamageSources(game, result, spawn.encounterLevel))
-        return Failure(error);
-    runBossUnit[level] = result["enemies"][0]["id"].get<DWORD>();
-    for (std::size_t index = 0; index < spawn.enemies.size(); ++index)
-        runBossDefeats[level].ids[index] = result["enemies"][index]["id"].get<DWORD>();
-    return {{"ok", true}, {"status", "boss_population"},
-        {"boss", result["enemies"][0]}, {"spawn", result}};
+}
+void ContinueBossWaves(void* game, UnitAny* player, int level) {
+    const auto& zone = zoneSlots[level];
+    // Construct on a later server settlement, never inside native death processing.
+    if (runEncounters[level] != 2 || runCleared[level] ||
+        !runBossDefeats[level].NextWave(zone.bossFormation) ||
+        ServerMonsters::QueryRoomClear(game, player, level) != ServerMonsters::RoomClearState::Clear)
+        return;
+    runEncounters[level] = kEncounterBuilding;
+    runBossKillWitness.store(false, std::memory_order_release);
+    const json wave = SpawnBossWave(game, player, level, zone);
+    if (!wave.value("ok", false)) {
+        runEncounters[level] = 3;
+        runError = wave.value("error", std::string("boss wave spawn uncertain"));
+        return;
+    }
+    runEncounters[level] = 2;
 }
 json CreateSanctuaryEvent(void* game, UnitAny* player, int level,
     const ZoneSlot& zone, const RunLayout& layout) {
@@ -8685,6 +8954,7 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
             runError = "native market inventory refresh unavailable";
             return Failure(runError);
         }
+        essenceQuoteId.store(0, std::memory_order_release);
         // Kashya remains the fixed fourth, hireling-only actor.
         unsigned actorIndex = 0;
         for (int classId : classes) {
@@ -8696,6 +8966,15 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
                 event["ok"] = false;
                 event["status"] = "partial_market_event";
                 break;
+            }
+            if (actorIndex == 1 && !zone.essenceOffer.stocked &&
+                zone.absoluteDepth >= RoguelikeBosses::ActBossMinimum(156)) {
+                auto random = RoguelikeEssences::Random(runCharacterName, level, zone.absoluteDepth, 0);
+                if (random() % 100 < 10) {
+                    zone.essenceOffer.npcId = merchant["unit_id"].get<DWORD>();
+                    zone.essenceOffer.index = RoguelikeEssences::MarketChoice(
+                        OwnedEssences(player), random());
+                }
             }
         }
     } else if (zone.kind == Pending::ZoneKind::Chest) {
@@ -8766,6 +9045,59 @@ bool InitializeZoneLoot(void* game, UnitAny* player, int level,
     zone.lootScaleBP = RoguelikeLoot::ZoneLootScaleBP(population);
     return true;
 }
+// Reserve both traitors together. A second Nemesis is a separate request so a
+// cramped room can still fit the guaranteed one. Never retry a partial spawn:
+// the ordinary active + inactive census owns all actually constructed units.
+void SpawnInvaders(void* game, UnitAny* player, int level, ZoneSlot& zone) {
+    using namespace RoguelikeInvaders;
+    if (zone.kind != Pending::ZoneKind::Monster || zone.absoluteDepth <= 50) return;
+    const Plan plan = Roll(zone.absoluteDepth, player->dwTxtFileNo, level,
+        zone.selectedClassId, zone.rolledDensity);
+    auto& report = zone.invaders;
+    report = {{"absolute_depth", zone.absoluteDepth}, {"player_class", player->dwTxtFileNo},
+        {"nemesis_class", plan.nemesis.id}, {"nemeses", plan.hunters},
+        {"mercenaries", plan.mercenaries}, {"replay", zone.replayCombat},
+        {"units", json::array()}, {"status", "not_rolled"}};
+    if (!plan.hunters && !plan.mercenaries) return;
+    runEncounters[level] = kEncounterBuilding;
+    report["status"] = "incomplete";
+    const auto* tables = Tables();
+    ServerMonsters::Request request;
+    request.encounterLevel = zone.configuredRow.wMonLvl[0];
+    auto spawn = [&](StockClass stock, int count) {
+        if (!tables || !tables->pMonStatsTxt || static_cast<DWORD>(stock.id) >= tables->dwMonStatsRecs) {
+            report["error"] = "missing stock invader row";
+            return false;
+        }
+        const auto& row = tables->pMonStatsTxt[stock.id];
+        if (row.wId != stock.id || row.wBaseId != stock.id || row.wAI != stock.ai ||
+            row.bAlign || !row.dwFlags.bPrimeEvil || row.dwFlags.bPlaceSpawn) {
+            report["error"] = "stock invader identity changed";
+            return false;
+        }
+        request.enemies.clear();
+        request.enemies.push_back(ServerMonsters::Enemy{stock.id, -1,
+            ServerMonsters::Rank::Normal, count});
+        const json result = ServerMonsters::Execute(game, player, request);
+        bool complete = result.value("ok", false) && result.value("spawned_count", 0) == count &&
+            result.value("group_observation_complete", false) && runError.empty();
+        if (result.contains("enemies")) for (const auto& enemy : result["enemies"]) {
+            const DWORD id = enemy["id"].get<DWORD>();
+            UnitAny* unit = FindServerMonster(game, id);
+            const bool hostile = unit && unit->dwTxtFileNo == static_cast<DWORD>(stock.id) &&
+                unit->pStats && D2COMMON_GetUnitStat(unit, STAT_ALIGNMENT, 0) == 0;
+            report["units"].push_back({{"id", id}, {"class_id", enemy.value("class_id", -1)},
+                {"hostile", hostile}});
+            complete = complete && hostile;
+        }
+        if (!complete) report["error"] = result.value("error", std::string("invader identity or census incomplete"));
+        return complete;
+    };
+    for (int i = 0; i < plan.hunters; ++i)
+        if (!spawn(plan.nemesis, 1)) return;
+    if (plan.mercenaries && !spawn(traitor, plan.mercenaries)) return;
+    report["status"] = "spawned";
+}
 json CompleteArenaEncounter(void* game, UnitAny* player, int level) {
     if (!zoneSlots[level].configured || !PortalArea(player, level))
         return {{"ok", true}, {"status", "awaiting_native_arrival"}};
@@ -8788,16 +9120,24 @@ json CompleteArenaEncounter(void* game, UnitAny* player, int level) {
         SummitEvent(zone.kind))
         return CompleteNonCombatZone(game, player, level, zone);
     if (BossZone(zone.kind)) {
+        runEncounters[level] = kEncounterBuilding;
         json boss = SpawnBossEncounter(game, player, level, zone);
         if (!runPopulationReady[level]) return boss;
-        if (!boss.value("ok", false)) return DegradeEncounter(level, std::move(boss));
+        if (!boss.value("ok", false)) {
+            if (zone.bossFormation != RoguelikeBosses::Formation::Standard)
+                runError = boss.value("error", std::string("boss formation spawn uncertain"));
+            return DegradeEncounter(level, std::move(boss));
+        }
         runEncounters[level] = 2;
         return boss;
     }
+    if (zone.kind == Pending::ZoneKind::Monster)
+        runEncounters[level] = kEncounterBuilding; // Census deferral resets before construction.
     json result = EnsureArenaEncounter(game, player, level,
         zone.selectedMonsterClasses, zone.selectedMonsterClassCount,
         zone.configuredRow.wMonLvl[0],
-        RoguelikeProgression::MinimumPackAtDepth(zone.absoluteDepth));
+        RoguelikeProgression::MinimumPackAtDepth(zone.absoluteDepth),
+        zone.kind == Pending::ZoneKind::Monster ? &zone : nullptr);
     if (!result.value("ok", false)) return DegradeEncounter(level, std::move(result));
     if (!runPopulationReady[level]) return result;
     const unsigned extra = ExtraBossCount(zone.affixes);
@@ -8827,7 +9167,10 @@ json CompleteArenaEncounter(void* game, UnitAny* player, int level) {
         runBossUnit[level] = spawned["enemies"][0]["id"].get<DWORD>();
         result["extra_boss"] = spawned["enemies"][0];
     }
-    if (!InitializeZoneLoot(game, player, level, zone, result.value("living_hostiles", 0u), extra))
+    SpawnInvaders(game, player, level, zone);
+    // Recount when construction may have changed the original census.
+    const unsigned knownPopulation = result.value("living_hostiles", 0u);
+    if (!InitializeZoneLoot(game, player, level, zone, knownPopulation, extra))
         return DegradeEncounter(level, Failure("final monster population unavailable for loot"));
     runEncounters[level] = result.value("status", "") == "natural_population" ? 1 : 2;
     // Only arm after certifying a populated pack. A disappearing monster can
@@ -8843,6 +9186,7 @@ void CancelTownArm() {
         OutputDebugStringA("Roguelike town arm cleanup could not detach temporary aura skill\n");
         return;
     }
+    essenceQuoteId.store(0, std::memory_order_release);
     runGame.store(nullptr, std::memory_order_release);
     runStarterSettled.store(false, std::memory_order_release);
     runBossKillWitness.store(false, std::memory_order_release);
@@ -8888,9 +9232,60 @@ UnitAny* OwnedUseItem(void* game, UnitAny* player, DWORD id, const char code[4],
     if (!Readable(text, sizeof(ItemsTxt)) ||
         memcmp(text->szCode, code, 3) ||
         (text->szCode[3] != ' ' && text->szCode[3] != '\0') || !text->buseable ||
-        text->bstackable || text->dwpSpell != 9 ||
-        (text->wstate != 0 && text->wstate != 0xffff)) return nullptr;
+        text->dwpSpell != 9 || (text->wstate != 0 && text->wstate != 0xffff)) return nullptr;
+    if (text->bstackable) {
+        if (RoguelikeLoot::RerollEffectForCode(text->szCode) == RoguelikeLoot::RerollEffect::None)
+            return nullptr;
+        const DWORD count = D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0);
+        if (!count || count > text->dwmaxstack) return nullptr;
+    }
     return item;
+}
+// D2Game+D9D41 sends the new quantity to the owner with packet 3E.
+// Keep the same inventory unit for an unfinished stack, including its ID.
+bool SpendPortalCharge(const BYTE* server, UnitAny* player, UnitAny* item, DWORD remaining) {
+    const BYTE* send = server + 0x8B010;
+    static const BYTE signature[] = {0x83,0xec,0x38,0x56,0x8b,0xf0,0x33,0xc0};
+    if (!setNativeItemStat || !Readable(send, sizeof(signature)) ||
+        memcmp(send, signature, sizeof(signature))) return false;
+    setNativeItemStat(item, STAT_AMMOQUANTITY, static_cast<int>(remaining), 0);
+    if (D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0) != remaining) return false;
+    void* client = player->pPlayerData->pClient;
+    __asm {
+        push remaining
+        push STAT_AMMOQUANTITY
+        push 1
+        push client
+        xor ebx, ebx
+        mov eax, item
+        call send
+    }
+    return true;
+}
+// Before stackable Edicts, the compact item stream omitted quantity. Upgrade
+// only those legacy records, before automatic pickup can merge into a zero.
+void UpgradePortalStacks(UnitAny* player) {
+    constexpr DWORD compactSave = 0x00200000;
+    Inventory* inventory = player->pInventory;
+    if (!Readable(inventory, sizeof(Inventory)) || inventory->pOwner != player ||
+        !Readable(player->pPlayerData, 0xA0) || !player->pPlayerData->pClient) return;
+    const BYTE* server = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2Game.dll"));
+    if (!server) return;
+    unsigned visited = 0;
+    for (UnitAny* item = D2COMMON_GetItemFromInventory(inventory); item;
+         item = D2COMMON_GetNextItemFromInventory(item)) {
+        if (++visited > 4096 || !Readable(item, sizeof(UnitAny)) || item->dwType != UNIT_ITEM ||
+            !Readable(item->pItemData, sizeof(ItemData)) ||
+            item->pItemData->pOwnerInventory != inventory) break;
+        if (!(item->pItemData->dwFlags & compactSave)) continue;
+        const ItemsTxt* base = D2COMMON_GetItemText(item->dwTxtFileNo);
+        if (!Readable(base, sizeof(ItemsTxt)) || !base->bstackable ||
+            RoguelikeLoot::RerollEffectForCode(base->szCode) == RoguelikeLoot::RerollEffect::None)
+            continue;
+        if (D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0) ||
+            SpendPortalCharge(server, player, item, 1))
+            item->pItemData->dwFlags &= ~compactSave;
+    }
 }
 // S13 D39B0 is the stock post-use item action: ESI=item, EAX=item,
 // ECX=player, stack=game, RET 4. It sends the inventory item update through
@@ -8907,6 +9302,10 @@ bool ConsumeRunItem(void* game, UnitAny* player, UnitAny* item,
         return false;
     const BYTE* server = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2GAME.dll"));
     if (!server) return false;
+    if (RoguelikeLoot::RerollEffectForCode(code) != RoguelikeLoot::RerollEffect::None) {
+        const DWORD count = D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0);
+        if (count > 1) return SpendPortalCharge(server, player, item, count - 1);
+    }
     const BYTE* consume = server + 0xD39B0;
     __asm {
         push game
@@ -9665,7 +10064,10 @@ int __fastcall ClickHook(void* game, UnitAny* player, BYTE* packet, int size) {
                         transit["source_level"] = source;
                         CommitRunTransfer(*choice, source, destination);
                         runBossKillWitness.store(false, std::memory_order_release);
-                        runClearRetry.store(false, std::memory_order_release);
+                        // Arm before the first census. The initial world callback
+                        // can arrive before the player has changed rooms.
+                        runClearRetry.store(zoneSlots[destination].kind == Pending::ZoneKind::Monster,
+                            std::memory_order_release);
                         runStage.store(destination, std::memory_order_release);
                         RetireEncounter(game, player, source);
                         if (choice->townEntry)
@@ -10042,6 +10444,7 @@ json ArmRun(void* game, UnitAny* player, const Pending& request) {
     runDamageNativeLevel = 0;
     runShrineIds.fill({});
     runClearRewardIds.fill({});
+    lastGoldRoll = {};
     naturalEquipmentCalls = naturalEquipmentForced = naturalEquipmentRejected = 0;
     naturalEquipmentQuality = naturalEquipmentBase = 0;
     observedAkaraPerms = observedAkaraPotions = 0;
@@ -10231,6 +10634,7 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
         {"other_shrine", zone.otherShrine},
         {"second_other_shrine", zone.secondOtherShrine},
         {"boss_superunique_id", zone.bossSuperuniqueId},
+        {"boss_formation", static_cast<int>(zone.bossFormation)},
         {"boss_death_loot_paid", zone.bossDeathLootPaid},
         {"boss_rewards_paid", zone.bossRewardsPaid},
         {"loot_scale_bp", zone.lootScaleBP},
@@ -10246,6 +10650,7 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
         {"affixes", AffixSnapshot(zone.affixes)}};
     if (zone.kind == Pending::ZoneKind::Merchant) {
         result["market_act"] = zone.marketAct;
+        result["essence_stocked"] = zone.essenceStocked;
         if (zone.merchantRoleOverride) result["merchant_roles"] = zone.merchantRoleClasses;
     }
     if (zone.kind == Pending::ZoneKind::Imbue) result["imbue_spent"] = zone.imbueSpent;
@@ -10450,6 +10855,10 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel, int legacyDepth,
     zone.reward = static_cast<Pending::RewardFocus>(reward);
     zone.testOnly = value["test_only"].get<bool>();
     if (zone.kind == Pending::ZoneKind::Merchant) {
+        if (value.contains("essence_stocked")) {
+            if (!value["essence_stocked"].is_boolean()) return false;
+            zone.essenceStocked = value["essence_stocked"].get<bool>();
+        }
         if (value.contains("merchant_roles")) {
             std::string error;
             if (!zone.testOnly || !value.contains("market_act") ||
@@ -10515,6 +10924,14 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel, int legacyDepth,
             RoguelikeLoot::ZoneLootScaleBP(1), zone.lootScaleBP)) return false;
     if (zone.lootScaleBP && (zone.kind != Pending::ZoneKind::Monster ||
             zone.lootScaleBP < 2000)) return false;
+    if (value.contains("boss_formation")) {
+        int formation;
+        if (!SnapshotInteger(value, "boss_formation", 0, 2, formation)) return false;
+        zone.bossFormation = static_cast<RoguelikeBosses::Formation>(formation);
+        if ((formation && !BossZone(zone.kind)) ||
+            !RoguelikeBosses::ValidFormation(zone.bossFormation, zone.absoluteDepth,
+                zone.classId, zone.bossSuperuniqueId)) return false;
+    }
     if (!ReadBossPayouts(value, zone)) return false;
     if (value.contains("replay_combat")) {
         if (!value["replay_combat"].is_boolean()) return false;
@@ -10835,9 +11252,11 @@ bool SaveRunSnapshot(void* game, UnitAny* player, std::string& error) {
             zone.marketAct = slot.townAct;
             zone.merchantRoleOverride = slot.merchantRoleOverride;
             zone.merchantRoleClasses = slot.merchantRoleClasses;
+            zone.essenceStocked = slot.essenceOffer.stocked;
         }
         zone.reward = slot.reward;
         zone.bossSuperuniqueId = slot.bossSuperuniqueId;
+        zone.bossFormation = slot.bossFormation;
         zone.bossDeathLootPaid = slot.bossDeathLootPaid;
         zone.bossRewardsPaid = slot.bossRewardsPaid;
         zone.lootScaleBP = slot.lootScaleBP;
@@ -11031,6 +11450,7 @@ json StartTownRun(void* game, UnitAny* player) {
         }
     }
     if (!InstallChoiceNames(error)) return Failure("run labels unavailable: " + error);
+    UpgradePortalStacks(player);
     auto entry = std::make_shared<Pending>();
     entry->id = id;
     entry->fingerprint = "native-entry";
@@ -11114,7 +11534,8 @@ json BeginRunResume(void* game, UnitAny* player, const Pending& entry,
     runRouteNext[1] = rootLevel;
     runRouteParent[rootLevel] = 1;
     runBossKillWitness.store(false, std::memory_order_release);
-    runClearRetry.store(false, std::memory_order_release);
+    runClearRetry.store(!settled && zoneSlots[rootLevel].kind == Pending::ZoneKind::Monster,
+        std::memory_order_release);
     runBossDamageCount = 0;
     runDamageNativeLevel = 0;
     runBossProjectileHits = 0;
@@ -11282,9 +11703,6 @@ json DropTreasureScroll(void* game, UnitAny* player, int playerLevel,
 json DropTreasureItem(void* game, UnitAny* player, int itemLevel,
     int playerLevel, DWORD seed, RoguelikeLoot::ChestReward kind,
     const int* excludedIds, unsigned excludedCount) {
-    if (kind == RoguelikeLoot::ChestReward::Rune)
-        return DropRunMaterial(game, player, itemLevel, playerLevel,
-            RunMaterial::Rune, seed);
     const int quality = kind == RoguelikeLoot::ChestReward::Unique ? 7 :
         kind == RoguelikeLoot::ChestReward::Set ? 5 :
         kind == RoguelikeLoot::ChestReward::Magic ? 4 : 6;
@@ -11334,10 +11752,10 @@ void DropTreasureGold(void* game, UnitAny* player, int level, unsigned chestInde
     random.discard(1); // Mix nearby chest seeds before sampling.
     const int count = std::uniform_int_distribution<int>(
         1, RoguelikeLoot::kChestMaximumGoldPiles)(random);
-    const int minimum = RoguelikeLoot::ChestGoldMinimum(zoneSlots[level].depth);
+    const int minimum = RoguelikeLoot::ChestGoldRollMinimum(zoneSlots[level].depth);
     std::uniform_int_distribution<int> amount(minimum, minimum + minimum / 2);
     for (int i = 0; i < count; ++i) {
-        const int gold = amount(random);
+        const int gold = RoguelikeLoot::DroppedGold(amount(random));
         RecordChestBonus(game, player, level, chestIndex,
             DropRunMisc(game, player, nullptr, itemLevel, static_cast<DWORD>(random()),
                 "gld ", nullptr, nullptr, 2, false, gold));
@@ -11459,7 +11877,17 @@ void SettleRunAfterArrival(void* game, UnitAny* player) {
         if (level >= 13 && level <= 254 && zoneGame == game && runError.empty() &&
             zoneSlots[level].configured &&
             ObservationTelemetry::MatchesContext(runEpoch, game, player)) {
-            if (!runPopulationReady[level]) PollRunPopulation(game, player, level);
+            if (!runPopulationReady[level]) {
+                if (zoneSlots[level].kind == Pending::ZoneKind::Monster &&
+                    !runWholePopulationReady[level].load(std::memory_order_acquire))
+                    ServerSpawns::OnWorldPopulationCompleted();
+                else PollRunPopulation(game, player, level);
+            }
+            if (BossZone(zoneSlots[level].kind) && runError.empty() &&
+                runEncounters[level] == 2 && !runCleared[level]) {
+                RecoverBossDeaths(game, level);
+                ContinueBossWaves(game, player, level);
+            }
             if (zoneSlots[level].kind == Pending::ZoneKind::TreasureFallen && runEncounters[level] == 2) {
                 TickTreasureFallen(game, player, level);
                 const auto& zone = zoneSlots[level];
@@ -11944,8 +12372,11 @@ void ApplyStockMapMonster(void* game, UnitAny* monster, int area) {
     const int attached = apply(game, monster, static_cast<BYTE*>(game) + 0x1df8, area);
     const int after = sample ? D2COMMON_GetUnitStat(monster, 7, 0) : 0;
     StatList* state = D2COMMON_GetStateStatList(monster, 0xc6);
-    if (!state || (!attached && !(area >= 137 && area <= 201))) {
-        runError = "native map-monster statlist was not attached"; return;
+    // Only the actual list proves attachment. A skipped modifier must never
+    // stop the unrelated hostile census, kill handling or exit placement.
+    if (!state) {
+        ++mapMonsterMissing;
+        return;
     }
     const auto& roll = zoneSlots[area].affixes;
     bool changed = false;
@@ -11986,6 +12417,12 @@ void OnWorldPopulationCompleted() {
         !runWholePopulationReady[active].load(std::memory_order_acquire)) {
         std::string error;
         if (!ServerMonsters::PopulateLevelRooms(game, runPlayer, active, error)) {
+            // A room can still be loading. Its native initialized bit prevents
+            // a second spawn on retry. Never certify a partial room catalog.
+            if (error == "native room population context unavailable" ||
+                error == "empty native room catalog" ||
+                error == "native room did not finish population" ||
+                error == "native room catalog changed") return;
             runError = "complete monster population unavailable: " + error;
             return;
         }
@@ -12061,6 +12498,7 @@ struct BossSelection {
     int playerLevel = 0;
     unsigned availableActs = 0;
     unsigned candidates = 0;
+    unsigned eligibleFinales = 0;
     std::array<std::uint64_t, 512> superuniqueClasses{};
     BossCandidate selected{};
 };
@@ -12150,12 +12588,15 @@ bool ConsiderBossMonster(const json& row, BossSelection& selection,
         (std::uint64_t{1} << (classId & 63))) ||
         !BossCandidateEligible(selection, row, classId, -1))
         return true;
+    if (RoguelikeBosses::FinaleBit(classId) && RoguelikeBosses::HasEligibleArena(
+            classId, CampaignBossAct(classId, -1), selection.availableActs))
+        selection.eligibleFinales |= RoguelikeBosses::FinaleBit(classId);
     ChooseBossCandidate(selection, {classId, -1});
     return true;
 }
 bool SelectBossCandidate(void* game, unsigned depth,
     std::minstd_rand& random, BossCandidate& selected, std::string& error,
-    unsigned availableActs) {
+    unsigned availableActs, RoguelikeBosses::Formation& formation) {
     sgptDataTable* tables = Tables();
     if (!game || depth == 0 || depth > 99 || !tables ||
         !tables->pMonStatsTxt || !tables->dwMonStatsRecs) {
@@ -12184,6 +12625,15 @@ bool SelectBossCandidate(void* game, unsigned depth,
         return false;
     }
     selected = selection.selected;
+    const int absoluteDepth = NextAbsoluteDepth();
+    if (absoluteDepth >= 80) {
+        formation = RoguelikeBosses::RollFormation(absoluteDepth, selected.classId,
+            selection.eligibleFinales, random() % 100);
+        if (formation != RoguelikeBosses::Formation::Standard) {
+            const int root = RoguelikeBosses::Roster(selected.classId, formation)[0];
+            selected = {root, -1, CampaignBossAct(root, -1)};
+        }
+    }
     error.clear();
     return true;
 }
@@ -12298,8 +12748,9 @@ bool RollChoiceZone(void* game, int target, unsigned progressed,
     Pending::ZoneKind kind = ForwardKind(
         zoneSlots[runStage.load(std::memory_order_acquire)].kind, rolledKind, forcedKind);
     BossCandidate boss{};
+    auto formation = RoguelikeBosses::Formation::Standard;
     if (kind == Pending::ZoneKind::Boss &&
-        !SelectBossCandidate(game, progressed, random, boss, error, bossActs)) {
+        !SelectBossCandidate(game, progressed, random, boss, error, bossActs, formation)) {
         if (forcedKind ||
             error != "no compact spawnable boss candidate is available")
             return false;
@@ -12355,6 +12806,7 @@ bool RollChoiceZone(void* game, int target, unsigned progressed,
             naturalDensityBaseline, affixes.densityPercent) : 0,
         natural ? affixes.magicFind : 0, static_cast<int>(progressed), affixes,
         kind, otherShrine, reward, boss.superuniqueId, secondOtherShrine};
+    zone.bossFormation = formation;
     if (natural) {
         zone.monsterClassCount = naturalEncounter.count;
         for (unsigned index = 0; index < naturalEncounter.count; ++index)
@@ -12516,7 +12968,7 @@ int TakeZoneArena(RoguelikeProgression::OfferArenas& pool,
     auto usage = ArenaUsageForZone(zone.kind);
     const bool boss = BossZone(zone.kind);
     if (boss && (zone.classId == 998 ||
-            RoguelikeBosses::EncounterClasses(zone.classId)[1] >= 0))
+            RoguelikeBosses::Roster(zone.classId, zone.bossFormation)[1] >= 0))
         usage = ArenaUsage::SpaciousCombat;
     const bool preferCompact = boss ||
         (zone.kind == Pending::ZoneKind::Monster &&
@@ -12650,7 +13102,8 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
     }
     const bool threeExits = RequiresThreeExits(zoneSlots[level].kind);
     const auto kind = zoneSlots[level].kind;
-    const bool fixedExits = kind == Pending::ZoneKind::EvilUrns ||
+    const bool fixedExits = kind == Pending::ZoneKind::Armory ||
+        kind == Pending::ZoneKind::EvilUrns ||
         (kind == Pending::ZoneKind::Chest && runEncounters[level] != kEncounterDegraded);
     Room1* current = D2COMMON_GetRoomFromUnit(runPlayer);
     RunLayout planned{}, summitPlan{};
@@ -12689,12 +13142,9 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
                 planned.portalRooms[index] : planned.portalRoom);
         if (!result.value("ok", false) || !result.contains("object_id") ||
             !result["object_id"].is_number_unsigned()) {
-            if (threeExits) {
-                runError = "Summit event could not create all three certified exits";
-                return;
-            }
             if (result.value("status", "") == "tile_obstructed") {
-                // No factory call was made. Preserve earlier choices, or replan if none.
+                // The factory wasn't called. Keep earlier usable exits, or
+                // replan from scratch when even the first tile was blocked.
                 if (index == 0)
                     runChoicePlacementPending.store(true, std::memory_order_release);
             } else if (result.value("status", "") == "uncertain" || index == 0) {
@@ -13066,6 +13516,31 @@ KillLootClaim ClaimKillLoot(DWORD unitId) {
     }
     return KillLootClaim::Full;
 }
+void RollBossEssence(void* game, UnitAny* player, UnitAny* boss, int level, int itemLevel) {
+    auto& zone = zoneSlots[level];
+    const int actual = static_cast<int>(boss->dwTxtFileNo);
+    if (zone.bossRewardsPaid || !RoguelikeBosses::ActBossMinimum(actual) ||
+        (actual != zone.selectedClassId &&
+         zone.bossFormation != RoguelikeBosses::Formation::AndarielBaal)) return;
+    auto random = RoguelikeEssences::Random(runCharacterName, level, zone.absoluteDepth, actual);
+    const unsigned roll = random() % 100;
+    // For a pair, pay only the final defeated member, whichever died last.
+    const char* code = RoguelikeEssences::BossCode(actual, actual, zone.absoluteDepth, roll);
+    zone.bossEssence = {{"boss_id", boss->dwUnitId}, {"class_id", actual}, {"roll", roll}};
+    if (!code) return;
+    UnitAny* item = nullptr;
+    json result = DropRunMisc(game, player, boss, itemLevel, random(), code, nullptr, &item);
+    if (result.value("ok", false) && D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0) != 1) {
+        setNativeItemStat(item, STAT_AMMOQUANTITY, 1, 0);
+        if (D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0) != 1) {
+            result = Failure("boss essence did not retain quantity one");
+            result["cleanup_uncertain"] = !RemoveRolledItem(game, player, item);
+        }
+    }
+    if (!result.value("ok", false)) ReportRunDropFailure(game, player, result);
+    zone.bossEssence["code"] = std::string(code, 3);
+    zone.bossEssence["result"] = std::move(result);
+}
 void DropBossReward(void* game, UnitAny* player, UnitAny* boss, int itemLevel, ZoneSlot& zone) {
     // A partially cleared encounter can respawn its primary on resume.
     if (zone.bossRewardsPaid) return;
@@ -13143,6 +13618,8 @@ void ReportRemainingMonsters(void* game, int level) {
     unsigned remaining = 0;
     if (ServerMonsters::QueryRoomClear(game, runPlayer, level, &remaining) ==
         ServerMonsters::RoomClearState::Unavailable) return;
+    if (zoneSlots[level].bossFormation == RoguelikeBosses::Formation::ThreeDiablos)
+        remaining += 3 - runBossDefeats[level].Spawned();
     remainingMonstersChat.store((std::uint64_t(level) << 32) |
         (std::uint64_t(remaining) + 1), std::memory_order_release);
 }
@@ -13164,6 +13641,12 @@ bool AwardScriptedBossLoot(void* game, UnitAny* player, const ZoneSlot& zone,
 
 bool RecordBossDefeat(void* game, UnitAny* defender, int level) {
     auto& defeats = runBossDefeats[level];
+    if (zoneSlots[level].bossFormation != RoguelikeBosses::Formation::Standard &&
+        defeats.Contains(defender->dwUnitId)) {
+        unsigned i = 0;
+        while (i < runBossDamageCount && runBossDamageSources[i].id != defender->dwUnitId) ++i;
+        if (i == runBossDamageCount || runBossDamageSources[i].unit != defender) return false;
+    }
     defeats.Record(defender->dwUnitId);
     runBossKillWitness.store(true, std::memory_order_release);
     auto& zone = zoneSlots[level];
@@ -13203,7 +13686,7 @@ void OnNaturalKill(void* game, UnitAny* defender) {
     if (level != 20 && (zoneSlots[level].kind == Pending::ZoneKind::Monster ||
         BossZone(zoneSlots[level].kind))) zoneSlots[level].killedHostile = true;
     ReportRemainingMonsters(game, level);
-    if (runEncounters[level] == 3 || !runError.empty()) return;
+    if (runEncounters[level] == 3 || runEncounters[level] == kEncounterBuilding || !runError.empty()) return;
     if (runEncounters[level] == kEncounterDegraded) {
         TryCompleteClear(game, level);
         return;
@@ -13255,14 +13738,22 @@ void OnNaturalKill(void* game, UnitAny* defender) {
         TryCompleteClear(game, level);
         return;
     }
-    const bool designatedBoss = DesignatedBossDrop(level, defender);
+    // Defer the one premium roll to the last witnessed member, in either kill order.
+    const auto& defeats = runBossDefeats[level];
+    const auto formation = zoneSlots[level].bossFormation;
+    const bool designatedBoss = formation == RoguelikeBosses::Formation::Standard ?
+        DesignatedBossDrop(level, defender) : !zoneSlots[level].bossRewardsPaid &&
+            defeats.Contains(defender->dwUnitId) && defeats.Complete(formation);
     if (BossZone(zoneSlots[level].kind) && designatedBoss)
         RollBossTalisman(game, runPlayer, defender);
     if (!runError.empty()) return;
     DropMonsterLoot(game, runPlayer, defender, itemLevel, level, designatedBoss);
     if (!runError.empty()) return;
-    if (BossZone(zoneSlots[level].kind) && designatedBoss)
+    if (BossZone(zoneSlots[level].kind) && designatedBoss) {
+        RollBossEssence(game, runPlayer, defender, level, itemLevel);
+        if (!runError.empty()) return;
         DropBossReward(game, runPlayer, defender, itemLevel, zoneSlots[level]);
+    }
     if (!runError.empty()) return;
     TryCompleteClear(game, level);
 }
@@ -13390,8 +13881,9 @@ void TryCompleteClear(void* game, int level, UnitAny* starter) {
     if (!runError.empty() || runCleared[level]) return;
     const bool degraded = runEncounters[level] == kEncounterDegraded;
     if (degraded && runResume.active) return;
-    if (!degraded && BossZone(zoneSlots[level].kind) &&
-        !runBossDefeats[level].Complete()) return;
+    if (BossZone(zoneSlots[level].kind) &&
+        (!degraded || zoneSlots[level].bossFormation != RoguelikeBosses::Formation::Standard) &&
+        !runBossDefeats[level].Complete(zoneSlots[level].bossFormation)) return;
     const bool pack = level == 20 || zoneSlots[level].kind == Pending::ZoneKind::Monster;
     if (pack && !degraded && (!runPopulationReady[level] ||
         (runEncounters[level] != 1 && runEncounters[level] != 2))) return;
@@ -13409,10 +13901,10 @@ void TryCompleteClear(void* game, int level, UnitAny* starter) {
     runCleared[level] = true;
     runBossKillWitness.store(false, std::memory_order_release);
     runClearRetry.store(false, std::memory_order_release);
-    if (!CharacterState::AwardClearLevel(game, runPlayer)) {
-        runError = "native clear level award failed";
-        return;
-    }
+    // A level award may already have mutated XP. Don't replay it or strand
+    // a certified clear if its read-back fails.
+    if (!CharacterState::AwardClearLevel(game, runPlayer))
+        runDropError = "native clear level award did not verify";
     if (!AwardMercClearLevel(game, runPlayer))
         OutputDebugStringA("Roguelike: mercenary clear level award did not verify.\n");
     if (!zoneSlots[level].testOnly)
@@ -13775,6 +14267,7 @@ void RestoreRoguelikeZones(bool saveSnapshot) {
         lastRunSnapshotStatus = std::move(snapshotStatus);
     }
     tooltipRunDepth.store(0, std::memory_order_release);
+    essenceQuoteId.store(0, std::memory_order_release);
     runGame.store(nullptr, std::memory_order_release);
     remainingMonstersChat.store(0, std::memory_order_release);
     runDeathHandled.store(false, std::memory_order_release);
@@ -13813,6 +14306,7 @@ void RestoreRoguelikeZones(bool saveSnapshot) {
     runBossDefeats.fill({});
     runShrineIds.fill({});
     runClearRewardIds.fill({});
+    lastGoldRoll = {};
     naturalEquipmentCalls = naturalEquipmentForced = naturalEquipmentRejected = 0;
     naturalEquipmentQuality = naturalEquipmentBase = 0;
     observedAkaraPerms = observedAkaraPotions = 0;

@@ -8,6 +8,7 @@
 #include "AreaPopulation.h"
 #include "ServerSpawns.h"
 #include "RoguelikeMonsterScaling.h"
+#include "RoguelikeInvaders.h"
 #include "RoguelikeResistance.h"
 #include <wincrypt.h>
 #include <detours.h>
@@ -520,6 +521,45 @@ bool SetEffective(UnitAny* unit, int stat, int target) {
     gSetter(unit, stat, static_cast<int>(replacement), 0);
     return true;
 }
+bool AddFortifiedTrait(BYTE (&mods)[9], BYTE trait) {
+    for (BYTE& mod : mods) {
+        if (mod == trait) return true;
+        if (!mod) {
+            mod = trait;
+            return true;
+        }
+    }
+    return false;
+}
+bool ValidEncounterRoster(const ServerMonsters::Request& request) {
+    using Rank = ServerMonsters::Rank;
+    if (!request.encounterLevel && !request.urnPack && !request.fortifiedPack) return true;
+    const auto& roster = request.enemies;
+    if (request.encounterLevel < 1 || request.encounterLevel > 99 || roster.empty()) return false;
+    const auto& leader = roster.front();
+    if (request.fortifiedPack) {
+        if (request.bossEncounter || request.planned || request.urnPack || roster.size() != 2) return false;
+        const auto& escort = roster[1];
+        return leader.superuniqueId == -1 && leader.rank == Rank::Unique && leader.count == 1 &&
+            escort.superuniqueId == -1 && escort.classId == leader.classId && escort.count == 1 &&
+            (escort.rank == Rank::Normal || escort.rank == Rank::Champion);
+    }
+    if (request.urnPack) {
+        const int count = static_cast<int>(request.urnPack->members.size());
+        if (leader.superuniqueId != -1) return false;
+        if (roster.size() == 1) return leader.rank == Rank::Champion && leader.count == count;
+        return roster.size() == 2 && leader.rank == Rank::Unique && leader.count == 1 &&
+            roster[1].superuniqueId == -1 && roster[1].classId == leader.classId &&
+            roster[1].rank == Rank::Normal && roster[1].count == count - 1;
+    }
+    if (!request.bossEncounter && roster.size() == 1 &&
+        leader.classId == RoguelikeInvaders::traitor.id && leader.count == 2 &&
+        leader.superuniqueId == -1 && leader.rank == Rank::Normal) return true;
+    return roster.size() <= (request.bossEncounter ? 3u : 1u) &&
+        std::all_of(roster.begin(), roster.end(), [](const ServerMonsters::Enemy& enemy) {
+            return enemy.count == 1 && (enemy.rank == Rank::Normal || enemy.rank == Rank::Unique);
+        });
+}
 bool ScaleMonsterLevel(UnitAny* unit, int level, int runDepth) {
     const int nativeLevel = static_cast<int>(gGetter(unit, 12, 0));
     const int nativeMax = static_cast<int>(gGetter(unit, 7, 0));
@@ -596,12 +636,17 @@ bool ScaleMonsterResistances(UnitAny* unit, int depth) {
 bool ScalePhysicalAttacks(UnitAny* unit, int runDepth) {
     const int bonus = RoguelikeMonsterScaling::DamageBonusBP(runDepth);
     if (!bonus) return true;
+    // Normal-difficulty families can still have single-digit damage at
+    // level 99. Raise weak attacks without giving non-attackers a new one.
+    const int ramp = RoguelikeMonsterScaling::Ramp(runDepth);
     constexpr int stats[] = {STAT_MINIMUMDAMAGE, STAT_MAXIMUMDAMAGE,
         STAT_SECONDARYMINIMUMDAMAGE, STAT_SECONDARYMAXIMUMDAMAGE};
     for (const int stat : stats) {
         const int original = static_cast<int>(gGetter(unit, stat, 0));
         if (original <= 0) continue;
-        const int target = RoguelikeMonsterScaling::BoostRaw(original, bonus);
+        const bool minimum = stat == STAT_MINIMUMDAMAGE || stat == STAT_SECONDARYMINIMUMDAMAGE;
+        const int floor = minimum ? ramp / 2 : ramp;
+        const int target = RoguelikeMonsterScaling::BoostRaw((std::max)(original, floor), bonus);
         if (target != original && (!SetEffective(unit, stat, target) ||
             static_cast<int>(gGetter(unit, stat, 0)) != target)) return false;
     }
@@ -817,8 +862,13 @@ UnitAny* __fastcall NaturalHook(ConstructorRecord* record) {
         return unit;
     gNaturalCounters[3].fetch_add(1, std::memory_order_relaxed);
     const int level = selected & 0xffff;
-    if (!ScaleMonsterForZone(unit, level,
-            ServerSpawns::CombatRunDepth(record->game, cave))) return unit;
+    const int depth = ServerSpawns::CombatRunDepth(record->game, cave);
+    if (!ScaleMonsterForZone(unit, level, depth)) return unit;
+    // Natural spawns, unlike supplemental encounters, retain Normal attack
+    // rating. Avoid turning low-level opponents into guaranteed misses.
+    const int rating = static_cast<int>(gGetter(unit, STAT_ATTACKRATING, 0));
+    const int minimum = 25 * RoguelikeMonsterScaling::Ramp(depth);
+    if (rating > 0 && rating < minimum) SetEffective(unit, STAT_ATTACKRATING, minimum);
     ServerSpawns::ApplyStockMapMonster(record->game, unit, cave);
     gNaturalCounters[4].fetch_add(1, std::memory_order_relaxed);
     return unit;
@@ -1747,29 +1797,22 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
         return result;
     }
     if (IsTown(level)) return Failure("enemy creation is forbidden in town");
-    if ((request.encounterLevel || request.urnPack) &&
-        (request.encounterLevel < 1 || request.encounterLevel > 99 ||
-         request.enemies.empty() ||
-         request.enemies.size() > (request.urnPack ? 2u : request.bossEncounter ? 3u : 1u) ||
-         std::any_of(request.enemies.begin(), request.enemies.end(),
-             [&request](const Enemy& enemy) {
-                 if (request.urnPack) {
-                     const int count = static_cast<int>(request.urnPack->members.size());
-                     if (enemy.superuniqueId != -1) return true;
-                     if (request.enemies.size() == 1)
-                         return enemy.rank != Rank::Champion || enemy.count != count;
-                     const auto& leader = request.enemies.front();
-                     return &enemy == &leader ? enemy.rank != Rank::Unique || enemy.count != 1 :
-                         enemy.rank != Rank::Normal || enemy.count != count - 1 || enemy.classId != leader.classId;
-                 }
-                 return enemy.count != 1 ||
-                     (enemy.rank != Rank::Normal && enemy.rank != Rank::Unique);
-             })))
+    if (!ValidEncounterRoster(request))
         return Failure("invalid zone encounter roster or native rank");
     const int combatRunDepth = request.encounterLevel ?
         ServerSpawns::CombatRunDepth(game, static_cast<int>(level)) : 0;
     sgptDataTable* table = Tables();
     if (!table) return Failure("live monster table unavailable");
+    // S14 MonUMod: strong has no class exclusion or fPick gate. Use the
+    // stock plain champion instead of rerolling its variant on each resume.
+    constexpr BYTE extraStrong = 5, champion = 16;
+    if (request.fortifiedPack) {
+        const auto* rows = ModifierRows(table);
+        if (!rows || table->dwMonUModRecs <= champion ||
+            !rows[extraStrong].enabled || rows[extraStrong].champion || rows[extraStrong].fPick ||
+            !rows[champion].enabled || !rows[champion].champion)
+            return Failure("fortified pack modifiers unavailable");
+    }
     size_t total = 0;
     for (const Enemy& enemy : request.enemies) {
         if (enemy.classId < 0 || static_cast<DWORD>(enemy.classId) >= table->dwMonStatsRecs ||
@@ -1842,7 +1885,8 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
                  (!nativeSuperunique && !request.bossEncounter &&
                   std::none_of(request.enemies.begin(), request.enemies.end(),
                       [unit](const Enemy& enemy) {
-                          return unit->dwTxtFileNo == static_cast<DWORD>(enemy.classId);
+                          return unit->dwTxtFileNo == static_cast<DWORD>(enemy.classId) ||
+                              RoguelikeInvaders::NecromancerMinion(enemy.classId, unit->dwTxtFileNo);
                       })) ||
                  result["additional_enemies"].size() >= 16 ||
                  !Valid(unit->pPath) || !Valid(unit->pStats) ||
@@ -1910,20 +1954,29 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
             return partial("empty-room encounter combat stats could not be scaled");
         if (request.encounterLevel)
             ServerSpawns::ApplyStockMapMonster(game, unit, level);
-        if (request.urnPack && enemy.rank == Rank::Normal)
+        if ((request.urnPack || request.fortifiedPack) && enemy.rank == Rank::Normal)
             unit->pMonsterData->fMinion = 1;
         if (enemy.rank == Rank::Unique) {
             MarkUnique(game, unit);
-            RollUnique(game, unit);
+            if (request.fortifiedPack) {
+                // Preserve any class-intrinsic death effects. ApplyUnique runs
+                // the engine's baseline and the entire modifier list once.
+                if (!AddFortifiedTrait(unit->pMonsterData->anEnchants, extraStrong))
+                    return partial("fortified modifier slots exhausted");
+            } else RollUnique(game, unit);
             ApplyUnique(game, unit);
         } else if (enemy.rank == Rank::Champion) {
-            const int selected = RollChampion(game, unit);
+            const int selected = request.fortifiedPack ? champion : RollChampion(game, unit);
             if (selected <= 0 || selected > 255 ||
                 !ModifierRows(table) || static_cast<DWORD>(selected) >= table->dwMonUModRecs)
                 return partial("native champion modifier selection failed");
             InitializeChampion(game, unit, selected);
         }
         const json identity = Identity(unit);
+        if (request.fortifiedPack && enemy.rank == Rank::Unique &&
+            (!identity.contains("modifiers") || std::none_of(identity["modifiers"].begin(),
+                identity["modifiers"].end(), [extraStrong](const json& mod) { return mod.value("id", 0) == extraStrong; })))
+            return partial("fortified modifier missing");
         if (enemy.superuniqueId >= 0 &&
             (identity.value("rank", std::string()) != "superunique" ||
              identity.value("superunique_id", json(nullptr)) != enemy.superuniqueId))

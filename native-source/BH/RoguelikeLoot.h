@@ -177,13 +177,14 @@ constexpr int RewardItemLevel(int monsterLevel, int zoneDepth,
         zoneDepth : monsterLevel;
 }
 // Move named-item probability into ordinary rares, not extra slots.
-enum class ChestReward : std::uint8_t { Unique, Set, Rare, Magic, Rune };
+constexpr unsigned kTreasureFallenRunePercent = 36;
+enum class ChestReward : std::uint8_t { Unique, Set, Rare, Magic };
 constexpr ChestReward ChestRewardForRoll(std::uint32_t roll) noexcept {
     const unsigned sample = roll % kBasisPoints;
     if (sample < 100) return ChestReward::Unique;
     if (sample < 300) return ChestReward::Set;
     if (sample < 4000) return ChestReward::Rare;
-    return sample < 7000 ? ChestReward::Magic : ChestReward::Rune;
+    return ChestReward::Magic;
 }
 constexpr unsigned kChestMaximumRewards = 3;
 constexpr unsigned kTreasureChests = 5;
@@ -191,8 +192,11 @@ using ChestProgress = std::array<bool, kTreasureChests>;
 // Older saves can contain five unique IDs per chest.
 constexpr unsigned kMaximumChestUniqueIds = kTreasureChests * 5;
 constexpr int kChestMaximumGoldPiles = 3;
-constexpr int ChestGoldMinimum(int runDepth) noexcept {
-    // Keep early rewards near 5,000, with most of the growth in deeper zones.
+constexpr int DroppedGold(int amount) noexcept {
+    return amount > 1 ? amount / 2 : amount;
+}
+// Roll the original range before halving so odd endpoints and seeds stay exact.
+constexpr int ChestGoldRollMinimum(int runDepth) noexcept {
     const int progress = runDepth <= 1 ? 0 : runDepth >= 99 ? 98 : runDepth - 1;
     return 5000 + static_cast<int>(995000LL * progress * progress / (98 * 98));
 }

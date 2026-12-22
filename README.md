@@ -56,7 +56,7 @@ After the last monster dies, look near your character for up to three red portal
 
 The automap shows living enemies as small red dots by default. To hide them, set **Esc → Options → Automap Options → Show Monsters** to **No**. The game remembers your choice.
 
-In Treasure rooms, look to the left of the chests for the exits. In Evil Urn rooms, look below the urns.
+In Treasure rooms, look to the left of the chests for the exits. In Evil Urn rooms, look below the urns. In the Armory, look off to the side of the racks.
 
 **Pick up your loot before you leave.** Portals are one-way. Even if you see the same map again, your old drops will be gone.
 
@@ -78,8 +78,11 @@ Town Portal and Identify scrolls and tomes aren’t available. Monsters have an 
 - **Through depth 15:** Monsters don’t passively regenerate life. Through depth 50, map modifiers that grant monsters life leech, regeneration or flat physical damage reduction give you a reward bonus instead.
 - **Bosses:** Both your level and depth must qualify. Act bosses need at least 12 for Andariel, 22 for Duriel, 26 for Mephisto, 40 for Diablo and 60 for Baal. Higher monster level requirements still apply.
 - **Depths 31–80:** You lose 2 points of elemental and poison resistance per depth, for a total of −100. The All Resistances inscription offsets part of the penalty.
-- **Depth 80:** Map bosses can appear. Ubers follow at depth 85.
-- **Past depth 99:** Your character caps at level 99, but the run continues. Monsters and bosses gain life and physical attack damage. At depth 199, that’s 80% more life and 37.5% more damage before rounding.
+- **Depths 31–99:** Each floor adds 1 percentage point of monster life and half a point of physical attack damage. Weak attacks also gain a rising minimum. Both bonuses keep growing more slowly after level 99.
+- **Depth 40:** Monster maps gain an Extra Strong pack. From depth 60, it includes a champion.
+- **Depth 51:** A PD2 Invader of your class can hunt you on monster maps. The chance grows every floor: 10% at 60, 50% at 100 and 100% at 120. After 120, the chance of a second Nemesis rises by 0.25 percentage points per floor, up to 10%.
+- **Depth 80:** Two hostile mercenaries can join a monster map. Map bosses unlock, and you can face Andariel and Baal together. Ubers follow at depth 85.
+- **Depth 100:** A boss portal can send three Diablos at you, one at a time. Finish all three for one boss payout.
 
 Monster zones have at least four enemies at depth 100. The minimum rises by one every 25 depths, up to nine at depth 225.
 
@@ -124,7 +127,16 @@ Anya and Alkor display rings on the left and amulets on the right. Markets have 
 
 **Sanctuary:** Five shrines surround a well in Upper Kurast: experience, stamina, skill and two random shrines. Shrine buffs keep their remaining time when you take a portal. The chest holds 4–10 rejuvenations, all full from character level 65.
 
-**Treasure:** Each of the five palace chests drops 1–3 items and 1–3 piles of gold, with a separate chance at a Talisman or Edict. The first chest you open also drops 1–5 Worldstone Shards.
+**Treasure:** Each of the five palace chests drops 1–3 pieces of gear and 1–3 piles of gold, with a separate chance at a Talisman or Edict. The first chest you open also drops 1–5 Worldstone Shards. Chests don’t drop runes. Try Socketables or Treasure Fallen instead.
+
+**Respec:** Combine one essence from each row in the Horadric Cube to make a Token of Absolution. The final act boss you kill in a boss encounter has a 15% chance to drop its essence. From depth 12, 10% of Markets offer one essence for **1,000,000 gold**, favoring a type you’re missing.
+
+| Boss | Essence |
+| --- | --- |
+| Andariel or Duriel | Twisted Essence of Suffering |
+| Mephisto | Charged Essence of Hatred |
+| Diablo | Burning Essence of Terror |
+| Baal | Festering Essence of Destruction |
 
 ### Optional encounters
 
@@ -190,6 +202,8 @@ Each element has its own Pierce inscription. All Skills starts at +1 at depth 5,
 ## Roguelike items
 
 Right-click a **Talisman of Transmutation** (`rrl`) or **Edict**, then click an unopened portal. A Talisman rerolls it at random. An Edict targets a particular destination or reward.
+
+Matching items stack up to 50. You spend one only when the portal changes.
 
 When the portal changes, a Talisman plays the Cube transmute sound. Each Edict has its own sound. Arming the item or choosing an invalid target won’t play it.
 

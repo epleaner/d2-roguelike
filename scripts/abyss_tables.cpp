@@ -163,10 +163,10 @@ void lootTables() {
     });
     std::cout << ',';
     table("Treasure chest slots", "One to three regular slots per chest. An unavailable named request retries as rare. The first chest opened pays the room's one to five Worldstone Shards.",
-        {"Maximum slots", "Unique %", "Set %", "Rare %", "Magic %", "Rune %"}, [](auto row) {
+        {"Maximum slots", "Unique %", "Set %", "Rare %", "Magic %"}, [](auto row) {
         auto chance = [](ChestReward kind) { return percent([=](auto r) { return ChestRewardForRoll(r) == kind; }); };
         row(kChestMaximumRewards, chance(ChestReward::Unique), chance(ChestReward::Set),
-            chance(ChestReward::Rare), chance(ChestReward::Magic), chance(ChestReward::Rune));
+            chance(ChestReward::Rare), chance(ChestReward::Magic));
     });
     std::cout << ',';
     table("Bonus scrolls", "One additional roll per opened Treasure chest, or per designated boss kill in a Boss zone. The chest chooses uniformly among ten Edicts when that branch wins.",
@@ -180,8 +180,8 @@ void lootTables() {
     table("Treasure chest gold", "Pile count is uniform from one to the listed maximum. Each pile rolls an inclusive amount within the range.",
         {"Run depth", "Max piles", "Min gold per pile", "Max gold per pile"}, [](auto row) {
         for (int d = 1; d <= 99; ++d) {
-            int minimum = ChestGoldMinimum(d);
-            row(d, kChestMaximumGoldPiles, minimum, minimum + minimum / 2);
+            const int minimum = ChestGoldRollMinimum(d);
+            row(d, kChestMaximumGoldPiles, DroppedGold(minimum), DroppedGold(minimum + minimum / 2));
         }
     });
     std::cout << ',';
@@ -242,7 +242,8 @@ int main() {
             HitPoints hp{};
             if (!ScaleHitPoints(native, zone, baseHp * kHitPointUnit, baseHp * kHitPointUnit, hp)) return 1;
             std::cout << (first ? "" : ",") << "{\"nativeLevel\":" << native << ",\"zoneLevel\":" << zone
-                      << ",\"baseHp\":" << baseHp << ",\"scaledHp\":" << double(hp.maximumRaw) / kHitPointUnit << '}';
+                      << ",\"baseHp\":" << baseHp << ",\"scaledHp\":"
+                      << double(BoostRaw(hp.maximumRaw, LifeBonusBP(zone))) / kHitPointUnit << '}';
             first = false;
         }
     }

@@ -342,8 +342,9 @@ json ToolsList() {
     add("interact_npc", "Request interaction with a live NPC in the current area.",
         {{"unit_id", integer}}, json::array({"unit_id"}));
     add("close_npc", "Close the native NPC interaction normally.", json::object(), json::array());
-    add("pickup_item", "Request a real ground item onto the empty cursor.",
-        {{"item_id", integer}, {"expected_epoch", text}}, json::array({"item_id"}));
+    add("pickup_item", "Request cursor pickup or native automatic pickup, including stack merges.",
+        {{"item_id", integer}, {"expected_epoch", text},
+         {"automatic", {{"type", "boolean"}}}}, json::array({"item_id"}));
     add("drop_item", "Drop the specified cursor item onto actual ground.",
         {{"item_id", integer}}, json::array({"item_id"}));
     add("move_item", "Perform one item cursor or placement transition; observe it before another action.",

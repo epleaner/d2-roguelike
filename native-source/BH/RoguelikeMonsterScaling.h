@@ -6,8 +6,11 @@
 namespace RoguelikeMonsterScaling {
 constexpr int kHitPointUnit = 256;
 
-// The first 100 extra floors add 80% life and 37.5% damage. Diminishing
-// returns keep the multipliers below 5x and 2.5x even on very deep saves.
+// Start at the resistance ramp, then join the diminishing curve with
+// matching slopes at 99: one point of life and half a point of damage per floor.
+constexpr int Ramp(int depth) noexcept {
+    return depth <= 30 ? 0 : depth >= 99 ? 69 : depth - 30;
+}
 constexpr int EndgameBonusBP(int depth, int limitBP, int halfDepth) noexcept {
     if (depth <= 99) return 0;
     const std::int64_t extra = depth - 99;
@@ -15,11 +18,11 @@ constexpr int EndgameBonusBP(int depth, int limitBP, int halfDepth) noexcept {
 }
 
 constexpr int LifeBonusBP(int depth) noexcept {
-    return EndgameBonusBP(depth, 40000, 400);
+    return Ramp(depth) * 100 + EndgameBonusBP(depth, 40000, 400);
 }
 
 constexpr int DamageBonusBP(int depth) noexcept {
-    return EndgameBonusBP(depth, 15000, 300);
+    return Ramp(depth) * 50 + EndgameBonusBP(depth, 15000, 300);
 }
 
 constexpr int BoostRaw(int raw, int bonusBP) noexcept {

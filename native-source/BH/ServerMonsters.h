@@ -38,6 +38,7 @@ struct Request {
     // Server-only, synchronous request: never populated by the external spawn parser.
     struct UrnPackSpawn { UnitAny* urn; std::array<UnitAny*, 6> members{}; };
     UrnPackSpawn* urnPack = nullptr;
+    bool fortifiedPack = false;
     struct PlannedSpawn { int x, y; UnitAny* unit = nullptr; };
     PlannedSpawn* planned = nullptr;
 };

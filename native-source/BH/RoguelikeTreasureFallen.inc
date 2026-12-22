@@ -210,7 +210,7 @@ bool SuppressTreasureFallenDrop(void* game, Drop* drop) {
 DWORD TreasureFallenRewardCode(int itemLevel, std::minstd_rand& random) {
     using MerchantQuality::ItemTypeCode;
     const unsigned roll = std::uniform_int_distribution<unsigned>(0, 99)(random);
-    if (roll < 42) {
+    if (roll < RoguelikeLoot::kTreasureFallenRunePercent) {
         const auto ceilingRoll = std::uniform_int_distribution<unsigned>(
             0, RoguelikeLoot::kBasisPoints - 1)(random);
         const unsigned rune = 1 + RoguelikeLoot::SocketablesRuneTierForRoll(itemLevel, ceilingRoll, random());
