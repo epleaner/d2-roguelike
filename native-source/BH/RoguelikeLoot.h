@@ -9,6 +9,16 @@
 namespace RoguelikeLoot {
 constexpr std::uint32_t kBasisPoints = 10000;
 
+// Apply once per reward axis, after the ordinary level and MF calculation.
+// Depth 199 doubles the base; at extreme depths the bonus approaches 2x.
+constexpr unsigned DepthReward(unsigned value, int absoluteDepth, unsigned ceiling) noexcept {
+    if (value >= ceiling) return ceiling;
+    if (absoluteDepth <= 99) return value;
+    const std::uint64_t extra = absoluteDepth - 99;
+    const auto result = value + 2ULL * value * extra / (extra + 100);
+    return result >= ceiling ? ceiling : static_cast<unsigned>(result);
+}
+
 constexpr bool NativeRuneCode(const char* code) noexcept {
     return code[0] == 'r' && code[1] >= '0' && code[1] <= '3' &&
         code[2] >= '0' && code[2] <= '9' && (code[3] == ' ' || code[3] == '\0');
@@ -36,9 +46,16 @@ constexpr int EquipmentDropQuality(int depth, std::uint32_t roll,
     const unsigned steps = depth < 1 ? 0u : depth > 46 ? 45u : unsigned(depth - 1);
     const unsigned baseRare = 3800u + 2200u * steps / 45u;
     // Map points upgrade magic rolls to rare, after the usual MF adjustment.
-    const unsigned rare = (baseRare + WithMagicFind(baseRare, magicFind)) / 2 + rewardBonusBP;
+    unsigned rare = (baseRare + WithMagicFind(baseRare, magicFind)) / 2;
     const unsigned normal = 3000u - 2600u * steps / 45u;
-    return roll < rare ? 6 : roll < kBasisPoints - normal ? 4 : 2;
+    // Convert a quarter of the remaining magic rolls at 199, approaching half.
+    if (depth > 99 && rare < kBasisPoints - normal) {
+        const unsigned magic = kBasisPoints - normal - rare;
+        rare += (DepthReward(magic, depth, 3 * kBasisPoints) - magic) / 4;
+        // Leave room for the full five-point map bonus without consuming normal drops.
+        if (rare > 9000) rare = 9000;
+    }
+    return roll < rare + rewardBonusBP ? 6 : roll < kBasisPoints - normal ? 4 : 2;
 }
 constexpr std::uint32_t DropGenerationFlags(bool forceSockets) noexcept {
     return kDropFlagNeverEthereal |
@@ -112,10 +129,14 @@ constexpr auto kRuneTickets = RuneTickets(false);
 constexpr auto kSpecialistRuneTickets = RuneTickets(true);
 using RuneBases = std::array<int, 33>;
 constexpr unsigned WeightedRuneTier(unsigned ceiling, std::uint32_t selectionRoll,
-    const std::array<unsigned, 33>& tickets, const RuneBases* bases) noexcept {
-    // Never substitute above the ceiling when a compiled row is missing.
+    const std::array<unsigned, 33>& tickets, const RuneBases* bases,
+    int absoluteDepth) noexcept {
+    // Boost Vex and above, never substituting above the unlocked ceiling
+    // or reviving missing compiled rows.
     const auto weight = [&](unsigned tier) {
-        return bases && (*bases)[tier] < 0 ? 0u : tickets[tier];
+        if (bases && (*bases)[tier] < 0) return 0u;
+        return tier < 25 ? tickets[tier] :
+            DepthReward(tickets[tier], absoluteDepth, 3 * kBasisPoints);
     };
     unsigned total = 0;
     for (unsigned tier = 0; tier <= ceiling; ++tier) total += weight(tier);
@@ -145,15 +166,16 @@ constexpr unsigned RuneCeiling(int level, std::uint32_t roll, bool specialist) n
     return accelerated < 30 ? accelerated : 30;
 }
 constexpr unsigned RuneTierForRoll(int level, std::uint32_t ceilingRoll,
-    std::uint32_t selectionRoll, const RuneBases* bases = nullptr) noexcept {
+    std::uint32_t selectionRoll, const RuneBases* bases = nullptr,
+    int absoluteDepth = 0) noexcept {
     return WeightedRuneTier(RuneCeiling(level, ceilingRoll, false), selectionRoll,
-        kRuneTickets, bases);
+        kRuneTickets, bases, absoluteDepth);
 }
 constexpr unsigned SocketablesRuneTierForRoll(int itemLevel,
     std::uint32_t ceilingRoll, std::uint32_t selectionRoll,
-    const RuneBases* bases = nullptr) noexcept {
+    const RuneBases* bases = nullptr, int absoluteDepth = 0) noexcept {
     return WeightedRuneTier(RuneCeiling(itemLevel, ceilingRoll, true), selectionRoll,
-        kSpecialistRuneTickets, bases);
+        kSpecialistRuneTickets, bases, absoluteDepth);
 }
 constexpr unsigned CharmSizeForRewardIndex(unsigned index) noexcept {
     return index % 3u + 1u;
@@ -179,11 +201,11 @@ constexpr int RewardItemLevel(int monsterLevel, int zoneDepth,
 // Move named-item probability into ordinary rares, not extra slots.
 constexpr unsigned kTreasureFallenRunePercent = 36;
 enum class ChestReward : std::uint8_t { Unique, Set, Rare, Magic };
-constexpr ChestReward ChestRewardForRoll(std::uint32_t roll) noexcept {
+constexpr ChestReward ChestRewardForRoll(std::uint32_t roll, int absoluteDepth = 0) noexcept {
     const unsigned sample = roll % kBasisPoints;
-    if (sample < 100) return ChestReward::Unique;
-    if (sample < 300) return ChestReward::Set;
-    if (sample < 4000) return ChestReward::Rare;
+    if (sample < DepthReward(100, absoluteDepth, kBasisPoints)) return ChestReward::Unique;
+    if (sample < DepthReward(300, absoluteDepth, kBasisPoints)) return ChestReward::Set;
+    if (sample < DepthReward(4000, absoluteDepth, kBasisPoints)) return ChestReward::Rare;
     return ChestReward::Magic;
 }
 constexpr unsigned kChestMaximumRewards = 3;
@@ -202,10 +224,10 @@ constexpr int ChestGoldRollMinimum(int runDepth) noexcept {
 }
 // Regular chest drops are independent of this extra reward.
 enum class ChestReroll : std::uint8_t { None, Talisman, Edict };
-constexpr ChestReroll ChestRerollForRoll(std::uint32_t roll) noexcept {
+constexpr ChestReroll ChestRerollForRoll(std::uint32_t roll, int absoluteDepth = 0) noexcept {
     const auto sample = roll % kBasisPoints;
-    return sample < 1000 ? ChestReroll::Talisman :
-        sample < 4000 ? ChestReroll::Edict : ChestReroll::None;
+    return sample < DepthReward(1000, absoluteDepth, kBasisPoints) ? ChestReroll::Talisman :
+        sample < DepthReward(4000, absoluteDepth, kBasisPoints) ? ChestReroll::Edict : ChestReroll::None;
 }
 constexpr unsigned kBossMaximumRewards = 2;
 constexpr unsigned kMirrorOneIn = 670;
@@ -214,8 +236,8 @@ constexpr int kMirrorBossDepth = 65;
 constexpr unsigned BossUniqueChance(int magicFind) noexcept {
     return WithMagicFind(2500, magicFind);
 }
-constexpr bool BossDropsTalisman(std::uint32_t roll) noexcept {
-    return roll < 4000;
+constexpr bool BossDropsTalisman(std::uint32_t roll, int absoluteDepth = 0) noexcept {
+    return roll < DepthReward(4000, absoluteDepth, kBasisPoints);
 }
 constexpr int kBossShardMinimum = 2;
 constexpr int kBossShardMaximum = 4;
@@ -495,12 +517,14 @@ constexpr unsigned KillFocusBase(RewardFocus focus, unsigned depth) noexcept {
 }
 // One attempt per enemy (and one on clear), never one per planned gear slot.
 constexpr unsigned FocusChance(RewardFocus focus, int magicFind,
-    unsigned rewardBonusBP = 0, unsigned scaleBP = 0, unsigned depth = 1) noexcept {
+    unsigned rewardBonusBP = 0, unsigned scaleBP = 0, int absoluteDepth = 1) noexcept {
     if (!SparseFocus(focus)) return kBasisPoints;
+    const unsigned depth = absoluteDepth > 99 ? 99 : absoluteDepth < 1 ? 1 : absoluteDepth;
     const unsigned base = scaleBP ? KillFocusBase(focus, depth) * scaleBP / kBasisPoints :
         FocusChanceBase(focus);
     const bool named = focus == RewardFocus::Unique || focus == RewardFocus::Set;
-    return (named ? WithMagicFind(base, magicFind) : base) + rewardBonusBP;
+    return DepthReward((named ? WithMagicFind(base, magicFind) : base) + rewardBonusBP,
+        absoluteDepth, kBasisPoints);
 }
 constexpr RewardFocus RewardFocusForRoll(const RewardFocus* available,
     unsigned count, std::uint32_t roll, unsigned depth = 1) noexcept {
@@ -542,19 +566,22 @@ constexpr int RewardQualityAttempt(int requested, unsigned attempt,
 }
 enum class BaseKind : std::uint8_t { Equipment, Jewelry, Charm, Jewel };
 
-constexpr int JewelryQuality(unsigned progress, unsigned roll, int magicFind) noexcept {
-    const unsigned unique = WithMagicFind(15 * (progress < 40 ? progress : 40), magicFind);
-    if (roll < unique) return 7;
-    const unsigned named = unique + WithMagicFind(150 * progress / 59, magicFind);
-    if (roll < named) return 5;
-    return roll < named + WithMagicFind(4500 + 1000 * progress / 59, magicFind) ? 6 : 4;
-}
-constexpr int AccessoryQuality(BaseKind kind, int level, unsigned roll, int magicFind) noexcept {
+constexpr int AccessoryQuality(BaseKind kind, int level, unsigned roll, int magicFind,
+    int absoluteDepth = 0) noexcept {
     const unsigned progress = level <= 1 ? 0 : level >= 60 ? 59 : unsigned(level - 1);
-    if (kind == BaseKind::Jewelry) return JewelryQuality(progress, roll, magicFind);
+    const auto namedChance = [&](unsigned base) {
+        return DepthReward(WithMagicFind(base, magicFind), absoluteDepth, kBasisPoints);
+    };
+    if (kind == BaseKind::Jewelry) {
+        const unsigned unique = namedChance(15 * (progress < 40 ? progress : 40));
+        if (roll < unique) return 7;
+        const unsigned named = unique + namedChance(150 * progress / 59);
+        if (roll < named) return 5;
+        return roll < named + WithMagicFind(4500 + 1000 * progress / 59, magicFind) ? 6 : 4;
+    }
     if (kind == BaseKind::Charm)
-        return roll < WithMagicFind(300 * progress / 59, magicFind) ? 7 : 4;
-    const unsigned unique = WithMagicFind(100 * progress / 59, magicFind);
+        return roll < namedChance(300 * progress / 59) ? 7 : 4;
+    const unsigned unique = namedChance(100 * progress / 59);
     if (roll < unique) return 7;
     return roll < unique + WithMagicFind(500 + 3000 * progress / 59, magicFind) ? 6 : 4;
 }
@@ -587,14 +614,15 @@ constexpr bool IsFocusedGearDrop(DropKind kind) noexcept {
         kind == DropKind::Socketable;
 }
 
-constexpr unsigned GearChance(DropKind kind, unsigned scaleBP) noexcept {
-    if (!scaleBP) return 2500;
-    // The material group carries the specialist rune, gem and jewel rolls.
+constexpr unsigned GearChance(DropKind kind, unsigned scaleBP, int absoluteDepth = 0) noexcept {
+    // Multi-slot groups get a quarter of the bonus to limit ground clutter.
     const unsigned base = kind == DropKind::Socketable ? 2750 : 2200;
-    return base * scaleBP / kBasisPoints;
+    const unsigned chance = scaleBP ? base * scaleBP / kBasisPoints : 2500;
+    return chance + (DepthReward(chance, absoluteDepth, 3 * kBasisPoints) - chance) / 4;
 }
-constexpr bool KeepFocusedGearRoll(std::uint32_t roll, DropKind kind, unsigned scaleBP) noexcept {
-    return roll % kBasisPoints < GearChance(kind, scaleBP);
+constexpr bool KeepFocusedGearRoll(std::uint32_t roll, DropKind kind, unsigned scaleBP,
+    int absoluteDepth = 0) noexcept {
+    return roll % kBasisPoints < GearChance(kind, scaleBP, absoluteDepth);
 }
 
 struct DropGroup {

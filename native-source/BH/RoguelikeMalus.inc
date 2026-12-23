@@ -101,7 +101,9 @@ bool DropMalusRewards(ContainerOperation* op, ZoneSlot& zone) {
     const int level = RoguelikeLoot::RewardItemLevel(zone.configuredRow.wMonLvl[0], zone.depth, zone.testOnly);
     static thread_local std::minstd_rand random(GetTickCount() ^ op->object->dwUnitId);
     std::array<UnitAny*, 5> items{};
-    const int count = std::uniform_int_distribution<int>(3, static_cast<int>(items.size()))(random);
+    const int count = RoguelikeLoot::DepthReward(
+        std::uniform_int_distribution<int>(3, static_cast<int>(items.size()))(random),
+        zone.absoluteDepth, static_cast<unsigned>(items.size()));
     for (int i = 0; i < count; ++i) {
         const bool box = MalusBox(zone.depth, std::uniform_int_distribution<unsigned>(0, 93)(random));
         // The clicking player is a stock ground-drop anchor within the stand's native operate range.

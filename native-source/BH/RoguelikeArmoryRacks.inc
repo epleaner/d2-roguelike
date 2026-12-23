@@ -146,7 +146,7 @@ int __fastcall OperateArmoryRack(ContainerOperation* op, int operation) {
     for (; owed > 0; --owed) {
         json item;
         if (!DropArmoryRackItem(op->game, op->player, op->object, WeaponRack(index),
-                zone.testOnly ? zone.depth : zone.absoluteDepth, random, zone.testOnly ? &item : nullptr)) {
+                zone.absoluteDepth, random, zone.testOnly ? &item : nullptr)) {
             if (runError.empty()) remaining = owed == 2 ? 0 : 1;
             return 0;
         }

@@ -181,6 +181,10 @@ bool RequiresThreeExits(Pending::ZoneKind kind) {
 bool SummitHunt(Pending::ZoneKind kind) {
     return kind == Pending::ZoneKind::Malus || kind == Pending::ZoneKind::TreasureFallen;
 }
+bool CombatZone(Pending::ZoneKind kind) {
+    return kind == Pending::ZoneKind::Monster || BossZone(kind) ||
+        kind == Pending::ZoneKind::EvilUrns || SummitHunt(kind);
+}
 bool SummitEvent(Pending::ZoneKind kind) {
     return kind == Pending::ZoneKind::Forge || ImmediateThreeChoices(kind);
 }
@@ -1230,8 +1234,12 @@ struct GoldRoll { DWORD id; int rolled, paid; };
 GoldRoll lastGoldRoll{};
 void ScaleNativeGold(UnitAny* item) {
     const int amount = static_cast<int>(D2COMMON_GetUnitStat(item, STAT_GOLD, 0));
-    if (amount > 1)
-        setNativeItemStat(item, STAT_GOLD, RoguelikeLoot::DroppedGold(amount), 0);
+    if (amount > 1) {
+        const int area = runArrivalLevel ? runArrivalLevel : runStage.load();
+        const int depth = area > 0 && area < 255 ? zoneSlots[area].absoluteDepth : 0;
+        setNativeItemStat(item, STAT_GOLD, RoguelikeLoot::DepthReward(
+            RoguelikeLoot::DroppedGold(amount), depth, INT_MAX), 0);
+    }
     lastGoldRoll = {item->dwUnitId, amount, static_cast<int>(D2COMMON_GetUnitStat(item, STAT_GOLD, 0))};
 }
 DWORD __stdcall TreasureClassRollHook(void* game, UnitAny* source, UnitAny* killer,
@@ -3291,7 +3299,7 @@ unsigned MapRewardBonusBP(int level, bool designatedBoss) {
         !designatedBoss ? zone.affixes.rewardBonusBP : 0u;
 }
 bool RollFocusedReward(Pending::RewardFocus focus, UnitAny* player,
-    std::minstd_rand& random, unsigned rewardBonusBP, unsigned depth, unsigned scaleBP = 0) {
+    std::minstd_rand& random, unsigned rewardBonusBP, int depth, unsigned scaleBP = 0) {
     if (!RoguelikeLoot::SparseFocus(focus)) return true;
     return random() % RoguelikeLoot::kBasisPoints <
         RoguelikeLoot::FocusChance(focus, RunMagicFind(player), rewardBonusBP, scaleBP, depth);
@@ -3301,18 +3309,18 @@ int RunEquipmentQuality(const ZoneSlot& zone, DWORD seed, bool starter, unsigned
     // Rare maps dominate late runs. A guaranteed rare floor would erase
     // both the depth curve and any value of Magic Find on those maps.
     const int mapMF = zone.affixes.quality == RoguelikeAffixes::Quality::Rare ? 50 : 0;
-    return RoguelikeLoot::EquipmentDropQuality(zone.depth, EquipmentQualityRoll(seed),
+    return RoguelikeLoot::EquipmentDropQuality(zone.absoluteDepth, EquipmentQualityRoll(seed),
         RunMagicFind(runPlayer) + mapMF, rewardBonusBP);
 }
 bool RetainCombatItem(std::minstd_rand* random) {
     return !random || RoguelikeLoot::KeepCombatDrop(false, (*random)() % RoguelikeLoot::kBasisPoints);
 }
 UnitAny* NativeCombatDrop(void* game, Drop* drop, int flags, bool designatedBoss,
-    bool focusedGear, unsigned scaleBP, bool* omitted = nullptr) {
+    bool focusedGear, unsigned scaleBP, int absoluteDepth, bool* omitted = nullptr) {
     static thread_local std::minstd_rand random(
         GetTickCount() ^ GetCurrentThreadId());
     if ((focusedGear && !RoguelikeLoot::KeepFocusedGearRoll(random(),
-            RoguelikeLoot::DropKind::Equipment, scaleBP)) ||
+            RoguelikeLoot::DropKind::Equipment, scaleBP, absoluteDepth)) ||
         !RetainCombatItem(designatedBoss ? nullptr : &random)) {
         if (omitted) *omitted = true;
         return nullptr;
@@ -3347,9 +3355,9 @@ bool SuppressRunBossEventDrop(void* game, const Drop& drop, const ItemsTxt& base
         zoneSlots[level].selectedClassId, code, drop.quality);
 }
 
-// Keep each native champion/unique treasure pick and its quality. The Normal
-// treasure class still supplies low bases even after the monster is scaled.
-void ScaleUrnDrop(Drop& drop, const ItemsTxt& base, int level) {
+// The Normal treasure class still supplies low bases even after the monster
+// is scaled. Preserve named picks and upgrade eligible bases and consumables.
+void ScaleNativeTreasure(Drop& drop, const ItemsTxt& base, int level) {
     D2ItemDataTbl* bases = nullptr;
     sgptDataTable* records = nullptr;
     if (!RewardTables(bases, records) || base.bquest) return;
@@ -3362,7 +3370,7 @@ void ScaleUrnDrop(Drop& drop, const ItemsTxt& base, int level) {
             return;
         Pending reward;
         reward.quality = drop.quality;
-        std::minstd_rand random(drop.seed ^ drop.itemSeed ^ drop.unit->dwUnitId ^
+        std::minstd_rand random(drop.seed ^ drop.itemSeed ^
             (static_cast<DWORD>(drop.baseId) * 2654435761u));
         unsigned eligible = 0;
         SelectOrdinaryRewardBases(reward, bases, records, drop.level, drop.level,
@@ -3408,14 +3416,22 @@ UnitAny* RollNaturalDrop(void* game, Drop* drop, int flags, const ItemsTxt* base
     if (RoguelikeOwnedChestDropContext(game, drop, chestArea))
         return nullptr; // All owned chest rewards are placed by settlement.
     int area = -1;
-    if (!RoguelikeMonsterDropContext(game, drop, area))
-        return originalNaturalDrop(game, drop, flags);
-    if (zoneSlots[area].kind == Pending::ZoneKind::EvilUrns) {
-        const auto& zone = zoneSlots[area];
-        if (base) ScaleUrnDrop(*drop, *base, RoguelikeLoot::RewardItemLevel(
-            zone.configuredRow.wMonLvl[0], zone.depth, zone.testOnly));
-        return originalNaturalDrop(game, drop, flags);
+    const bool monsterDrop = RoguelikeMonsterDropContext(game, drop, area);
+    // A boss or event treasure class can emit unanchored picks. Only touch
+    // ground creations inside that roll, never a player's cursor transfer.
+    if (base && (monsterDrop || (treasureClassDepth && game && drop->game == game &&
+            game == runGame.load() && drop->spawnType == ITEM_MODE_ON_GROUND))) {
+        const int active = monsterDrop ? area : runStage.load();
+        if (active >= 13 && active < 255 && zoneSlots[active].configured) {
+            const auto& zone = zoneSlots[active];
+            const int previous = drop->baseId;
+            ScaleNativeTreasure(*drop, *base, RoguelikeLoot::RewardItemLevel(
+                zone.configuredRow.wMonLvl[0], zone.depth, zone.testOnly));
+            if (previous != drop->baseId) base = D2COMMON_GetItemText(drop->baseId);
+        }
     }
+    if (!monsterDrop || zoneSlots[area].kind == Pending::ZoneKind::EvilUrns)
+        return originalNaturalDrop(game, drop, flags);
     if (area == 20 && runRootLevel == 20) return nullptr;
     if (zoneSlots[area].replayCombat) return nullptr;
     // The engine rolls a second treasure class independently of OnNaturalKill.
@@ -3444,7 +3460,7 @@ UnitAny* RollNaturalDrop(void* game, Drop* drop, int flags, const ItemsTxt* base
         return nullptr;
     if (!equipment || (!monsterZone && !firstZone))
         return NativeCombatDrop(game, drop, flags,
-            DesignatedBossDrop(area, drop->unit), equipment, 0);
+            DesignatedBossDrop(area, drop->unit), equipment, 0, zoneSlots[area].absoluteDepth);
     ++naturalEquipmentCalls;
     naturalEquipmentQuality = drop->quality;
     naturalEquipmentBase = drop->baseId;
@@ -3454,13 +3470,15 @@ UnitAny* RollNaturalDrop(void* game, Drop* drop, int flags, const ItemsTxt* base
         MapRewardBonusBP(area, designatedBoss));
     if (!RewardQualityAllowed(bases, records, drop->baseId, quality)) {
         if (quality != 6 || !RewardQualityAllowed(bases, records, drop->baseId, 4))
-            return NativeCombatDrop(game, drop, flags, designatedBoss, true, scaleBP);
+            return NativeCombatDrop(game, drop, flags, designatedBoss, true, scaleBP,
+                zoneSlots[area].absoluteDepth);
         quality = 4;
     }
     ++naturalEquipmentForced;
     drop->quality = quality;
     bool omitted = false;
-    UnitAny* item = NativeCombatDrop(game, drop, flags, designatedBoss, true, scaleBP, &omitted);
+    UnitAny* item = NativeCombatDrop(game, drop, flags, designatedBoss, true, scaleBP,
+        zoneSlots[area].absoluteDepth, &omitted);
     if (!item) {
         if (!omitted) ++naturalEquipmentRejected;
         return nullptr;
@@ -3670,8 +3688,10 @@ json DropRunMisc(void* game, UnitAny* player, UnitAny* dropper,
         uniqueName, true, itemOut, quality, identify, goldAmount);
 }
 // PD2 requests these at level 131; the constructor returns normal misc bases.
-bool RollChaseMaterial(std::minstd_rand& random, unsigned oneIn) {
-    return std::uniform_int_distribution<unsigned>(1, oneIn)(random) == 1;
+bool RollChaseMaterial(std::minstd_rand& random, unsigned oneIn, int absoluteDepth) {
+    const unsigned tickets = oneIn * RoguelikeLoot::kBasisPoints;
+    return std::uniform_int_distribution<unsigned>(1, tickets)(random) <=
+        RoguelikeLoot::DepthReward(RoguelikeLoot::kBasisPoints, absoluteDepth, tickets);
 }
 void DropChaseMaterial(void* game, UnitAny* player, UnitAny* monster,
     const char* code, DWORD seed) {
@@ -3924,7 +3944,8 @@ int SelectMaterialBase(D2ItemDataTbl* bases, int itemLevel, int playerLevel,
         const auto ceilingRoll = std::uniform_int_distribution<unsigned>(
             0, RoguelikeLoot::kBasisPoints - 1)(random);
         const unsigned tier = socketablesDepth > 0 ?
-            RoguelikeLoot::SocketablesRuneTierForRoll(itemLevel, ceilingRoll, random(), &runeBases) :
+            RoguelikeLoot::SocketablesRuneTierForRoll(itemLevel, ceilingRoll, random(),
+                &runeBases, socketablesDepth) :
             RoguelikeLoot::RuneTierForRoll(itemLevel, ceilingRoll, random(), &runeBases);
         return tier < runeBases.size() ? miscOffset + runeBases[tier] : -1;
     }
@@ -3973,10 +3994,10 @@ json DropRunMaterial(void* game, UnitAny* player, int itemLevel, int playerLevel
 }
 json DropRunCategory(void* game, UnitAny* player, UnitAny* monster,
     int itemLevel, int playerLevel, RoguelikeLoot::BaseKind kind,
-    DWORD entropy, std::minstd_rand* combatRandom = nullptr) {
+    DWORD entropy, int absoluteDepth, std::minstd_rand* combatRandom = nullptr) {
     const DWORD baseSeed = entropy ^ 0x63d83595u;
     const int quality = RoguelikeLoot::AccessoryQuality(kind, itemLevel,
-        EquipmentQualityRoll(entropy ^ 0xa511e9b3u), RunMagicFind(player));
+        EquipmentQualityRoll(entropy ^ 0xa511e9b3u), RunMagicFind(player), absoluteDepth);
     const bool charm = kind == RoguelikeLoot::BaseKind::Charm;
     int charmSize = 0;
     if (charm)
@@ -3997,12 +4018,6 @@ json DropRunCategory(void* game, UnitAny* player, UnitAny* monster,
         result = spawn(charm ? 4 : 6, charm ? charmSize : 0);
     return result;
 }
-json DropRunJewel(void* game, UnitAny* player, UnitAny* monster,
-    int itemLevel, int playerLevel, DWORD entropy,
-    std::minstd_rand* combatRandom = nullptr) {
-    return DropRunCategory(game, player, monster, itemLevel, playerLevel,
-        RoguelikeLoot::BaseKind::Jewel, entropy, combatRandom);
-}
 json DropRunSocketable(void* game, UnitAny* player, UnitAny* monster,
     int itemLevel, int playerLevel, int runDepth, unsigned materialSlot, DWORD entropy,
     std::minstd_rand* combatRandom = nullptr) {
@@ -4014,8 +4029,8 @@ json DropRunSocketable(void* game, UnitAny* player, UnitAny* monster,
         return DropRunMaterial(game, player, itemLevel, playerLevel,
             RunMaterial::Rune, entropy, monster, combatRandom, runDepth);
     default:
-        return DropRunJewel(game, player, monster, itemLevel, playerLevel,
-            entropy, combatRandom);
+        return DropRunCategory(game, player, monster, itemLevel, playerLevel,
+            RoguelikeLoot::BaseKind::Jewel, entropy, runDepth, combatRandom);
     }
 }
 json DropMonsterItem(void* game, UnitAny* player, UnitAny* monster,
@@ -4036,11 +4051,12 @@ json DropMonsterItem(void* game, UnitAny* player, UnitAny* monster,
     }
     case DropKind::Socketable:
         return DropRunSocketable(game, player, monster, itemLevel, playerLevel,
-            zone.depth, materialSlot, entropy, combatRandom);
+            zone.absoluteDepth, materialSlot, entropy, combatRandom);
     case DropKind::Jewelry:
     case DropKind::Charms:
         return DropRunCategory(game, player, monster, itemLevel, playerLevel,
-            kind == DropKind::Jewelry ? BaseKind::Jewelry : BaseKind::Charm, entropy);
+            kind == DropKind::Jewelry ? BaseKind::Jewelry : BaseKind::Charm, entropy,
+            zone.absoluteDepth);
     case DropKind::Unique:
     case DropKind::Set:
         return DropRunReward(game, player, itemLevel, playerLevel,
@@ -4058,7 +4074,7 @@ bool DropMonsterGroup(void* game, UnitAny* player, UnitAny* monster,
     const bool focusedGear = RoguelikeLoot::IsFocusedGearDrop(group.kind);
     for (unsigned index = 0; index < group.count; ++index) {
         if (focusedGear && !RoguelikeLoot::KeepFocusedGearRoll(random(), group.kind,
-                combatRandom ? zone.lootScaleBP : 0)) continue;
+                combatRandom ? zone.lootScaleBP : 0, zone.absoluteDepth)) continue;
         const unsigned materialSlot = firstIndex + index;
         const DWORD entropy = static_cast<DWORD>(random()) ^
             monster->dwUnitId ^ (materialSlot * 2246822519u);
@@ -4076,7 +4092,7 @@ bool DropMonsterLoot(void* game, UnitAny* player, UnitAny* monster,
     int itemLevel, int level, bool designatedBoss) {
     const ZoneSlot& zone = zoneSlots[level];
     const unsigned rewardBonusBP = MapRewardBonusBP(level, designatedBoss);
-    const int runDepth = zone.depth;
+    const int runDepth = zone.absoluteDepth;
     const auto focus = zone.reward;
     const int playerLevel = MarketCharacterLevel();
     if (playerLevel < 1 || playerLevel > 99) {
@@ -4114,7 +4130,8 @@ bool DropMonsterLoot(void* game, UnitAny* player, UnitAny* monster,
         return false;
     // One extra specialist rune per successful kill roll, outside both gear filters.
     if (focus == Pending::RewardFocus::Socketables && rewardBonusBP &&
-        random() % RoguelikeLoot::kBasisPoints < rewardBonusBP) {
+        random() % RoguelikeLoot::kBasisPoints <
+            RoguelikeLoot::DepthReward(rewardBonusBP, runDepth, RoguelikeLoot::kBasisPoints)) {
         const json rune = DropRunMaterial(game, player, itemLevel, playerLevel,
             RunMaterial::Rune, static_cast<DWORD>(random()) ^ monster->dwUnitId,
             monster, nullptr, runDepth);
@@ -6636,9 +6653,11 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
         return Failure("cannot write loaded level TXT row safely");
     }
     std::string hookError;
-    if (ordinary && !zone.resumeCleared &&
+    // A resumed boss or event may precede the first populated cave. Install
+    // the constructor hook there too, without enabling roster replacement.
+    if (CombatZone(zone.kind) && !zone.resumeCleared &&
         !ServerMonsters::EnableNaturalZone(game, request.expectedEpoch, zone.level,
-            zone.monsterClasses, zone.monsterClassCount,
+            zone.monsterClasses, ordinary ? zone.monsterClassCount : 0,
             zone.monsterLevel, hookError)) {
         if (!UpdateLevelRow(row, previous))
             return Failure("natural hook rejected and level row restoration is uncertain: " + hookError);
@@ -8005,7 +8024,9 @@ bool FormatChoiceName(wchar_t (&text)[2048], const wchar_t* monsterName,
         request.statCount = zone.affixes.statCount;
         request.reward = RewardFocusName(zone.reward);
         request.focus = zone.reward;
-        request.rewardBonusBP = zone.affixes.rewardBonusBP;
+        request.rewardBonusBP = zone.reward == Pending::RewardFocus::Equipment ?
+            zone.affixes.rewardBonusBP : RoguelikeLoot::DepthReward(
+                zone.affixes.rewardBonusBP, zone.absoluteDepth, RoguelikeLoot::kBasisPoints);
     }
     request.monsterName = displayName;
     return RoguelikePortalLabels::Format(request, text, 2048);
@@ -12426,8 +12447,9 @@ void DropSanctuaryChestRewards(void* game, UnitAny* player, int level, DWORD id)
         return;
     }
     random.discard(1); // Mix nearby tick counts before sampling the count.
-    const unsigned count = std::uniform_int_distribution<unsigned>(
-        4, RoguelikeLoot::kSanctuaryMaximumRejuvenations)(random);
+    const unsigned count = RoguelikeLoot::DepthReward(std::uniform_int_distribution<unsigned>(
+        4, RoguelikeLoot::kSanctuaryMaximumRejuvenations)(random),
+        zoneSlots[level].absoluteDepth, RoguelikeLoot::kSanctuaryMaximumRejuvenations);
     for (unsigned i = 0; i < count; ++i) {
         const int base = RoguelikeLoot::SanctuaryFullRejuvenation(
             playerLevel, static_cast<DWORD>(random())) ? fullBase : regularBase;
@@ -12542,7 +12564,9 @@ void DropTreasureGold(void* game, UnitAny* player, int level, unsigned chestInde
     random.discard(1); // Mix nearby chest seeds before sampling.
     const int count = std::uniform_int_distribution<int>(
         1, RoguelikeLoot::kChestMaximumGoldPiles)(random);
-    const int minimum = RoguelikeLoot::ChestGoldRollMinimum(zoneSlots[level].depth);
+    const int minimum = RoguelikeLoot::DepthReward(
+        RoguelikeLoot::ChestGoldRollMinimum(zoneSlots[level].depth),
+        zoneSlots[level].absoluteDepth, 3000000);
     std::uniform_int_distribution<int> amount(minimum, minimum + minimum / 2);
     for (int i = 0; i < count; ++i) {
         const int gold = RoguelikeLoot::DroppedGold(amount(random));
@@ -12604,11 +12628,12 @@ void SettleChestRewards(void* game, UnitAny* player, int level) {
             const DWORD shardSeed = entropy ^ 0xe6546b64u;
             std::minstd_rand shardRandom(shardSeed);
             shardRandom.discard(1);
-            const int shardCount = std::uniform_int_distribution<int>(1, 5)(shardRandom);
+            const int shardCount = RoguelikeLoot::DepthReward(
+                std::uniform_int_distribution<int>(1, 5)(shardRandom), zoneSlots[level].absoluteDepth, 5);
             RecordChestBonus(game, player, level, index,
                 DropShardStack(game, player, nullptr, itemLevel, shardSeed, shardCount));
             if (!runError.empty()) return;
-            if (RollChaseMaterial(shardRandom, RoguelikeLoot::kVialOneIn)) {
+            if (RollChaseMaterial(shardRandom, RoguelikeLoot::kVialOneIn, zoneSlots[level].absoluteDepth)) {
                 RecordChestBonus(game, player, level, index,
                     DropRunMisc(game, player, nullptr, 131, shardRandom(), "lsvl"));
                 if (!runError.empty()) return;
@@ -12618,7 +12643,7 @@ void SettleChestRewards(void* game, UnitAny* player, int level) {
             const DWORD rewardSeed = entropy ^
                 (0x9e3779b9u * (rewardIndex + 1));
             const auto kind = RoguelikeLoot::ChestRewardForRoll(
-                static_cast<unsigned>(random()));
+                static_cast<unsigned>(random()), zoneSlots[level].absoluteDepth);
             const json reward = DropTreasureItem(game, player, itemLevel,
                 playerLevel, rewardSeed, kind, uniqueIds.data(), uniqueCount);
             if (!reward.value("ok", false) || reward.value("omitted", false)) {
@@ -12637,7 +12662,8 @@ void SettleChestRewards(void* game, UnitAny* player, int level) {
             runChestRewardIds[level][index][runChestRewardCounts[level][index]++] =
                 reward["item_id"].get<DWORD>();
         }
-        const auto reroll = RoguelikeLoot::ChestRerollForRoll(static_cast<unsigned>(random()));
+        const auto reroll = RoguelikeLoot::ChestRerollForRoll(
+            static_cast<unsigned>(random()), zoneSlots[level].absoluteDepth);
         if (reroll != RoguelikeLoot::ChestReroll::None)
             RecordChestBonus(game, player, level, index,
                 DropTreasureScroll(game, player, playerLevel,
@@ -12657,6 +12683,7 @@ void SettleRunAfterArrival(void* game, UnitAny* player) {
     const int level = runStage.load(std::memory_order_acquire);
     if (runGame.load(std::memory_order_acquire) != game ||
         runPlayer != player || !PortalArea(player, level)) return;
+    ServerMonsters::FlushLateMonsters(game);
     if (!runResume.active && runChoicePlacementPending.load(std::memory_order_acquire) &&
         ObservationTelemetry::MatchesContext(runEpoch, game, player))
         ServerSpawns::OfferChoices(game, level);
@@ -13129,10 +13156,21 @@ int CombatRunDepth(void* game, int area) {
     const ZoneSlot& zone = zoneSlots[area];
     // Optional event fights are not kill-gated, but their actors still
     // need the same combat curve as ordinary and boss encounters.
-    if (!zone.configured || zone.depth < 1 || zone.depth > 99 ||
-        (zone.kind != Pending::ZoneKind::Monster && !BossZone(zone.kind) &&
-         zone.kind != Pending::ZoneKind::EvilUrns && !SummitHunt(zone.kind))) return 0;
+    if (!zone.configured || zone.depth < 1 || zone.depth > 99 || !CombatZone(zone.kind)) return 0;
     return zone.absoluteDepth > 99 ? zone.absoluteDepth : zone.depth;
+}
+bool PlayerOwnedMonster(const UnitAny* unit) {
+    return unit->dwOwnerType == UNIT_PLAYER && ((unit->dwFlags2 & UNITFLAGEX_OWNED) ||
+        (unit->dwOwnerId && unit->dwOwnerId != UINT32_MAX));
+}
+int LateMonsterLevel(void* game, int area, int depth, UnitAny* unit, unsigned id) {
+    if (!depth || CombatRunDepth(game, area) != depth || FindServerMonster(game, id) != unit ||
+        PlayerOwnedMonster(unit) || unit->dwMode == NPC_MODE_DEATH || unit->dwMode == NPC_MODE_DEAD ||
+        !Readable(unit->pPath, sizeof(Path)) || !Readable(unit->pPath->pRoom1, sizeof(Room1)) ||
+        !Readable(unit->pPath->pRoom1->pRoom2, sizeof(Room2)) ||
+        !Readable(unit->pPath->pRoom1->pRoom2->pLevel, sizeof(Level)) ||
+        unit->pPath->pRoom1->pRoom2->pLevel->dwLevelNo != static_cast<DWORD>(area)) return 0;
+    return zoneSlots[area].configuredRow.wMonLvl[0];
 }
 unsigned TooltipRunDepth() {
     return depthSnapshot.load(std::memory_order_acquire).depth;
@@ -14216,9 +14254,10 @@ bool IsRunHostile(UnitAny* defender);
 void ScaleRoguelikeDamage(void* game, UnitAny* attacker, UnitAny* defender,
     int bMissile, void* damage) {
     const int level = runStage.load(std::memory_order_acquire);
-    if (runGame.load(std::memory_order_acquire) != game || level < 13 ||
-        level > 254 || !zoneSlots[level].configured ||
-        (!BossZone(zoneSlots[level].kind) && zoneSlots[level].absoluteDepth <= 99) ||
+    if (!game || runGame.load(std::memory_order_acquire) != game || level < 13 ||
+        level > 254 || !zoneSlots[level].configured) return;
+    ServerMonsters::FlushLateMonsters(game);
+    if ((!BossZone(zoneSlots[level].kind) && zoneSlots[level].absoluteDepth <= 99) ||
         !attacker || !defender ||
         !Readable(attacker, sizeof(UnitAny)) || !Readable(defender, sizeof(UnitAny)) ||
         !Readable(defender->pPath, sizeof(Path)) ||
@@ -14350,7 +14389,9 @@ void DropBossReward(void* game, UnitAny* player, UnitAny* boss, int itemLevel, Z
     if (zone.bossRewardsPaid) return;
     zone.bossRewardsPaid = true;
     const int playerLevel = MarketCharacterLevel();
-    const unsigned uniqueChance = RoguelikeLoot::BossUniqueChance(RunMagicFind(player));
+    const unsigned uniqueChance = RoguelikeLoot::DepthReward(
+        RoguelikeLoot::BossUniqueChance(RunMagicFind(player)), zone.absoluteDepth,
+        RoguelikeLoot::kBasisPoints);
     // Separate from the same kill's Talisman and ordinary loot streams.
     std::minstd_rand random(GetTickCount() ^ (boss->dwUnitId * 2654435761u) ^ 0x63d83595u);
     const unsigned extras = zone.bossFormation.Extras();
@@ -14370,15 +14411,16 @@ void DropBossReward(void* game, UnitAny* player, UnitAny* boss, int itemLevel, Z
         zone.bossRewards.push_back(std::move(result));
     }
     if (!runError.empty()) return;
-    if (RollChaseMaterial(random, RoguelikeLoot::kVialOneIn))
+    if (RollChaseMaterial(random, RoguelikeLoot::kVialOneIn, zone.absoluteDepth))
         DropChaseMaterial(game, player, boss, "lsvl", random());
     if (zone.depth >= RoguelikeLoot::kMirrorBossDepth && runError.empty() &&
-        RollChaseMaterial(random, RoguelikeLoot::kMirrorOneIn))
+        RollChaseMaterial(random, RoguelikeLoot::kMirrorOneIn, zone.absoluteDepth))
         DropChaseMaterial(game, player, boss, "llmr", random());
     if (runError.empty()) {
         const int quantity = std::uniform_int_distribution<int>(
             RoguelikeLoot::kBossShardMinimum, RoguelikeLoot::kBossShardMaximum)(random) * (1 + extras);
-        const json shard = DropShardStack(game, player, boss, itemLevel, random(), quantity);
+        const json shard = DropShardStack(game, player, boss, itemLevel, random(),
+            RoguelikeLoot::DepthReward(quantity, zone.absoluteDepth, 36));
         if (!shard.value("ok", false)) ReportRunDropFailure(game, player, shard);
     }
 }
@@ -14412,7 +14454,8 @@ void FlushRemainingMonstersChat() {
         D2CLIENT_PrintGameString(text, Grey);
 }
 bool IsRunHostile(UnitAny* defender) {
-    if (!Readable(defender->pMonsterData, sizeof(*defender->pMonsterData)) ||
+    if (PlayerOwnedMonster(defender) ||
+        !Readable(defender->pMonsterData, sizeof(*defender->pMonsterData)) ||
         !Readable(defender->pMonsterData->pMonStatsTxt, sizeof(MonStatsTxt))) return false;
     const auto& row = *defender->pMonsterData->pMonStatsTxt;
     return row.dwFlags.bKillable && !row.dwFlags.bNPC && !row.dwFlags.binTown &&
@@ -14427,12 +14470,12 @@ void ReportRemainingMonsters(void* game, int level) {
         (std::uint64_t(remaining) + 1), std::memory_order_release);
 }
 
-void RollBossTalisman(void* game, UnitAny* player, const UnitAny* boss) {
+void RollBossTalisman(void* game, UnitAny* player, const UnitAny* boss, int absoluteDepth) {
     const DWORD seed = GetTickCount() ^ (boss->dwUnitId * 2654435761u);
     std::minstd_rand random(seed ? seed : 1);
     const auto roll = std::uniform_int_distribution<unsigned>(
         0, RoguelikeLoot::kBasisPoints - 1)(random);
-    if (!RoguelikeLoot::BossDropsTalisman(roll)) return;
+    if (!RoguelikeLoot::BossDropsTalisman(roll, absoluteDepth)) return;
     const json talisman = DropRerollConsumable(game, player, MarketCharacterLevel(),
         static_cast<DWORD>(random()), "rrl ");
     if (!talisman.value("ok", false))
@@ -14464,7 +14507,7 @@ void AwardRecoveredFinale(void* game, UnitAny* boss, int level) {
     if (zone.replayCombat || zone.bossRewardsPaid || !runError.empty()) return;
     const int itemLevel = RoguelikeLoot::RewardItemLevel(
         zone.configuredRow.wMonLvl[0], zone.depth, zone.testOnly);
-    RollBossTalisman(game, runPlayer, boss);
+    RollBossTalisman(game, runPlayer, boss, zone.absoluteDepth);
     if (runError.empty()) RollBossEssence(game, runPlayer, boss, level, itemLevel);
     if (runError.empty()) DropBossReward(game, runPlayer, boss, itemLevel, zone);
 }
@@ -14567,7 +14610,7 @@ void OnNaturalKill(void* game, UnitAny* defender) {
         DesignatedBossDrop(level, defender) : !zoneSlots[level].bossRewardsPaid &&
             defeats.Contains(defender->dwUnitId) && defeats.Complete(formation);
     if (BossZone(zoneSlots[level].kind) && designatedBoss)
-        RollBossTalisman(game, runPlayer, defender);
+        RollBossTalisman(game, runPlayer, defender, zoneSlots[level].absoluteDepth);
     if (!runError.empty()) return;
     DropMonsterLoot(game, runPlayer, defender, itemLevel, level, designatedBoss);
     if (!runError.empty()) return;
@@ -14590,10 +14633,10 @@ bool AwardFocusedClearLoot(void* game, UnitAny* player, int level) {
     std::minstd_rand* combatRandom = BossZone(zone.kind) ? nullptr : &random;
     const auto focus = zone.reward;
     const unsigned rewardBonusBP = MapRewardBonusBP(level, false);
-    if (!RollFocusedReward(focus, player, random, rewardBonusBP, zone.depth)) return true;
+    if (!RollFocusedReward(focus, player, random, rewardBonusBP, zone.absoluteDepth)) return true;
     const auto primary = RoguelikeLoot::PlanMonsterDrops(focus, 1).primary.kind;
     if (RoguelikeLoot::IsFocusedGearDrop(primary) &&
-        !RoguelikeLoot::KeepFocusedGearRoll(random(), primary, 0)) return true;
+        !RoguelikeLoot::KeepFocusedGearRoll(random(), primary, 0, zone.absoluteDepth)) return true;
     const json first = DropMonsterItem(game, player, nullptr, itemLevel,
         playerLevel, zone, primary, random(), 0, combatRandom, rewardBonusBP);
     if (first.contains("item_id"))
@@ -14603,9 +14646,9 @@ bool AwardFocusedClearLoot(void* game, UnitAny* player, int level) {
         if (!runError.empty()) return false;
     }
     if (focus != Pending::RewardFocus::Socketables ||
-        !RoguelikeLoot::KeepFocusedGearRoll(random(), primary, 0)) return true;
+        !RoguelikeLoot::KeepFocusedGearRoll(random(), primary, 0, zone.absoluteDepth)) return true;
     const json second = DropRunSocketable(game, player, nullptr, itemLevel,
-        playerLevel, zone.depth, static_cast<unsigned>(seed % 3u),
+        playerLevel, zone.absoluteDepth, static_cast<unsigned>(seed % 3u),
         seed ^ 0x9e3779b9u, combatRandom);
     if (second.value("omitted", false)) return true;
     if (second.value("ok", false))
@@ -14617,11 +14660,14 @@ bool AwardFocusedClearLoot(void* game, UnitAny* player, int level) {
     return true;
 }
 bool AwardLucionAmulet(void* game, UnitAny* player, UnitAny* dropper,
-    int itemLevel, DWORD seed) {
+    int itemLevel, DWORD seed, int absoluteDepth) {
     std::minstd_rand random(seed ^ 0x63d83595u);
+    constexpr unsigned pool = RoguelikeBosses::kLucionAmuletRolls / 4;
     const unsigned ticket = std::uniform_int_distribution<unsigned>(
-        0, RoguelikeBosses::kLucionAmuletRolls - 1)(random);
-    const char* unique = RoguelikeBosses::LucionUniqueAmulet(ticket, itemLevel);
+        0, RoguelikeBosses::kLucionAmuletRolls * 100 - 1)(random);
+    const char* unique = ticket < RoguelikeLoot::DepthReward(pool * 100, absoluteDepth,
+        RoguelikeBosses::kLucionAmuletRolls * 100) ?
+        RoguelikeBosses::LucionUniqueAmulet(ticket % pool, itemLevel) : nullptr;
     UnitAny* amulet = nullptr;
     json result = DropRunMisc(game, player, dropper, itemLevel, seed,
         "amu ", unique, &amulet, 6, true);
@@ -14639,13 +14685,14 @@ bool AwardLucionAmulet(void* game, UnitAny* player, UnitAny* dropper,
     if (runError.empty()) runError = runDropError;
     return false;
 }
-bool AwardExclusiveBossLoot(void* game, UnitAny* player, int classId, DWORD seed) {
+bool AwardExclusiveBossLoot(void* game, UnitAny* player, int classId, DWORD seed, int absoluteDepth) {
     const unsigned tickets = RoguelikeBosses::ExclusiveTicketCount(classId);
     if (!tickets) return true;
     std::minstd_rand random(seed ^ 0xbc37a1d5u);
-    const unsigned ticket = std::uniform_int_distribution<unsigned>(0, tickets - 1)(random);
-    const auto reward = RoguelikeBosses::ExclusiveReward(classId, ticket);
-    if (!reward.code) return true;
+    const unsigned pool = RoguelikeBosses::ExclusivePoolSize(classId);
+    const unsigned ticket = std::uniform_int_distribution<unsigned>(0, tickets * 100 - 1)(random);
+    if (ticket >= RoguelikeLoot::DepthReward(pool * 100, absoluteDepth, tickets * 100)) return true;
+    const auto reward = RoguelikeBosses::ExclusiveReward(classId, ticket % pool);
     const json item = DropRunExact(game, player, nullptr, RoguelikeBosses::kExclusiveLevel,
         static_cast<DWORD>(random()), reward.code, reward.unique, false);
     if (!item.value("ok", false)) ReportRunDropFailure(game, player, item);
@@ -14656,7 +14703,7 @@ bool AwardScriptedBossLoot(void* game, UnitAny* player, const ZoneSlot& zone,
     if (zone.selectedClassId == RoguelikeBosses::kLucion)
         return AwardLucionAmulet(game, player, dropper,
             (std::max)(zone.depth, static_cast<int>(zone.configuredRow.wMonLvl[0])),
-            GetTickCount() ^ player->dwUnitId);
+            GetTickCount() ^ player->dwUnitId, zone.absoluteDepth);
     const auto rewards = RoguelikeBosses::ScriptedRewards(zone.selectedClassId);
     if (!rewards[0].code) return true;
     const int itemLevel = zone.configuredRow.wMonLvl[0];
@@ -14676,7 +14723,7 @@ bool AwardScriptedBossLoot(void* game, UnitAny* player, const ZoneSlot& zone,
         return false;
     }
     // The bonus is independent of the guaranteed trophy and never replaces it.
-    return AwardExclusiveBossLoot(game, player, zone.selectedClassId, seed);
+    return AwardExclusiveBossLoot(game, player, zone.selectedClassId, seed, zone.absoluteDepth);
 }
 // Pay the one-Zombie introduction once, on the certified clear. A later
 // settlement has no safe corpse pointer; ground drops then use the player.
@@ -15085,7 +15132,8 @@ void SettleRunFrame() {
     if (!game || level < 13 || level > 254 || !PortalArea(player, level)) return;
     const bool starterPending = level == 20 &&
         !runStarterSettled.load(std::memory_order_acquire);
-    if (!placementPending && !clearPending && !starterPending && !chestPending &&
+    if (!ServerMonsters::LateMonstersPending() &&
+        !placementPending && !clearPending && !starterPending && !chestPending &&
         fallenPulseLevel.load(std::memory_order_acquire) != level &&
         !runBossKillWitness.load(std::memory_order_acquire)) return;
     // Empty starter population, witnessed clears, and safe placement retries

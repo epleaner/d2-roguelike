@@ -560,6 +560,29 @@ bool ValidEncounterRoster(const ServerMonsters::Request& request) {
             return enemy.count == 1 && (enemy.rank == Rank::Normal || enemy.rank == Rank::Unique);
         });
 }
+// Explicit encounters scale both the requested actors and their synchronous
+// native extras after construction. Never enqueue them a second time.
+thread_local unsigned gEncounterConstruction = 0;
+struct EncounterConstruction {
+    EncounterConstruction() { ++gEncounterConstruction; }
+    ~EncounterConstruction() { --gEncounterConstruction; }
+};
+struct LateMonster {
+    UnitAny* unit;
+    DWORD id;
+    int area, depth;
+};
+std::vector<LateMonster> gLateMonsters;
+std::atomic<bool> gLatePending{false};
+void QueueLateMonster(void* game, UnitAny* unit, int area) {
+    if (gEncounterConstruction || gRetiringRoom) return;
+    const int depth = ServerSpawns::CombatRunDepth(game, area);
+    if (!depth) return;
+    std::lock_guard<std::mutex> lock(gNaturalSamplesMutex);
+    if (game != gNaturalGame.load(std::memory_order_acquire)) return;
+    gLateMonsters.push_back({unit, unit->dwUnitId, area, depth});
+    gLatePending.store(true, std::memory_order_release);
+}
 bool ScaleMonsterLevel(UnitAny* unit, int level, int runDepth) {
     const int nativeLevel = static_cast<int>(gGetter(unit, 12, 0));
     const int nativeMax = static_cast<int>(gGetter(unit, 7, 0));
@@ -871,10 +894,11 @@ UnitAny* __fastcall NaturalHook(ConstructorRecord* record) {
             gNaturalSampleCount.store(count + 1, std::memory_order_release);
         }
     }
-    if (!gPopulationDepth) return unit;
-    gPopulationCalls.fetch_add(1, std::memory_order_relaxed);
-    if (!selected || (unit->dwTxtFileNo != (selected >> 16) && !nativeExtra))
+    if (gPopulationDepth) gPopulationCalls.fetch_add(1, std::memory_order_relaxed);
+    if (!selected || (unit->dwTxtFileNo != (selected >> 16) && !nativeExtra)) {
+        QueueLateMonster(record->game, unit, cave);
         return unit;
+    }
     gNaturalCounters[3].fetch_add(1, std::memory_order_relaxed);
     const int level = selected & 0xffff;
     const int depth = ServerSpawns::CombatRunDepth(record->game, cave);
@@ -1144,6 +1168,30 @@ Room1* ReserveSpawnRoom(Room1* room, UnitAny* player, UnitAny* urn,
 }
 
 namespace ServerMonsters {
+bool LateMonstersPending() {
+    return gLatePending.load(std::memory_order_acquire);
+}
+// EEF10 returns before a skill assigns ownership, friendliness and final
+// stats. Resolve the live identity on the server at settlement or first hit.
+void FlushLateMonsters(void* game) {
+    while (LateMonstersPending()) {
+        LateMonster spawn;
+        {
+            std::lock_guard<std::mutex> lock(gNaturalSamplesMutex);
+            if (game != gNaturalGame.load(std::memory_order_acquire) || gLateMonsters.empty()) return;
+            spawn = gLateMonsters.back();
+            gLateMonsters.pop_back();
+            gLatePending.store(!gLateMonsters.empty(), std::memory_order_release);
+        }
+        UnitAny* unit = spawn.unit;
+        const int level = ServerSpawns::LateMonsterLevel(game, spawn.area, spawn.depth, unit, spawn.id);
+        const MonStatsTxt* row = nullptr;
+        if (!level || !ResistanceRow(unit, spawn.depth, row)) continue;
+        int nativeLevel = 0;
+        if (ScaleEncounterMonster(unit, level, spawn.depth, nativeLevel))
+            ServerSpawns::ApplyStockMapMonster(game, unit, spawn.area);
+    }
+}
 void RetireNaturalZone(void* game, int level) {
     if (gNaturalGame.load(std::memory_order_acquire) != game) return;
     for (auto& target : gNaturalTargets[level]) target.store(0, std::memory_order_release);
@@ -1312,7 +1360,7 @@ bool EnableNaturalZone(void* game, const std::string& epoch, int level,
     const std::array<int, 4>& monsterClasses, unsigned monsterClassCount,
     int monsterLevel, std::string& error) {
     if (!game || !((level >= 13 && level <= 16) || (level >= 138 && level <= 254)) ||
-        !monsterClassCount || monsterClassCount > monsterClasses.size() ||
+        monsterClassCount > monsterClasses.size() ||
         monsterLevel < 1 || monsterLevel > 99 || !InstallNaturalHook(error))
         return false;
     for (unsigned index = 0; index < monsterClassCount; ++index) {
@@ -1338,6 +1386,8 @@ bool EnableNaturalZone(void* game, const std::string& epoch, int level,
         {
             std::lock_guard<std::mutex> lock(gNaturalSamplesMutex);
             gNaturalSampleCount.store(0, std::memory_order_release);
+            gLateMonsters.clear();
+            gLatePending.store(false, std::memory_order_release);
         }
         gNaturalEpoch = epoch;
         gNaturalGame.store(game, std::memory_order_release);
@@ -1837,6 +1887,7 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
         return Failure("invalid zone encounter roster or native rank");
     const int combatRunDepth = request.encounterLevel ?
         ServerSpawns::CombatRunDepth(game, static_cast<int>(level)) : 0;
+    EncounterConstruction constructing;
     sgptDataTable* table = Tables();
     if (!table) return Failure("live monster table unavailable");
     // S14 MonUMod: strong has no class exclusion or fPick gate. Use the
@@ -2089,6 +2140,8 @@ void Clear() {
     {
         std::lock_guard<std::mutex> lock(gNaturalSamplesMutex);
         gNaturalSampleCount.store(0, std::memory_order_release);
+        gLateMonsters.clear();
+        gLatePending.store(false, std::memory_order_release);
     }
     for (auto& areaTargets : gNaturalTargets)
         for (auto& selected : areaTargets)

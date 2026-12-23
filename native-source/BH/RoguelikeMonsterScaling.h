@@ -22,7 +22,12 @@ constexpr int LifeBonusBP(int depth) noexcept {
 }
 
 constexpr int DamageBonusBP(int depth) noexcept {
-    return Ramp(depth) * 50 + EndgameBonusBP(depth, 45000, 200);
+    if (depth <= 99) return Ramp(depth) * 50;
+    // Fit a smooth saturating curve through 2x at 120 and 10x at 500,
+    // relative to the weapon ramp already paid by floor 99.
+    constexpr int baseline = 10000 + Ramp(99) * 50;
+    const std::int64_t x = depth - 99;
+    return Ramp(99) * 50 + static_cast<int>(x * baseline * 3420 / (67368 + 212 * x));
 }
 
 constexpr int BoostRaw(int raw, int bonusBP) noexcept {

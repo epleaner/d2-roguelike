@@ -140,7 +140,9 @@ bool ArmoryTopTier(const D2MagicAffixDataTbl& table, const AutoMagicTxt& row, bo
     return lower;
 }
 
-bool ArmoryMakeRare(const ArmoryRoller& roller, UnitAny* item, json* receipt, int depth = 0) {
+bool ArmoryMakeRare(const ArmoryRoller& roller, UnitAny* item, json* receipt,
+    int depth, std::minstd_rand& random, bool rack) {
+    const unsigned upgradeChance = RoguelikeLoot::DepthReward(5000, depth, 15000) - 5000;
     ItemData& data = *item->pItemData;
     data.dwQuality = 6;
     data.wRarePrefix = roller.name(item, 1);
@@ -156,7 +158,7 @@ bool ArmoryMakeRare(const ArmoryRoller& roller, UnitAny* item, json* receipt, in
             // rare/level/class/type restrictions and row frequencies.
             // Reserve one slot on each side for a top tier. The native picker
             // enforces type, level and exclusion groups before any stats mutate.
-            const bool top = depth >= 110 && i == 0;
+            const bool top = rack && depth >= 110 && i == 0;
             unsigned id = 0;
             const AutoMagicTxt* row = nullptr;
             for (unsigned attempt = 0; attempt < 128; ++attempt) {
@@ -168,8 +170,18 @@ bool ArmoryMakeRare(const ArmoryRoller& roller, UnitAny* item, json* receipt, in
                 row = nullptr;
             }
             if (!row) {
-                if (depth >= 70) return false;
+                if (rack && depth >= 70) return false;
                 break;
+            }
+            // Compare two native legal candidates before committing any stats.
+            // Never replace a guaranteed top tier or require new groups on an imbue.
+            if (!top && upgradeChance && random() % 10000 < upgradeChance) {
+                const unsigned other = rollAffix(item, 1, 1, 0, prefix, 0, 0);
+                if (other > unsigned(roller.affixes->nMagicAffixTxtRecordCount)) return false;
+                if (other && roller.affixes->pMagicAffixTxt[other - 1].dwLevel > row->dwLevel) {
+                    id = other;
+                    row = roller.affixes->pMagicAffixTxt + id - 1;
+                }
             }
             if (!row->nRare || !row->wSpawnable || !row->bFrequency || row >= roller.affixes->pAutoMagic ||
                 (row >= roller.affixes->pMagicPrefix) != prefix) return false;
@@ -241,7 +253,7 @@ bool DropArmoryRackItem(void* game, UnitAny* player, UnitAny* rack, bool weapon,
     WssCorruptionSelection corruption{};
     std::string error;
     if (!ArmoryGroundBaseMatches(game, item, drop, baseId, level) ||
-        !ArmoryMakeRare(roller, item, receipt ? &audit : nullptr, depth) ||
+        !ArmoryMakeRare(roller, item, receipt ? &audit : nullptr, depth, random, true) ||
         item->pItemData->dwQuality != 6 ||
         (depth >= 130 && (!ApplyWssCorruption(game, item, random(), corruption, error) ||
             D2COMMON_GetUnitStat(item, STAT_CORRUPTED, 0) != corruption.output.marker ||

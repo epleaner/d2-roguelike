@@ -49,6 +49,8 @@ nlohmann::json Execute(void* game, UnitAny* serverPlayer, const Request& request
 nlohmann::json ObserveSnapshot(void* game, UnitAny* serverPlayer, const Request& request,
     bool includeRuntimeIdentity);
 nlohmann::json NaturalCounters();
+bool LateMonstersPending();
+void FlushLateMonsters(void* game);
 void RetireNaturalZone(void* game, int level);
 bool ActivateRoomForRetirement(void* game, Room1* active, std::string& error);
 bool EnableNaturalZone(void* game, const std::string& epoch, int level,

@@ -8,6 +8,7 @@ struct UrnChampion {
 struct UrnChampionPack {
     int level = 0;
     std::array<UrnChampion, 6> members{};
+    unsigned infusionBit = 0;
 
     UrnChampion* Find(int area, const UnitAny* unit) {
         if (area == level)
@@ -25,16 +26,33 @@ bool UrnPackMember(int level, const UnitAny* unit) {
     return false;
 }
 
-bool ClaimClearedUrnPack(int level, const UnitAny* defender) {
+UrnChampionPack* ClaimClearedUrnPack(int level, const UnitAny* defender) {
     for (auto& pack : urnChampionPacks) {
         auto* member = pack.Find(level, defender);
         if (!member) continue;
         const auto& members = pack.members;
-        if (member->slain) return false;
+        if (member->slain) return nullptr;
         member->slain = true; // Commit before the drop constructor can re-enter.
-        return std::all_of(members.begin(), members.end(), [](const UrnChampion& m) { return m.slain; });
+        return std::all_of(members.begin(), members.end(),
+            [](const UrnChampion& m) { return m.slain; }) ? &pack : nullptr;
     }
-    return false;
+    return nullptr;
+}
+
+// Keep one infusion per clear, but favor recipes not yet won in this room.
+// Five urns cannot exhaust the seven recipes.
+unsigned UrnInfusionIndex(int level, int absoluteDepth, unsigned recipes, std::minstd_rand& random) {
+    unsigned seen = 0;
+    for (const auto& pack : urnChampionPacks)
+        if (pack.level == level) seen |= pack.infusionBit;
+    const unsigned avoid = RoguelikeLoot::DepthReward(5000, absoluteDepth, 15000) - 5000;
+    if (!seen || !avoid || random() % 10000 >= avoid)
+        return std::uniform_int_distribution<unsigned>(0, recipes - 1)(random);
+    unsigned choice = 0, eligible = 0;
+    for (unsigned i = 0; i < recipes; ++i)
+        if (!(seen & (1u << i)) && std::uniform_int_distribution<unsigned>(1, ++eligible)(random) == 1)
+            choice = i;
+    return choice;
 }
 
 bool SpawnEvilUrnPack(void* game, UnitAny* player, UnitAny* urn, int level, unsigned index) {
@@ -73,15 +91,16 @@ bool SpawnEvilUrnPack(void* game, UnitAny* player, UnitAny* urn, int level, unsi
 }
 
 void AwardUrnChampionInfusion(void* game, UnitAny* player, UnitAny* defender, int level) {
-    if (!ClaimClearedUrnPack(level, defender)) return;
+    auto* pack = ClaimClearedUrnPack(level, defender);
+    if (!pack) return;
     using Category = MerchantQuality::Category;
     static constexpr std::array<Category, 7> infusions{{Category::CraftBlood, Category::CraftCaster,
         Category::CraftHitpower, Category::CraftSafety, Category::CraftVampiric,
         Category::CraftBountiful, Category::CraftPrismatic}};
     static thread_local std::minstd_rand random(GetTickCount() ^ defender->dwUnitId);
-    const auto category = infusions[std::uniform_int_distribution<size_t>(0, infusions.size() - 1)(random)];
-    const auto code = MerchantQuality::CraftInfusionCode(category);
     const auto& zone = zoneSlots[level];
+    const unsigned index = UrnInfusionIndex(level, zone.absoluteDepth, infusions.size(), random);
+    const auto code = MerchantQuality::CraftInfusionCode(infusions[index]);
     const int itemLevel = RoguelikeLoot::RewardItemLevel(zone.configuredRow.wMonLvl[0],
         zone.depth, zone.testOnly);
     const json drop = DropRunMisc(game, player, defender, itemLevel, static_cast<DWORD>(random()),
@@ -92,5 +111,5 @@ void AwardUrnChampionInfusion(void* game, UnitAny* player, UnitAny* defender, in
         ++runDropFailureCount;
         runDropError = drop.value("error", "Evil Urn infusion placement failed");
         if (drop.value("cleanup_uncertain", false)) runDropError += "; cleanup uncertain";
-    }
+    } else pack->infusionBit = 1u << index;
 }

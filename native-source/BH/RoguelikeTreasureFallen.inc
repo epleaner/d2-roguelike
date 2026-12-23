@@ -207,13 +207,14 @@ bool SuppressTreasureFallenDrop(void* game, Drop* drop) {
 // Exact misc codes only. Runes share Socketables' boosted weights and ceiling;
 // jewels roll genuine native magic/rare affixes. The other rewards are the
 // actual S14 Puzzlepiece, Demonic Cube (imrn, NOT box), and craft infusions.
-DWORD TreasureFallenRewardCode(int itemLevel, std::minstd_rand& random) {
+DWORD TreasureFallenRewardCode(int itemLevel, std::minstd_rand& random, int absoluteDepth) {
     using MerchantQuality::ItemTypeCode;
     const unsigned roll = std::uniform_int_distribution<unsigned>(0, 99)(random);
     if (roll < RoguelikeLoot::kTreasureFallenRunePercent) {
         const auto ceilingRoll = std::uniform_int_distribution<unsigned>(
             0, RoguelikeLoot::kBasisPoints - 1)(random);
-        const unsigned rune = 1 + RoguelikeLoot::SocketablesRuneTierForRoll(itemLevel, ceilingRoll, random());
+        const unsigned rune = 1 + RoguelikeLoot::SocketablesRuneTierForRoll(
+            itemLevel, ceilingRoll, random(), nullptr, absoluteDepth);
         return ItemTypeCode('r', char('0' + rune / 10), char('0' + rune % 10), ' ');
     }
     if (roll < 66) return ItemTypeCode('j','e','w',' ');
@@ -230,7 +231,7 @@ void SpillTreasureFallen(void* game, UnitAny* player, UnitAny* runner, ZoneSlot&
     static thread_local std::minstd_rand random(GetTickCount() ^ runner->dwUnitId);
     const int level = RoguelikeLoot::RewardItemLevel(zone.configuredRow.wMonLvl[0], zone.depth, zone.testOnly);
     for (unsigned i = 0; i < count; ++i) {
-        const DWORD code = TreasureFallenRewardCode(level, random);
+        const DWORD code = TreasureFallenRewardCode(level, random, zone.absoluteDepth);
         int baseId = -1;
         const auto* base = D2COMMON_GetItemTextFromItemCode(code, &baseId);
         if (!Readable(base, sizeof(ItemsTxt)) || baseId < 0 || base->dwcode != code ||
@@ -240,7 +241,8 @@ void SpillTreasureFallen(void* game, UnitAny* player, UnitAny* runner, ZoneSlot&
             continue;
         }
         const bool jewel = code == MerchantQuality::ItemTypeCode('j','e','w',' ');
-        const int quality = jewel ? (random() % 4 == 0 ? 6 : 4) : 2;
+        const int quality = jewel ? (random() % 100 < RoguelikeLoot::DepthReward(
+            25, zone.absoluteDepth, 100) ? 6 : 4) : 2;
         // DropRunMisc authenticates the misc-table index, uses the original
         // constructor, and rechecks actual base, quality and ground mode.
         const json item = DropRunMisc(game, player, runner, level, random(), base->szCode,
@@ -284,6 +286,6 @@ void AwardTreasureFallen(void* game, UnitAny* player, UnitAny* defender, int lev
     SpillTreasureFallen(game, player, defender, zone, missedHalf ? 4u : 3u, "death");
     std::minstd_rand chase(GetTickCount() ^ (defender->dwUnitId * 2654435761u) ^ 0x74bc392du);
     chase.discard(1);
-    if (runError.empty() && RollChaseMaterial(chase, RoguelikeLoot::kMirrorOneIn))
+    if (runError.empty() && RollChaseMaterial(chase, RoguelikeLoot::kMirrorOneIn, zone.absoluteDepth))
         DropChaseMaterial(game, player, defender, "llmr", chase());
 }

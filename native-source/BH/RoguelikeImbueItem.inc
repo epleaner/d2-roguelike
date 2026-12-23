@@ -124,7 +124,7 @@ bool ImbueCleanShell(void* game, UnitAny* item, const Drop& drop, bool ethereal,
 }
 
 bool ImbueAltarItem(void* game, UnitAny* player, UnitAny* altar, DWORD itemId, int x, int y,
-    std::minstd_rand& random, json& result, std::string& error) {
+    int absoluteDepth, std::minstd_rand& random, json& result, std::string& error) {
     if (!game || !player || player != runPlayer || runGame.load(std::memory_order_acquire) != game ||
         !runError.empty() || !ObservationTelemetry::MatchesContext(runEpoch, game, player) ||
         !Readable(player->pPath, sizeof(Path)) ||
@@ -168,7 +168,7 @@ bool ImbueAltarItem(void* game, UnitAny* player, UnitAny* altar, DWORD itemId, i
     if (!item) { error = "The altar could not create a clean base."; return false; }
     ImbueStagedItem staged{game, player, item, result, error};
     if (!ImbueCleanShell(game, item, drop, ethereal, magicOnly) ||
-        !ArmoryMakeRare(roller, item, &result)) {
+        !ArmoryMakeRare(roller, item, &result, absoluteDepth, random, false)) {
         error = "The rare affixes could not be confirmed."; return false;
     }
     WssCorruptionSelection selected{};

@@ -90,7 +90,8 @@ void SubmitImbueAltar(void* game, UnitAny* player, std::string_view arguments) {
     std::string error;
     json result;
     zone.imbueSpent = true; // Claim before entering native inventory operations.
-    if (!ImbueAltarItem(game, player, altar, itemId, static_cast<int>(x), static_cast<int>(y), random, result, error)) {
+    if (!ImbueAltarItem(game, player, altar, itemId, static_cast<int>(x), static_cast<int>(y),
+            zone.absoluteDepth, random, result, error)) {
         zone.imbueSpent = !runError.empty() || (result.is_object() && result.value("commit_uncertain", false));
         if (zone.imbueSpent) {
             zone.imbueResult = std::move(result);

@@ -2,6 +2,7 @@
 
 #include "MerchantQuality.h"
 #include "RoguelikeBosses.h"
+#include "RoguelikeLoot.h"
 #include <random>
 
 namespace RoguelikeEssences {
@@ -17,7 +18,8 @@ constexpr unsigned Mask(std::uint32_t code) {
     return 0;
 }
 constexpr const char* BossCode(int selected, int actual, int absoluteDepth, unsigned roll) {
-    if (selected != actual || absoluteDepth < RoguelikeBosses::ActBossMinimum(actual) || roll >= 15)
+    if (selected != actual || absoluteDepth < RoguelikeBosses::ActBossMinimum(actual) ||
+        roll >= RoguelikeLoot::DepthReward(15, absoluteDepth, 100))
         return nullptr;
     switch (actual) {
     case 156: case 211: return kCodes[0];

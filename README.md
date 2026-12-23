@@ -80,7 +80,9 @@ Town Portal and Identify scrolls and tomes aren’t available. Monsters have an 
 - **Depths 31–80:** You lose 2 points of elemental and poison resistance per depth, for a total of −100. The All Resistances inscription offsets part of the penalty.
 - **Depths 61–180:** Monsters’ minimum base physical resistance reaches 20% at 80, 40% at 100 and 60% at 120, then rises one point every four floors to 75% at 180. Higher resistances and existing immunities stay in place. The increase alone won’t create a new immunity or cancel curses.
 - **Depths 31–99:** Each floor adds 1 percentage point of monster life and half a point of physical attack damage. Weak attacks also gain a rising minimum. Regular monsters use the same attack rating and defense scaling as scripted enemies.
-- **Past 99:** Monster life and damage climb faster. Compared with depth 99, the multipliers at 199 are 3.84× for life and 2.12× for damage, including spells and damage over time. Magic, elemental and poison resistances below 75% rise toward 75%. A monster starting at 0% reaches 50% at 199.
+- **Every enemy scales with depth.** Bosses, Nemeses, evil mercenaries, summoned enemies and optional fights follow the same rules as regular monsters. Your mercenary and summons don’t get enemy bonuses.
+- **Past 99:** Compared with depth 99, enemies deal 2× damage at 120, 4.86× at 199 and 10× at 500, including spells and damage over time. At 199, the life multiplier is 3.84× higher than at 99. Magic, elemental and poison resistances below 75% rise toward 75%. A monster starting at 0% reaches 50% at 199.
+- **Rewards scale too.** Deeper rooms improve drop chances, quality or quantity. At 199, eligible focused drop chances, high rune weights and gold double before caps. Racks and imbues favor stronger affixes. Fixed trophies and no-drop rules stay the same.
 - **Deep portals:** At 199, 96% of new monster portals roll rare and eligible numerical modifiers double before caps. Higher risk improves rewards. Saved choices keep their rolls.
 - **Depth 40:** Monster maps gain an Extra Strong pack. From depth 60, it includes a champion.
 - **Depth 51:** A PD2 Invader of your class can hunt you on monster maps. The chance grows every floor: 10% at 60, 55% at 80 and 100% at 100. Starting at 100, a second Nemesis can be any of the seven classes. Its chance starts at 0.25% and rises by 0.25 percentage points per floor, up to 10%.
@@ -143,7 +145,7 @@ Every Market vendor pays up to the same amount per item. The limit rises from 5,
 
 **Treasure:** Each of the five palace chests drops 1–3 pieces of gear and 1–3 piles of gold, with a separate chance at a Talisman or Edict. The first chest you open also drops 1–5 Worldstone Shards. Chests don’t drop runes. Try Socketables or Treasure Fallen instead.
 
-**Respec:** Combine one essence from each row in the Horadric Cube to make a Token of Absolution. The final act boss you kill in a boss encounter has a 15% chance to drop its essence. From depth 12, 10% of Markets offer one essence for **1,000,000 gold**, favoring a type you’re missing.
+**Respec:** Combine one essence from each row in the Horadric Cube to make a Token of Absolution. The final act boss has a 15% chance to drop its essence through depth 99 and 30% at 199. From depth 12, 10% of Markets offer one essence for **1,000,000 gold**, favoring a type you’re missing.
 
 | Boss | Essence |
 | --- | --- |
@@ -160,7 +162,7 @@ These portals can appear from depth 5. You can leave any of them right away.
 | --- | --- |
 | Armory | Two weapon racks and two armor stands each drop two identified rares. Each affix rolls the best value in its tier. From depth 50, bases are exceptional or elite. At 70 each item gets six affixes, at 90 only elite bases drop, at 110 at least two affixes are top tier, and at 130 every item is corrupted. |
 | Evil Urns | Each of the five urns releases six champions or a unique with five minions, with equal odds. Gear and potion tiers scale with depth. Kill the whole pack for a Craft Infusion. You can open several urns at once. |
-| Horadric Malus | Kill The Smith in the Barracks, then click his stand for 1–3 Puzzlepieces. Each can become a Puzzlebox: 0% at depth 5, 50% at 52 and 100% from 99. |
+| Horadric Malus | Kill The Smith in the Barracks, then click his stand for 3–5 Puzzlepieces. Each can become a Puzzlebox: 0% at depth 5, 50% at 52 and 100% from 99. By depth 199 you get five boxes. |
 | Treasure Fallen | Chase two or three runners past the towers. Each drops one item at half life and three on death. A one-shot drops all four. Look for runes, jewels, Puzzlepieces, Demonic Cubes and Craft Infusions. |
 | Imbue | Use the altar in the Pandemonium Fortress to turn one item into a rare with a random corruption. |
 
@@ -170,7 +172,9 @@ Place the item in the altar slot and click the check mark. Pick up the result **
 
 ### Boss drops
 
-The last boss pays out once for the whole fight. Each extra act boss adds two corrupted items, one of which rolls unique. Other items roll 75% rare and 25% unique before Magic Find. If no unique is eligible, the item rolls rare instead. Each room has one 40% chance at a Talisman of Transmutation.
+The last boss pays out once for the whole fight. Each extra act boss adds two corrupted items, one of which rolls unique. Other items have a base 25% unique chance before Magic Find, falling back to rare if none is eligible. Each room has one base 40% chance at a Talisman of Transmutation.
+
+The shard counts and bonus drop chances below are base values through depth 99. At 199, shard stacks and bonus chances double, including the unique roll on Lucion’s amulet, Mirrors, Vials and exclusive uniques. Guaranteed items still drop once.
 
 | Boss portal | Corrupted items | Guaranteed unique rolls | Worldstone Shards |
 | --- | ---: | ---: | ---: |
@@ -179,7 +183,7 @@ The last boss pays out once for the whole fight. Each extra act boss adds two co
 | Trio | 5–6 | 2 | 6–12 |
 
 - **Uber Tristram:** The last of Mephisto, Diablo and Baal to die drops a Hellfire Torch and Black Soulstone. Nothing else drops. Kill the remaining minions to open the next Abyss portals. There’s no town portal.
-- **Lucion:** One identified, corrupted and desecrated amulet. It’s 75% rare or 25% high-tier unique.
+- **Lucion:** One identified, corrupted and desecrated amulet. It has a 25% base chance to be a high-tier unique; otherwise it’s rare.
 
 Magic Find doesn’t affect these extra drops:
 
