@@ -648,6 +648,22 @@ def install(folder: Path, package: Package) -> dict:
             meta.rmdir()
 
 
+def _display_config(project: Path) -> dict:
+    path = project / "d2gl.json"
+    try:
+        config = _load_json(path)
+    except FileNotFoundError:
+        config = {}
+    screen = config.setdefault("screen", {})
+    if not isinstance(screen, dict) or not isinstance(screen.get("window_fullscreen", False), bool):
+        raise ValueError("Invalid fullscreen setting in ProjectD2/d2gl.json")
+    return config
+
+
+def fullscreen_enabled(folder: Path) -> bool:
+    return _display_config(_selected_root(folder) / "ProjectD2")["screen"].get("window_fullscreen", False)
+
+
 def _prepare_client_configs(project: Path) -> None:
     # PD2 adds resolution defaults on startup and replaces BH.json when
     # settings change. Copied read-only files prevent both writes on Windows.
@@ -718,7 +734,8 @@ def _maximize_wine_game(process: subprocess.Popen) -> None:
         time.sleep(0.2)
 
 
-def launch(folder: Path, *, wine: bool = False, share: bool = False) -> int:
+def launch(folder: Path, *, wine: bool = False, share: bool = False,
+           fullscreen: bool | None = None) -> int:
     """Start the installed game; the player chooses Single Player."""
     folder = _selected_root(folder)
     if not (folder / _METADATA / _RECEIPT).is_file():
@@ -736,6 +753,11 @@ def launch(folder: Path, *, wine: bool = False, share: bool = False) -> int:
         _prepare_client_configs(project)
         if wine:
             _prepare_wine_game()
+        elif fullscreen is not None:
+            config = _display_config(project)
+            if config["screen"].get("window_fullscreen") != fullscreen:
+                config["screen"]["window_fullscreen"] = fullscreen
+                _atomic_json(project / "d2gl.json", config)
         display = "-w" if wine else "-3dfx"
         with decisions.launching(state["version"], share=share) as options:
             process = subprocess.Popen([str(project / "Game.exe"), display, "-direct", "-txt"],
@@ -747,7 +769,8 @@ def launch(folder: Path, *, wine: bool = False, share: bool = False) -> int:
     return process.pid
 
 
-def play(folder: Path, *, wine: bool = False, share: bool = False) -> tuple[int, bool]:
+def play(folder: Path, *, wine: bool = False, share: bool = False,
+         fullscreen: bool | None = None) -> tuple[int, bool]:
     """Recover, update and launch; preserve offline play for an existing install."""
     recover(folder)
     state = inspect(folder)
@@ -756,6 +779,6 @@ def play(folder: Path, *, wine: bool = False, share: bool = False) -> tuple[int,
     except (URLError, TimeoutError, ConnectionError):
         if not state.get("installed"):
             raise
-        return launch(folder, wine=wine, share=share), False
+        return launch(folder, wine=wine, share=share, fullscreen=fullscreen), False
     install(folder, package)
-    return launch(folder, wine=wine, share=share), True
+    return launch(folder, wine=wine, share=share, fullscreen=fullscreen), True

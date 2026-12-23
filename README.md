@@ -26,6 +26,8 @@ Requires Windows and [Project Diablo 2](https://www.projectdiablo2.com/download)
 
 To update, close the game and click **Update launcher**. After it restarts, select the same copy and click **Play** while online. Updates leave your saves and run progress intact. [Release notes](https://github.com/epleaner/pd2-abyss/releases/latest)
 
+Check **Fullscreen** before clicking **Play**, or uncheck it for windowed mode. Each installation remembers its own setting. **Play in Wine** still uses a maximized window.
+
 **Anonymous telemetry** is on by default. Uncheck it before you play to turn off recording and delete pending uploads. After you exit, the launcher sends your class, depth, portal choices, purchases and outcomes to help balance the game. It uses a random ID for each run segment, not your character name or save. Events expire after 30 days.
 
 Using a launcher older than v0.8.76? Replace it once with the download above. The launcher now checks for updates when it opens. Click **Update launcher** when offered to install the new version and restart the launcher.

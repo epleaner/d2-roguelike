@@ -77,6 +77,11 @@ class Launcher(tk.Tk):
         style.configure("Sharing.TCheckbutton", font=strong, background=base, foreground=gold)
         style.map("Sharing.TCheckbutton", background=[("active", base)],
                   foreground=[("disabled", "#bbb1a9")])
+        self.fullscreen = tk.BooleanVar()
+        self.display_choice = None
+        display_switch = ttk.Checkbutton(self, variable=self.fullscreen, text="Fullscreen",
+                                         command=self._choose_display, style="Sharing.TCheckbutton")
+        display_switch.pack(anchor="w", padx=32, pady=(0, 10))
         self.sharing = tk.BooleanVar(value=install.decisions.initialize())
         sharing_row = tk.Frame(self, bg=base, padx=32)
         sharing_row.pack(fill="x", pady=(0, 18))
@@ -90,7 +95,7 @@ class Launcher(tk.Tk):
         buttons.pack(fill="x", pady=(0, 16))
         self.play_button = ttk.Button(buttons, text="Play", style="Play.TButton", command=self.play)
         self.play_button.pack(side="right")
-        self.controls = (self.folder_entry, self.folder_button, switch, self.play_button)
+        self.controls = (self.folder_entry, self.folder_button, display_switch, switch, self.play_button)
         if install.is_wine():
             wine_button = ttk.Button(buttons, text="Play in Wine", command=lambda: self.play(wine=True))
             wine_button.pack(side="right", padx=(0, 10))
@@ -114,13 +119,21 @@ class Launcher(tk.Tk):
 
         self.mod_row, self.mod_label = update_row("Update mod", self._update_mod)
         self.launcher_row, self.launcher_label = update_row("Update launcher", self._update)
-        self.folder.trace_add("write", self._refresh_version)
+        self.folder.trace_add("write", self._folder_changed)
         self._initial_paths()
         if getattr(sys, "frozen", False):
             self._worker(launcher_update.check, self._checked)
         self.after(100, self._deliver)
 
-    def _refresh_version(self, *_):
+    def _choose_display(self):
+        self.display_choice = self.fullscreen.get()
+
+    def _folder_changed(self, *_):
+        self.display_choice = None
+        self.fullscreen.set(False)
+        self._refresh_version()
+
+    def _refresh_version(self):
         if self.version_check is not None:
             self.after_cancel(self.version_check)
             self.version_check = None
@@ -131,16 +144,23 @@ class Launcher(tk.Tk):
         if not selected or selected.startswith(("\\\\", "//")):
             return
 
-        def display(version, error):
+        def settings():
+            folder = Path(selected)
+            return install.installed_version(folder), install.fullscreen_enabled(folder)
+
+        def display(result, error):
             if request == self.version_check and not self.busy:
                 if error:
                     self.show_version("Mod version unavailable")
                 else:
+                    version, fullscreen = result
+                    if self.display_choice is None:
+                        self.fullscreen.set(fullscreen)
                     self.show_version(f"Installed mod: {version}" if version else "Mod not installed")
                     self.installed = version
                     self._show_mod_update()
 
-        request = self.after(250, self._worker, lambda: install.installed_version(Path(selected)), display)
+        request = self.after(250, self._worker, settings, display)
         self.version_check = request
 
     def _checked(self, result, error):
@@ -286,8 +306,9 @@ class Launcher(tk.Tk):
             messagebox.showerror(_TITLE, str(error), parent=self)
             return
         share = self.sharing.get()
+        fullscreen = self.display_choice
         self._run(f"Checking for updates and starting {_TITLE}…",
-                  lambda: install.play(folder, wine=wine, share=share),
+                  lambda: install.play(folder, wine=wine, share=share, fullscreen=fullscreen),
                   lambda result: self.status.set(
                       "Choose Single Player, then Enter the Abyss or Return to the Abyss."
                       if result[1] else
