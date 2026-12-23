@@ -127,7 +127,6 @@ FUNCPTR(D2CLIENT, ShopAction, void __fastcall, (UnitAny* pItem, UnitAny* pNpc, U
 FUNCPTR(D2CLIENT, CloseNPCInteract, void __fastcall, (void), 0x48350, 0x7BC10) // funmixxed: 0x48350
 //FUNCPTR(D2CLIENT, ClearScreen, void __fastcall, (void), 0x492F0) // unused but I want to look into using it // wrong function
 
-FUNCPTR(D2CLIENT, GetAutomapSize, DWORD __stdcall, (void), 0x5F970, 0x6FDD0) // funmixxed: 0x5F970
 FUNCPTR(D2CLIENT, NewAutomapCell, AutomapCell* __fastcall, (void), 0x5F6B0, 0x703C0)
 FUNCPTR(D2CLIENT, AddAutomapCell, void __fastcall, (AutomapCell* aCell, AutomapCell** node), 0x61320, 0x71EA0)
 FUNCPTR(D2CLIENT, RevealAutomapRoom, void __stdcall, (Room1* pRoom1, DWORD dwClipFlag, AutomapLayer* aLayer), 0x62580, 0x73160)
@@ -191,6 +190,13 @@ VARPTR(D2CLIENT, MouseOffsetX, int, 0x119960, 0x106844)
 
 VARPTR(D2CLIENT, AutomapOn, DWORD, 0xFADA8, 0x11C8B8)
 VARPTR(D2CLIENT, AutomapMode, int, 0xF16B0, 0xF34F8)
+// S14 D2Client+5F970 changes automap fade and saves ProjectDiablo.json.
+// ScreenToAutomap needs only the small-map flag, once per marker.
+#ifndef _DEFINE_PTRS
+static inline bool D2CLIENT_GetAutomapSize() {
+    return *p_D2CLIENT_AutomapMode == 10;
+}
+#endif
 VARPTR(D2CLIENT, Offset, POINT, 0x11C1F8, 0x11CF5C)
 VARPTR(D2CLIENT, xShake, int, 0x11BF00, 0x11CA6C) //ScreenShake	
 VARPTR(D2CLIENT, yShake, int, 0x10B9DC, 0xFC3DC) //ScreenShake
