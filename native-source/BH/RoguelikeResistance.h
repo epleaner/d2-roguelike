@@ -32,6 +32,15 @@ constexpr int DecodeMonsterResistanceWord(std::uint16_t value) noexcept {
         static_cast<int>(value) - 0x10000;
 }
 
+// Raise only the Hell base. Keep curses and bonuses additive, and never
+// let this extra ramp turn a nonimmune monster into an immune one.
+constexpr int PhysicalBonus(int depth, int hell, std::int64_t effective) noexcept {
+    if (depth <= 60 || effective >= 99) return 0;
+    const int floor = depth >= 120 ? 60 : depth - 60;
+    if (hell >= floor) return 0;
+    const int bonus = floor - hell;
+    return effective + bonus > 99 ? static_cast<int>(99 - effective) : bonus;
+}
 constexpr bool InterpolateMonsterResistance(int normal, int nightmare, int hell,
     int depth, int& value) noexcept {
     if (depth < 1 || depth > 99 || normal < -32768 || normal > 32767 ||

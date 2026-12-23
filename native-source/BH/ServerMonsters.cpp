@@ -567,6 +567,8 @@ bool ScaleMonsterLevel(UnitAny* unit, int level, int runDepth) {
     RoguelikeMonsterScaling::HitPoints scaled{};
     if (!RoguelikeMonsterScaling::ScaleHitPoints(
             nativeLevel, level, nativeHp, nativeMax, scaled)) return false;
+    if (runDepth > 50 && RoguelikeInvaders::IsHero(unit->dwTxtFileNo))
+        RoguelikeMonsterScaling::RaiseHeroLife(scaled, level);
     const int bonus = RoguelikeMonsterScaling::LifeBonusBP(runDepth);
     scaled.maximumRaw = RoguelikeMonsterScaling::BoostRaw(scaled.maximumRaw, bonus);
     scaled.currentRaw = RoguelikeMonsterScaling::BoostRaw(scaled.currentRaw, bonus);
@@ -580,7 +582,7 @@ bool ScaleMonsterLevel(UnitAny* unit, int level, int runDepth) {
 constexpr size_t kFirstResistance = 7;
 constexpr size_t kResistanceCount = 6;
 bool ResistanceRow(UnitAny* unit, int depth, const MonStatsTxt*& row) {
-    if (depth < 1 || depth > 99 || !unit || !Valid(unit) ||
+    if (depth < 1 || !unit || !Valid(unit) ||
         unit->dwType != UNIT_MONSTER || !Valid(unit->pStats) ||
         !Valid(unit->pMonsterData) ||
         !Valid(unit->pMonsterData->pMonStatsTxt)) return false;
@@ -602,11 +604,13 @@ bool BuildResistanceTargets(UnitAny* unit, const MonStatsTxt& row,
         const int hell = RoguelikeResistance::DecodeMonsterResistanceWord(hellValues[i]);
         int interpolated = 0;
         if (!RoguelikeResistance::InterpolateMonsterResistance(
-                normal, nightmare, hell, depth, interpolated)) return false;
+                normal, nightmare, hell, depth > 99 ? 99 : depth, interpolated)) return false;
         const int stat = kStats[kFirstResistance + i];
-        const int64_t delta = int64_t(interpolated) - normal;
+        int64_t delta = int64_t(interpolated) - normal;
         // The getters carry signed stats in DWORDs. Sign-extend before adding the delta.
-        const int64_t target = static_cast<int>(gGetter(unit, stat, 0)) + delta;
+        const int current = static_cast<int>(gGetter(unit, stat, 0));
+        if (i == 0) delta += RoguelikeResistance::PhysicalBonus(depth, hell, current + delta);
+        const int64_t target = current + delta;
         const int64_t replacement = static_cast<int>(gBaseGetter(unit, stat, 0)) + delta;
         if (target < INT_MIN || target > INT_MAX ||
             replacement < INT_MIN || replacement > INT_MAX) return false;
@@ -662,7 +666,7 @@ bool ScaleMonsterRegeneration(UnitAny* unit, int runDepth) {
 }
 bool ScaleMonsterForZone(UnitAny* unit, int level, int runDepth) {
     return ScaleMonsterLevel(unit, level, runDepth) &&
-        ScaleMonsterResistances(unit, (std::min)(runDepth, 99)) &&
+        ScaleMonsterResistances(unit, runDepth) &&
         ScalePhysicalAttacks(unit, runDepth) &&
         ScaleMonsterRegeneration(unit, runDepth);
 }
@@ -894,6 +898,12 @@ bool InstallNaturalHook(std::string& error) {
     gNaturalImageBase = reinterpret_cast<uintptr_t>(image);
     static const BYTE roomEntry[] = {0x56, 0x8B, 0xF0, 0x57, 0xE8, 0xC7, 0xAD, 0x01, 0x00};
     static const BYTE levelEntry[] = {0x83, 0xEC, 0x08, 0x57, 0x8B, 0xF8, 0x85, 0xFF, 0x75, 0x1F};
+    static const BYTE populateEntry[] = {0x83,0xec,0x28,0x53,0x55,0x8b,0x6c,0x24,0x34,
+        0x56,0x8b,0x74,0x24,0x3c,0x57,0x8b,0xfe,0x8b,0xdd,0xe8};
+    if (!Readable(image + 0x47A20, sizeof(populateEntry)) ||
+        memcmp(image + 0x47A20, populateEntry, sizeof(populateEntry))) {
+        error = "unsupported monster-only room population entry"; return false;
+    }
     const auto* roomSite = image + 0x2CB80;
     const auto* levelSite = image + 0x2CBE0;
     if (!Readable(roomSite, sizeof(roomEntry)) ||
@@ -1033,7 +1043,7 @@ void Manage(UnitAny* unit, const ServerMonsters::Enemy& enemy) {
 }
 struct Tile { int x, y; };
 bool Reserve(Room1* room, int px, int py, size_t count, std::vector<Tile>& tiles,
-    int firstRadius = 3, int lastRadius = 16) {
+    int firstRadius = 3, int lastRadius = 16, int spacing = 3) {
     if (!Valid(room->Coll)) return false;
     const CollMap* map = room->Coll;
     const uint64_t cells = uint64_t(map->dwSizeGameX) * map->dwSizeGameY;
@@ -1059,7 +1069,7 @@ bool Reserve(Room1* room, int px, int py, size_t count, std::vector<Tile>& tiles
                 if (palace && !floor.reachable[(y - map->dwPosGameY) * 40 +
                     (x - map->dwPosGameX)]) continue;
                 for (const Tile& reserved : tiles)
-                    if (std::abs(x - reserved.x) <= 2 && std::abs(y - reserved.y) <= 2) { free = false; break; }
+                    if (std::abs(x - reserved.x) < spacing && std::abs(y - reserved.y) < spacing) { free = false; break; }
                 if (!free) continue;
                 UnitAny* unit = room->pUnitFirst;
                 unsigned visited = 0;
@@ -1087,7 +1097,16 @@ bool Reserve(Room1* room, int px, int py, size_t count, std::vector<Tile>& tiles
     return tiles.size() == count;
 }
 Room1* ReserveSpawnRoom(Room1* room, UnitAny* player, UnitAny* urn,
-    size_t count, std::vector<Tile>& tiles) {
+    size_t count, std::vector<Tile>& tiles, bool bossGroup) {
+    if (bossGroup) {
+        // Reserve the whole group before constructing anyone. In cramped
+        // rooms relax the distances, never the normal collision checks.
+        for (int spacing : {14, 11, 8, 5}) {
+            if (Reserve(room, player->pPath->xPos, player->pPath->yPos,
+                    count, tiles, spacing, 16, spacing)) return room;
+            tiles.clear();
+        }
+    }
     if (!urn) return Reserve(room, player->pPath->xPos, player->pPath->yPos,
         count, tiles) ? room : nullptr;
     if (!Valid(urn) || urn->dwType != UNIT_OBJECT || !Valid(urn->pObjectPath))
@@ -1145,8 +1164,16 @@ bool ActivateRoomForRetirement(void* game, Room1* active, std::string& error) {
 }
 // Called only from the server population hook; every room pin is released
 // before returning to the native world update.
+// D2Game+2CBA8 calls only this stdcall pass after terrain, inactive units
+// and objects. Never clear Room1's initialized bit or replay those constructors.
+void RefillRoomMonsters(void* game, Room1* room) {
+    using Populate = void (__stdcall*)(void*, Room1*);
+    EnterPopulation();
+    reinterpret_cast<Populate>(gNaturalImageBase + 0x47A20)(game, room);
+    ExitPopulation(false);
+}
 bool PopulateLevelRooms(void* game, UnitAny* player, int expectedLevel,
-    std::string& error) {
+    std::string& error, bool refill) {
     if (!gNaturalHookInstalled || !gRoomInitialize || gPopulationDepth ||
         gPopulationSweep || gNaturalGame.load(std::memory_order_acquire) != game ||
         !Valid(player) || !Valid(player->pAct) || !Valid(player->pPath) ||
@@ -1202,7 +1229,9 @@ bool PopulateLevelRooms(void* game, UnitAny* player, int expectedLevel,
             Readable(reinterpret_cast<const BYTE*>(active) + 0x34, sizeof(DWORD));
         if (ready) {
             DWORD* flags = reinterpret_cast<DWORD*>(reinterpret_cast<BYTE*>(active) + 0x34);
-            if (!(*flags & 1)) {
+            if (refill && (*flags & 1)) {
+                RefillRoomMonsters(game, active);
+            } else if (!(*flags & 1)) {
                 __asm {
                     push edi
                     mov edi, game
@@ -1844,7 +1873,8 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
     if (request.planned && total != 1) return Failure("planned placement requires exactly one monster");
     Room1* const spawnRoom = request.planned ?
         ReservePlannedRoom(room, serverPlayer, request.planned->x, request.planned->y, tiles) :
-        ReserveSpawnRoom(room, serverPlayer, request.urnPack ? request.urnPack->urn : nullptr, total, tiles);
+        ReserveSpawnRoom(room, serverPlayer, request.urnPack ? request.urnPack->urn : nullptr,
+            total, tiles, request.bossEncounter && total > 1);
     if (!spawnRoom) return Failure("insufficient nonoverlapping safe tiles in loaded server room");
     if (!PrepareManaged(game, total)) return Failure("controlled enemy registry capacity exhausted");
     if (!InstallModeHook(error)) return Failure(error);

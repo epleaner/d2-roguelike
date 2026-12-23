@@ -136,17 +136,22 @@ int __fastcall OperateArmoryRack(ContainerOperation* op, int operation) {
     if (ArmoryRackClass(index) != owner->classId || operation != ExpectedOperation ||
         ExpectedOperation != (WeaponRack(index) ? 20 : 19)) return 0;
     int& remaining = zone.armoryRemaining[index];
-    if (remaining || op->object->dwMode != 0) return 0;
-    remaining = -1; // Claim before the item constructor can re-enter the operator.
+    if (remaining == -1 || op->object->dwMode != 0) return 0;
+    // Old untouched racks store zero. A clean partial failure owes one item,
+    // including after save/reload. Keep the rack claimed during both constructors.
+    int owed = remaining ? remaining : 2;
+    remaining = -1;
     std::minstd_rand random(GetTickCount() ^ owner->playerId ^ owner->unitId ^
         static_cast<DWORD>(runActiveSerial));
-    json item;
-    if (!DropArmoryRackItem(op->game, op->player, op->object, WeaponRack(index), random,
-            zone.testOnly ? &item : nullptr)) {
-        if (runError.empty()) remaining = 0; // Retry only after a known-clean failure.
-        return 0;
+    for (; owed > 0; --owed) {
+        json item;
+        if (!DropArmoryRackItem(op->game, op->player, op->object, WeaponRack(index),
+                zone.testOnly ? zone.depth : zone.absoluteDepth, random, zone.testOnly ? &item : nullptr)) {
+            if (runError.empty()) remaining = owed == 2 ? 0 : 1;
+            return 0;
+        }
+        if (zone.testOnly) zone.armoryRackDrops[index].push_back(std::move(item));
     }
-    if (zone.testOnly) zone.armoryRackDrops[index].push_back(std::move(item));
     SetContainerSpent(op->object);
     return 1;
 }

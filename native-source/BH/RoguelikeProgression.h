@@ -38,8 +38,10 @@ constexpr bool IsArenaRow(int level) noexcept {
 }
 
 constexpr bool IsRunArenaLevel(int level) noexcept {
-    // S14 cave 15 fails baseline verification; Guild 1–5 retain town rules.
-    return IsArenaRow(level) && level != 15 && (level < 202 || level > 206);
+    // S14 PvP/BR transitions dismiss the hireling and all pets even when
+    // the physical row hosts a completely different event preset.
+    return IsArenaRow(level) && level != 15 && level != 157 && level != 159 &&
+        level != 166 && (level < 202 || level > 206);
 }
 
 inline int ReplacementArena(int original, const std::array<bool, 255>& occupied,

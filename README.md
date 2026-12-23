@@ -78,11 +78,14 @@ Town Portal and Identify scrolls and tomes aren’t available. Monsters have an 
 - **Through depth 15:** Monsters don’t passively regenerate life. Through depth 50, map modifiers that grant monsters life leech, regeneration or flat physical damage reduction give you a reward bonus instead.
 - **Bosses:** Both your level and depth must qualify. Act bosses need at least 12 for Andariel, 22 for Duriel, 26 for Mephisto, 40 for Diablo and 60 for Baal. Higher monster level requirements still apply.
 - **Depths 31–80:** You lose 2 points of elemental and poison resistance per depth, for a total of −100. The All Resistances inscription offsets part of the penalty.
+- **Depths 61–120:** Monsters’ minimum base physical resistance rises by one point per floor, reaching 20% at 80, 40% at 100 and 60% at 120. Higher resistances and existing immunities stay in place. The increase alone won’t create a new immunity, and curses still work.
 - **Depths 31–99:** Each floor adds 1 percentage point of monster life and half a point of physical attack damage. Weak attacks also gain a rising minimum. Both bonuses keep growing more slowly after level 99.
 - **Depth 40:** Monster maps gain an Extra Strong pack. From depth 60, it includes a champion.
-- **Depth 51:** A PD2 Invader of your class can hunt you on monster maps. The chance grows every floor: 10% at 60, 50% at 100 and 100% at 120. After 120, the chance of a second Nemesis rises by 0.25 percentage points per floor, up to 10%.
-- **Depth 80:** Two hostile mercenaries can join a monster map. Map bosses unlock, and you can face Andariel and Baal together. Ubers follow at depth 85.
-- **Depth 100:** A boss portal can send three Diablos at you, one at a time. Finish all three for one boss payout.
+- **Depth 51:** A PD2 Invader of your class can hunt you on monster maps. The chance grows every floor: 10% at 60, 55% at 80 and 100% at 100. Starting at 100, a second Nemesis can be any of the seven classes. Its chance starts at 0.25% and rises by 0.25 percentage points per floor, up to 10%.
+  Look for **clone** in dark gray after the monster name. **Desert Guards** in gold means hostile Act II mercenaries will join the fight.
+  Corrupted Heroes wear class-specific magic gear. They get rares at depth 70, elite bases at 90, gloves at 110 and boots at 130.
+- **Depth 60:** Boss portals can pit you against two act bosses at once. Most fights are still singles.
+- **Depth 80:** You can also face three act bosses at once. Pairs and trios can mix Andariel, Duriel, Mephisto, Diablo and Baal in any combination, including repeats. The portal lists every boss. They start spread out where the arena allows. Defeat them all for one payout. Map bosses and hostile mercenaries unlock at 80, followed by Ubers at 85.
 
 Monster zones have at least four enemies at depth 100. The minimum rises by one every 25 depths, up to nine at depth 225.
 
@@ -92,7 +95,7 @@ Monster zones have at least four enemies at depth 100. The minimum rises by one 
 | --- | --- |
 | Equipment | Normal, magic and rare gear. Base rare chance rises from 38% to 60% by depth 46. |
 | Socketables | Socketed bases, runes, Flawless or Perfect gems and jewels. All gems here are Perfect from depth 35. |
-| Unique or Set | Only items of the listed quality. Once a set piece drops, missing pieces of that set get double weight. Duplicates can still drop. |
+| Unique or Set | Only items of the listed quality. Set portals give missing pieces of a started set double weight and won't repeat a piece until every currently eligible piece of that set has dropped this run. |
 | Jewelry | Rings and amulets |
 | Charm | Charms |
 
@@ -125,6 +128,8 @@ Some rings, amulets and boots grant 1% Magic Find or monster XP per zone entered
 
 Anya and Alkor display rings on the left and amulets on the right. Markets have no stash or waypoint. Merchants don’t sell sets or uniques.
 
+Every Market vendor pays up to the same amount per item. The limit rises from 5,000 gold at depth 1 to 25,000 at 40 and 35,000 at 80.
+
 **Sanctuary:** Five shrines surround a well in Upper Kurast: experience, stamina, skill and two random shrines. Shrine buffs keep their remaining time when you take a portal. The chest holds 4–10 rejuvenations, all full from character level 65.
 
 **Treasure:** Each of the five palace chests drops 1–3 pieces of gear and 1–3 piles of gold, with a separate chance at a Talisman or Edict. The first chest you open also drops 1–5 Worldstone Shards. Chests don’t drop runes. Try Socketables or Treasure Fallen instead.
@@ -144,8 +149,8 @@ These portals can appear from depth 5. You can leave any of them right away.
 
 | Encounter | How to get the reward |
 | --- | --- |
-| Armory | Use the two weapon racks and two armor stands in Harrogath. Each gives an identified rare. Every affix rolls the best value in its tier, but the tier itself is random. |
-| Evil Urns | Each of the five urns releases six champions or a unique with five minions, with equal odds. Kill the whole pack for a Craft Infusion. You can open several urns at once. |
+| Armory | Two weapon racks and two armor stands each drop two identified rares. Each affix rolls the best value in its tier. From depth 50, bases are exceptional or elite. At 70 each item gets six affixes, at 90 only elite bases drop, at 110 at least two affixes are top tier, and at 130 every item is corrupted. |
+| Evil Urns | Each of the five urns releases six champions or a unique with five minions, with equal odds. Gear and potion tiers scale with depth. Kill the whole pack for a Craft Infusion. You can open several urns at once. |
 | Horadric Malus | Kill The Smith in the Barracks, then click his stand for 1–3 Puzzlepieces. Each can become a Puzzlebox: 0% at depth 5, 50% at 52 and 100% from 99. |
 | Treasure Fallen | Chase two or three runners past the towers. Each drops one item at half life and three on death. A one-shot drops all four. Look for runes, jewels, Puzzlepieces, Demonic Cubes and Craft Infusions. |
 | Imbue | Use the altar in the Pandemonium Fortress to turn one item into a rare with a random corruption. |
@@ -156,9 +161,15 @@ Place the item in the altar slot and click the check mark. Pick up the result **
 
 ### Boss drops
 
-The main boss drops 2–4 Worldstone Shards and 1–3 corrupted items, plus a 40% chance at a Talisman of Transmutation. Each item rolls separately: 75% rare and 25% unique before Magic Find and item level restrictions.
+The last boss pays out once for the whole fight. Each extra act boss adds two corrupted items, one of which rolls unique. Other items roll 75% rare and 25% unique before Magic Find. If no unique is eligible, the item rolls rare instead. Each room has one 40% chance at a Talisman of Transmutation.
 
-- **Uber Tristram:** The last of Mephisto, Diablo and Baal to die drops a Hellfire Torch and Black Soulstone. Kill the remaining minions to open the exit.
+| Boss portal | Corrupted items | Guaranteed unique rolls | Worldstone Shards |
+| --- | ---: | ---: | ---: |
+| Single | 1–2 | 0 | 2–4 |
+| Pair | 3–4 | 1 | 4–8 |
+| Trio | 5–6 | 2 | 6–12 |
+
+- **Uber Tristram:** The last of Mephisto, Diablo and Baal to die drops a Hellfire Torch and Black Soulstone. Nothing else drops. Kill the remaining minions to open the next Abyss portals. There’s no town portal.
 - **Lucion:** One identified, corrupted and desecrated amulet. It’s 75% rare or 25% high-tier unique.
 
 Magic Find doesn’t affect these extra drops:

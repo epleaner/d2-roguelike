@@ -8,17 +8,28 @@ struct UrnChampion {
 struct UrnChampionPack {
     int level = 0;
     std::array<UrnChampion, 6> members{};
+
+    UrnChampion* Find(int area, const UnitAny* unit) {
+        if (area == level)
+            for (auto& member : members)
+                if (member.unit == unit && member.id == unit->dwUnitId) return &member;
+        return nullptr;
+    }
 };
 std::array<UrnChampionPack, 5> urnChampionPacks{};
 
+// Native treasure rolls may precede or follow the pack's death callback.
+bool UrnPackMember(int level, const UnitAny* unit) {
+    for (auto& pack : urnChampionPacks)
+        if (pack.Find(level, unit)) return true;
+    return false;
+}
+
 bool ClaimClearedUrnPack(int level, const UnitAny* defender) {
     for (auto& pack : urnChampionPacks) {
-        if (pack.level != level) continue;
-        auto& members = pack.members;
-        const auto member = std::find_if(members.begin(), members.end(), [&](const UrnChampion& m) {
-            return m.unit == defender && m.id == defender->dwUnitId;
-        });
-        if (member == members.end()) continue;
+        auto* member = pack.Find(level, defender);
+        if (!member) continue;
+        const auto& members = pack.members;
         if (member->slain) return false;
         member->slain = true; // Commit before the drop constructor can re-enter.
         return std::all_of(members.begin(), members.end(), [](const UrnChampion& m) { return m.slain; });

@@ -219,7 +219,7 @@ void AppendDepthAffixes(UnitAny* item, wchar_t* out) {
         const unsigned legacyMask = charm ?
             RoguelikeDepthMagic::LegacyCharmMask(D2COMMON_GetUnitStat(
                 item, RoguelikeDepthMagic::kLegacyCharmStatId, 0)) : 0;
-        size_t length = 0;
+        size_t length = 0, insert = 0;
         unsigned depth = 0;
         bool depthLoaded = false;
         for (const auto& effect : RoguelikeDepthMagic::kEffects) {
@@ -233,21 +233,19 @@ void AppendDepthAffixes(UnitAny* item, wchar_t* out) {
                 if (length == capacity) return;
                 depth = ServerSpawns::TooltipRunDepth();
                 depthLoaded = true;
+                insert = RoguelikeDepthMagic::DepthAffixOffset(out, length, [](unsigned id) {
+                    const auto* tables = **Var_D2COMMON_sgptDataTable();
+                    return id < tables->dwItemStatCostRecs ?
+                        D2LANG_GetLocaleText(tables->pItemStatCostTxt[id].wDescStrPos) : nullptr;
+                });
             }
             wchar_t line[128];
             const wchar_t* format = L"\u00ffc3+%u%% to %ls (based on run depth)";
             const int lineLength = _snwprintf_s(line, _countof(line), _TRUNCATE,
                 format, RoguelikeDepthMagic::Bonus(effect, 1, depth), effect.tooltip);
             if (lineLength < 0 || wcsstr(out, line)) continue;
-            const bool separator = length && out[length - 1] != L'\n';
-            if (static_cast<size_t>(lineLength) + (separator ? 1 : 0) + 2 >
-                capacity - length) continue;
-            size_t end = length;
-            if (separator) out[end++] = L'\n';
-            wmemcpy(out + end, line, lineLength);
-            out[end + lineLength] = L'\n';
-            out[end + lineLength + 1] = 0;
-            length = end + lineLength + 1;
+            RoguelikeDepthMagic::InsertDepthAffix(
+                out, capacity, length, insert, line, lineLength);
         }
 }
 

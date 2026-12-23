@@ -30,11 +30,14 @@ bool ArmoryRollerReady(ArmoryRoller& roller, const sgptDataTable* records) {
 }
 
 int ArmoryChooseBase(const D2ItemDataTbl& bases, const sgptDataTable& records,
-    bool weapon, int level, int characterLevel, std::minstd_rand& random) {
+    bool weapon, int level, int characterLevel, int depth, std::minstd_rand& random) {
     const int first = weapon ? 0 : bases.nWeaponsTxtRecordCount;
     const int end = weapon ? bases.nWeaponsTxtRecordCount : first + bases.nArmorTxtRecordCount;
     int selected = -1, seen = 0;
     for (int i = first; i < end; ++i) {
+        const auto& base = bases.pItemsTxt[i];
+        if (depth >= 50 && base.dwcode != base.dwultracode &&
+            (depth >= 90 || base.dwcode != base.dwubercode)) continue;
         if (RewardBaseRowEligible(bases.pItemsTxt[i], level, characterLevel, false,
                 RoguelikeLoot::BaseKind::Equipment) && RewardQualityAllowed(&bases, &records, i, 6) &&
             std::uniform_int_distribution<int>(1, ++seen)(random) == 1) selected = i;
@@ -123,7 +126,21 @@ bool ArmoryApplyPerfectRow(const ArmoryRoller& roller, UnitAny* item, const Auto
     return true;
 }
 
-bool ArmoryMakeRare(const ArmoryRoller& roller, UnitAny* item, json* receipt) {
+// Only accept a native legal roll. Rank by affix level within its rare
+// prefix/suffix group, excluding single-tier groups from the guarantee.
+bool ArmoryTopTier(const D2MagicAffixDataTbl& table, const AutoMagicTxt& row, bool prefix) {
+    bool lower = false;
+    const auto* end = prefix ? table.pAutoMagic : table.pMagicPrefix;
+    for (auto* other = prefix ? table.pMagicPrefix : table.pMagicSuffix; other < end; ++other) {
+        if (other->dwGroup != row.dwGroup || !other->nRare || !other->wSpawnable ||
+            !other->bFrequency || other->wVersion != row.wVersion) continue;
+        if (other->dwLevel > row.dwLevel) return false;
+        if (other->dwLevel < row.dwLevel) lower = true;
+    }
+    return lower;
+}
+
+bool ArmoryMakeRare(const ArmoryRoller& roller, UnitAny* item, json* receipt, int depth = 0) {
     ItemData& data = *item->pItemData;
     data.dwQuality = 6;
     data.wRarePrefix = roller.name(item, 1);
@@ -137,10 +154,23 @@ bool ArmoryMakeRare(const ArmoryRoller& roller, UnitAny* item, json* receipt) {
             // Require spawnable, force a roll, do NOT assign properties here.
             // The native roller sees the stored slots as it checks groups,
             // rare/level/class/type restrictions and row frequencies.
-            const unsigned id = rollAffix(item, 1, 1, 0, prefix, 0, 0);
-            if (!id) break; // No further legal group on this side at this ilvl.
-            if (id > unsigned(roller.affixes->nMagicAffixTxtRecordCount)) return false;
-            const auto* row = roller.affixes->pMagicAffixTxt + id - 1;
+            // Reserve one slot on each side for a top tier. The native picker
+            // enforces type, level and exclusion groups before any stats mutate.
+            const bool top = depth >= 110 && i == 0;
+            unsigned id = 0;
+            const AutoMagicTxt* row = nullptr;
+            for (unsigned attempt = 0; attempt < 128; ++attempt) {
+                id = rollAffix(item, 1, 1, 0, prefix, 0, 0);
+                if (!id) break;
+                if (id > unsigned(roller.affixes->nMagicAffixTxtRecordCount)) return false;
+                row = roller.affixes->pMagicAffixTxt + id - 1;
+                if (!top || ArmoryTopTier(*roller.affixes, *row, prefix)) break;
+                row = nullptr;
+            }
+            if (!row) {
+                if (depth >= 70) return false;
+                break;
+            }
             if (!row->nRare || !row->wSpawnable || !row->bFrequency || row >= roller.affixes->pAutoMagic ||
                 (row >= roller.affixes->pMagicPrefix) != prefix) return false;
             slots[i] = WORD(id);
@@ -148,6 +178,7 @@ bool ArmoryMakeRare(const ArmoryRoller& roller, UnitAny* item, json* receipt) {
             if (receipt) {
                 auto& selected = (*receipt)["affixes"];
                 selected.push_back({{"id", id}, {"group", row->dwGroup}, {"prefix", prefix},
+                    {"top_tier", ArmoryTopTier(*roller.affixes, *row, prefix)},
                     {"slot", i}, {"name", std::string(row->szName, strnlen(row->szName, sizeof(row->szName)))}});
                 evidence = &selected.back();
             }
@@ -182,7 +213,7 @@ bool ArmoryGroundBaseMatches(void* game, UnitAny* item, const Drop& drop, int ba
 }
 
 bool DropArmoryRackItem(void* game, UnitAny* player, UnitAny* rack, bool weapon,
-    std::minstd_rand& random, json* receipt) {
+    int depth, std::minstd_rand& random, json* receipt) {
     const int level = ArmoryDropLevel(game, player, rack);
     if (!level) return false;
     const int characterLevel = MarketCharacterLevel();
@@ -192,7 +223,7 @@ bool DropArmoryRackItem(void* game, UnitAny* player, UnitAny* rack, bool weapon,
     Drop drop{};
     if (!RewardLevelsValid(level, characterLevel) || !RewardTables(bases, records) ||
         !ArmoryRollerReady(roller, records) || !ArmoryGroundTile(*rack->pObjectPath, drop.x, drop.y)) return false;
-    const int baseId = ArmoryChooseBase(*bases, *records, weapon, level, characterLevel, random);
+    const int baseId = ArmoryChooseBase(*bases, *records, weapon, level, characterLevel, depth, random);
     if (baseId < 0) return false;
     // Construct base, durability, automods and staffmods exactly once. Rolling
     // a stock rare first would require removing random affix stats intermingled
@@ -207,14 +238,21 @@ bool DropArmoryRackItem(void* game, UnitAny* player, UnitAny* rack, bool weapon,
     UnitAny* item = constructor(game, &drop, 1);
     if (!item) return false;
     json audit;
+    WssCorruptionSelection corruption{};
+    std::string error;
     if (!ArmoryGroundBaseMatches(game, item, drop, baseId, level) ||
-        !ArmoryMakeRare(roller, item, receipt ? &audit : nullptr) || item->pItemData->dwQuality != 6) {
+        !ArmoryMakeRare(roller, item, receipt ? &audit : nullptr, depth) ||
+        item->pItemData->dwQuality != 6 ||
+        (depth >= 130 && (!ApplyWssCorruption(game, item, random(), corruption, error) ||
+            D2COMMON_GetUnitStat(item, STAT_CORRUPTED, 0) != corruption.output.marker ||
+            D2COMMON_GetUnitStat(item, STAT_CORRUPTOR, 0) != corruption.output.corruptor))) {
         if (!RemoveRolledItem(game, player, item)) runError = "Armory rack item rollback could not be confirmed";
         return false;
     }
     D2COMMON_SetItemFlag(item, 0x2000, FALSE); // Not vendor stock.
     D2COMMON_SetItemFlag(item, ITEM_IDENTIFIED, TRUE);
     if (receipt) {
+        if (depth >= 130) audit["corruption"] = WssCorruptionJson(corruption);
         audit["item_id"] = item->dwUnitId;
         audit["base_id"] = item->dwTxtFileNo;
         audit["code"] = Code(bases->pItemsTxt[baseId]);

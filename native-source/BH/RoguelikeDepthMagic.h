@@ -117,6 +117,38 @@ Inscriptions ReadTome(ReadStat read) {
     return active;
 }
 
+// PD2 draws property lines bottom-up. Insert before the first status line
+// in the buffer so depth appears below statuses and above ordinary modifiers.
+template <typename Label>
+inline std::size_t DepthAffixOffset(const wchar_t* out, std::size_t length, Label label) {
+    // S14 ItemStatCost equipment markers: Corrupted, Desecrated, Mirrored.
+    for (unsigned id : {360u, 206u, 486u}) {
+        if (!length) break;
+        const wchar_t* marker = label(id);
+        if (!marker || !*marker) continue;
+        const wchar_t* found = std::wcsstr(out, marker);
+        if (!found || found >= out + length) continue;
+        while (found > out && found[-1] != L'\n') --found;
+        length = static_cast<std::size_t>(found - out);
+    }
+    return length;
+}
+
+inline void InsertDepthAffix(wchar_t* out, std::size_t capacity, std::size_t& length,
+        std::size_t& insert, const wchar_t* line, std::size_t count) {
+    const bool separator = insert && out[insert - 1] != L'\n';
+    const std::size_t added = count + separator + 1;
+    if (added >= capacity - length) return;
+    if (insert < length)
+        std::wmemmove(out + insert + added, out + insert, length - insert);
+    if (separator) out[insert++] = L'\n';
+    std::wmemcpy(out + insert, line, count);
+    insert += count;
+    out[insert++] = L'\n';
+    length += added;
+    out[length] = 0;
+}
+
 // This dedicated base has independent stat banks only at normal quality.
 constexpr bool TomeCode(const char* code) {
     return code && code[0] == 'r' && code[1] == 'm' &&
@@ -207,6 +239,18 @@ constexpr unsigned Bonus(const Effect& effect, unsigned count, unsigned depth,
 // mana at different rates, and each delta must be reversible independently.
 using DepthCoefficients = std::array<int, kEffects.size()>;
 using DepthValues = std::array<std::array<int, 2>, kEffects.size()>;
+
+// Publish only the five sheet stats from the server's shared zone list.
+// The client's native state packet may carry some, all, or none of them.
+inline constexpr std::array<unsigned, 5> kSheetStats{39, 41, 43, 45, 127};
+using SheetValues = std::array<int, kSheetStats.size()>;
+struct DepthSnapshot {
+    unsigned playerId;
+    int area;
+    unsigned depth;
+    SheetValues sheet;
+};
+
 constexpr std::array<int, 2> Bonuses(const Effect& effect, unsigned count, unsigned depth) {
     const auto primary = static_cast<int>(Bonus(effect, count, depth));
     const auto extra = effect.extraDivisor == effect.divisor ? primary :

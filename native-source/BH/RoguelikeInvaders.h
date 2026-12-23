@@ -16,17 +16,50 @@ inline constexpr StockClass nemeses[] = {
 // act2hireTraitorBoss: the hostile GU with TraitorBossConeJab and
 // TraitorBossStunSpear, not the aligned act2hire (338, Hireable).
 inline constexpr StockClass traitor{893, 47};
+
+// S14 Weapons/Armor exceptional and elite upgrades of the Invader MonStats2
+// components. The dual-wield artwork isn't permission to equip two weapons:
+// D2Common +1F980 restricts monster pairs to a separate class whitelist.
+struct HeroPiece { const char* code; std::uint8_t slot; };
+struct HeroKit {
+    int level, quality;
+    HeroPiece pieces[6];
+};
+constexpr bool IsHero(int monster) {
+    return monster >= 1183 && monster <= 1189;
+}
+constexpr HeroKit HeroGear(int monster, int depth) {
+    if (depth <= 50 || !IsHero(monster)) return {};
+    struct Bases { const char *weapon, *shield, *helm; };
+    constexpr Bases kits[][2] = {
+        {{"am6", nullptr, "ci1"}, {"amb", nullptr, "ci3"}}, // Amazon bow
+        {{"9lw", nullptr, "xhm"}, {"7lw", nullptr, "uhm"}}, // Assassin claws
+        {{"9bs", nullptr, "baa"}, {"7bs", nullptr, "baf"}}, // Barbarian sword
+        {{"9cl", "xsh", "dr8"}, {"7cl", "ush", "drd"}},     // Druid club + pelt
+        {{"9bw", "ne7", "xsk"}, {"7bw", "neg", "usk"}},     // Necromancer wand + head
+        {{"9fl", "pa8", "xrn"}, {"7fl", "pad", "urn"}},     // Paladin flail + shield
+        {{"8cs", nullptr, "xsk"}, {"6cs", nullptr, "usk"}}, // Sorceress staff
+    };
+    const bool elite = depth >= 90;
+    const auto& bases = kits[monster - 1183][elite];
+    return {depth < 99 ? depth : 99, depth < 70 ? 4 : 6, {
+        {bases.weapon, 4}, {bases.shield, 5}, {bases.helm, 1},
+        {elite ? "utp" : "xtp", 3}, {depth >= 110 ? "uhg" : nullptr, 10},
+        {depth >= 130 ? "uhb" : nullptr, 9},
+    }};
+}
+
 constexpr bool NecromancerMinion(int leader, unsigned child) {
     return leader == 1187 && (child == 1190 || child == 1191);
 }
 
 constexpr int FirstBP(int depth) {
     if (depth <= 50) return 0;
-    if (depth <= 100) return (depth - 50) * 100;
-    return depth < 120 ? 5000 + (depth - 100) * 250 : 10000;
+    if (depth <= 60) return (depth - 50) * 100;
+    return depth < 100 ? 1000 + (depth - 60) * 225 : 10000;
 }
 constexpr int SecondBP(int depth) {
-    return depth <= 120 ? 0 : depth < 160 ? (depth - 120) * 25 : 1000;
+    return depth < 100 ? 0 : depth < 139 ? (depth - 99) * 25 : 1000;
 }
 
 // Use only saved zone inputs, never the transient unit ID or game RNG.
@@ -38,7 +71,7 @@ constexpr std::uint32_t Mix(std::uint32_t x) {
     return x ^ (x >> 16);
 }
 struct Plan {
-    StockClass nemesis;
+    StockClass nemesis, secondNemesis;
     int hunters, mercenaries;
 };
 constexpr Plan Roll(int depth, unsigned playerClass, int area, int monster, int density) {
@@ -48,7 +81,9 @@ constexpr Plan Roll(int depth, unsigned playerClass, int area, int monster, int 
     const int first = Mix(seed) % 10000;
     const int second = Mix(seed ^ 0x85ebca6bu) % 10000;
     const bool squad = depth >= 80 && Mix(seed ^ 0xc2b2ae35u) % 10000 < 1000;
-    return {nemeses[playerClass], (first < FirstBP(depth)) + (second < SecondBP(depth)),
-        squad ? 2 : 0};
+    const bool two = second < SecondBP(depth);
+    const auto other = two ? nemeses[Mix(seed ^ 0x27d4eb2du) %
+        (sizeof(nemeses) / sizeof(*nemeses))] : StockClass{};
+    return {nemeses[playerClass], other, (first < FirstBP(depth)) + two, squad ? 2 : 0};
 }
 }

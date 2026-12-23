@@ -35,6 +35,15 @@ struct HitPoints {
     int maximumRaw;
 };
 
+// Invaders inherit Normal's low base life (even less than a common Zombie).
+// Give them a champion-sized floor before applying the usual depth bonuses.
+constexpr void RaiseHeroLife(HitPoints& life, int level) noexcept {
+    const int floor = level * level * kHitPointUnit;
+    if (life.maximumRaw >= floor) return;
+    life.currentRaw = static_cast<int>((std::int64_t(life.currentRaw) * floor) / life.maximumRaw);
+    life.maximumRaw = floor;
+}
+
 constexpr bool ScaleHitPoints(int nativeLevel, int zoneLevel,
     int currentRaw, int maximumRaw, HitPoints& scaled) noexcept {
     if (nativeLevel < 1 || nativeLevel > 65535 || zoneLevel < 1 ||

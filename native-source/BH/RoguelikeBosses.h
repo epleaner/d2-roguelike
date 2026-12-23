@@ -52,31 +52,53 @@ constexpr std::array<int, 3> EncounterClasses(int classId) noexcept {
     }
 }
 
-// Stable route values. Only ordinary S14 act finales may be combined.
-enum class Formation : std::uint8_t { Standard = 0, AndarielBaal = 1, ThreeDiablos = 2 };
+// The root stays in the normal boss slot for arena selection and rewards.
+struct Formation {
+    int second = -1, third = -1;
+    constexpr unsigned Extras() const noexcept { return third >= 0 ? 2 : second >= 0 ? 1 : 0; }
+};
+inline constexpr std::array<int, 5> kFinales{156, 211, 242, 243, 544};
 constexpr unsigned FinaleBit(int classId) noexcept {
-    return classId == 156 ? 1u : classId == 544 ? 2u : classId == 243 ? 4u : 0u;
+    for (unsigned i = 0; i < kFinales.size(); ++i)
+        if (classId == kFinales[i]) return 1u << i;
+    return 0;
 }
+constexpr const wchar_t* FinaleName(int classId) noexcept {
+    switch (classId) {
+    case 156: return L"Andariel";
+    case 211: return L"Duriel";
+    case 242: return L"Mephisto";
+    case 243: return L"Diablo";
+    case 544: return L"Baal";
+    default: return nullptr;
+    }
+}
+constexpr int kPairDepth = 60;
+constexpr int kTrioDepth = 80;
 constexpr bool ValidFormation(Formation formation, int absoluteDepth, int root,
     int superuniqueId) noexcept {
-    if (formation == Formation::Standard) return true;
-    if (superuniqueId != -1) return false;
-    return (formation == Formation::AndarielBaal && absoluteDepth >= 80 && root == 156) ||
-        (formation == Formation::ThreeDiablos && absoluteDepth >= 100 && root == 243);
+    if (!formation.Extras()) return true;
+    return superuniqueId == -1 && FinaleBit(root) && FinaleBit(formation.second) &&
+        absoluteDepth >= kPairDepth && (formation.third == -1 ||
+            (absoluteDepth >= kTrioDepth && FinaleBit(formation.third)));
 }
-constexpr Formation RollFormation(int absoluteDepth, int root, unsigned eligible,
-    unsigned ticket) noexcept {
-    // Separate tickets out of 100; never substitute for an event encounter.
-    if (IsUberEncounterRoot(root) || root == kLucion) return Formation::Standard;
-    if (ticket < 8 && absoluteDepth >= 80 && (eligible & 3u) == 3u)
-        return Formation::AndarielBaal;
-    if (ticket >= 8 && ticket < 11 && absoluteDepth >= 100 && (eligible & 4u))
-        return Formation::ThreeDiablos;
-    return Formation::Standard;
+template<class Random>
+std::array<int, 3> RollFormation(int depth, int root, unsigned eligible,
+    unsigned ticket, Random& random) {
+    std::array<int, 3> roster{root, -1, -1};
+    if (depth < kPairDepth || !eligible || IsUberEncounterRoot(root) || root == kLucion ||
+        ticket >= (depth >= kTrioDepth ? 11u : 8u)) return roster;
+    std::array<int, 5> pool{};
+    unsigned count = 0;
+    for (int id : kFinales)
+        if (eligible & FinaleBit(id)) pool[count++] = id;
+    // Independent picks with replacement: repeats are distinct server units.
+    for (unsigned i = 0; i < (ticket < 8 ? 2u : 3u); ++i)
+        roster[i] = pool[random() % count];
+    return roster;
 }
 constexpr std::array<int, 3> Roster(int root, Formation formation) noexcept {
-    if (formation == Formation::AndarielBaal) return {156, 544, -1};
-    if (formation == Formation::ThreeDiablos) return {243, 243, 243};
+    if (formation.Extras()) return {root, formation.second, formation.third};
     return EncounterClasses(root);
 }
 
@@ -100,14 +122,8 @@ struct BossDefeats {
         ids[index] = id;
         return true;
     }
-    bool NextWave(Formation formation) const noexcept {
-        const unsigned count = Spawned();
-        return formation == Formation::ThreeDiablos && count && count < 3 &&
-            defeated == (1u << count) - 1;
-    }
-    bool Complete(Formation formation = Formation::Standard) const noexcept {
-        const unsigned required = formation == Formation::ThreeDiablos ? 3u :
-            formation == Formation::AndarielBaal ? 2u : Spawned();
+    bool Complete(Formation formation = {}) const noexcept {
+        const unsigned required = formation.Extras() ? formation.Extras() + 1 : Spawned();
         return required && Spawned() == required && defeated == (1u << required) - 1;
     }
 };
@@ -170,7 +186,6 @@ constexpr const char* LucionUniqueAmulet(unsigned ticket, int itemLevel) noexcep
 constexpr bool SuppressNativeEventReward(int classId, std::string_view code,
     int quality) noexcept {
     switch (classId) {
-    case kUberTristram: return code == "dcho" || (code == "cm2" && quality == 7);
     case kDiabloClone: return code == "cm1" && quality == 7;
     case kRathmaAndMendeln: return code == "cwss";
     case 706: case 707: case 708: return code == "dhn" || code == "bey" || code == "mbr";
