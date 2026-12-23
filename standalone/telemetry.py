@@ -177,21 +177,6 @@ class Decisions:
                 files.append(path)
         return files
 
-    def preview(self, *, share=True):
-        if share and self.enabled():
-            with self.lock(self.root):
-                files = self._closed_files()
-                if files is None:
-                    return 'Preview unavailable', b'Close the game to preview queued decisions.'
-                for path in files:
-                    events = decode(path)
-                    if events and self.enabled():
-                        return 'Queued batch', payload(events[:BATCH])
-        example = dict(run='0123456789abcdef0123456789abcdef', seq=2, version='v1', cls=1,
-                       event='offer', detail=0, depth=2, pos=1, area=42, zone=0, reward=0,
-                       quality=1, monster=6, mods=[1, 0, 0])
-        return 'Example only', payload([example])
-
     @contextmanager
     def launching(self, version, *, share=True):
         # Invalidate an earlier exit worker even if this launch is unrecorded.

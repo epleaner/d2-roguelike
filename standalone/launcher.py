@@ -8,7 +8,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from standalone import install, launcher_update, releases, telemetry
+from standalone import install, launcher_update, releases
 
 _TITLE = "The Abyss"
 
@@ -78,16 +78,13 @@ class Launcher(tk.Tk):
         style.map("Sharing.TCheckbutton", background=[("active", base)],
                   foreground=[("disabled", "#bbb1a9")])
         self.sharing = tk.BooleanVar(value=install.decisions.initialize())
-        self.sharing_label = tk.StringVar()
-        self._sharing_label()
         sharing_row = tk.Frame(self, bg=base, padx=32)
         sharing_row.pack(fill="x", pady=(0, 18))
-        switch = ttk.Checkbutton(sharing_row, variable=self.sharing, textvariable=self.sharing_label,
+        switch = ttk.Checkbutton(sharing_row, variable=self.sharing, text="Anonymous telemetry",
                                  command=self._toggle_sharing, style="Sharing.TCheckbutton")
         switch.pack(anchor="w")
-        tk.Label(sharing_row, text="When sharing is on, the launcher uploads anonymous gameplay "
-                 "decisions after the game closes to help balance The Abyss. Reports are private "
-                 "and kept for 30 days. Sharing is optional.", font=body, bg=base, fg=ivory,
+        tk.Label(sharing_row, text="Collects anonymous gameplay telemetry to help balance The Abyss.",
+                 font=body, bg=base, fg=ivory,
                  wraplength=width - 64, justify="left").pack(anchor="w", pady=(4, 0))
         buttons = tk.Frame(self, bg=base, padx=32)
         buttons.pack(fill="x", pady=(0, 16))
@@ -100,9 +97,6 @@ class Launcher(tk.Tk):
             self.controls += (wine_button,)
             self.status.set("Play in Wine maximizes the game after the intro, with sound enabled.")
         ttk.Button(buttons, text="Licenses", command=self.show_licenses).pack(side="left")
-        self.privacy = ttk.Button(buttons, text="Privacy & preview", command=self.show_privacy)
-        self.privacy.pack(side="left", padx=(10, 0))
-        self.controls += (self.privacy,)
         self.configure(bg=base)
         self.status_label = tk.Label(self, textvariable=self.status, font=body, bg=base, fg="#e6daca",
                                      anchor="w", justify="left", wraplength=width - 64, padx=32)
@@ -190,74 +184,14 @@ class Launcher(tk.Tk):
         else:
             self.destroy()
 
-    def _sharing_label(self):
-        self.sharing_label.set("Share gameplay decisions: " + ("On" if self.sharing.get() else "Off"))
-
     def _toggle_sharing(self):
         try:
             install.decisions.configure(self.sharing.get())
         except (OSError, RuntimeError, ValueError):
             self.sharing.set(False)
-            messagebox.showerror("Privacy", "Sharing is off for this session. Could not save the "
+            messagebox.showerror("Anonymous telemetry", "Telemetry is off for this session. Could not save the "
                                  "setting or clear all queued data. Close other launchers and "
-                                 "check folder permissions before restarting.", parent=self.grab_current() or self)
-        self._sharing_label()
-
-    def show_privacy(self):
-        store = install.decisions
-        window = tk.Toplevel(self)
-        window.title("Optional gameplay data")
-        base, ivory = "#100f10", "#fff5e3"
-        window.configure(bg=base)
-        window.transient(self)
-        window.grab_set()
-        window.columnconfigure(0, weight=1)
-        window.rowconfigure(3, weight=1)
-        description = (
-            "Sharing is on by default for this Windows account. You can play with it off. "
-            "Each run or resume starts a new anonymous segment with a random ID. "
-            "We record the order of events, mod version, class, floor, area, portal positions, "
-            "monsters, modifiers, rewards, rerolls, choices, clears, bosses, deaths, exits, "
-            "purchases and Tome picks. No names, saves, paths or chat.\n\n"
-            f"After the game closes, the launcher uploads batches to {telemetry.HOST}. "
-            "The network provider sees your IP address. Reports are private. Events expire "
-            "after 30 days. Unsent events may retry after later games and expire after seven "
-            "days when the launcher next checks. Turning sharing off clears the queue, "
-            "but cannot recall data already sent.")
-        tk.Label(window, text=description, wraplength=590, justify="left", bg=base, fg=ivory,
-                 font=("Segoe UI", -14)).grid(
-            row=0, column=0, sticky="ew", padx=18, pady=14)
-        label = tk.Label(window, bg=base, fg=ivory, font=("Segoe UI", -14, "bold"))
-        label.grid(row=2, column=0, sticky="w", padx=18)
-        text = tk.Text(window, wrap="word", height=9, width=70, bg="#201e1f", fg=ivory,
-                       padx=8, pady=8, highlightthickness=0)
-        text.grid(row=3, column=0, sticky="nsew", padx=(18, 0), pady=8)
-        scroll = ttk.Scrollbar(window, command=text.yview)
-        scroll.grid(row=3, column=1, sticky="ns", padx=(0, 18), pady=8)
-        text.configure(yscrollcommand=scroll.set)
-
-        def refresh():
-            try:
-                heading, body = store.preview(share=self.sharing.get())
-                value = body.decode("ascii")
-            except (OSError, RuntimeError, ValueError):
-                heading, value = "Preview unavailable", "Try again after closing the game."
-            label.configure(text=heading)
-            text.configure(state="normal")
-            text.delete("1.0", "end")
-            text.insert("end", value)
-            text.configure(state="disabled")
-
-        def toggle():
-            self._toggle_sharing()
-            refresh()
-
-        ttk.Checkbutton(window, variable=self.sharing, command=toggle,
-                        textvariable=self.sharing_label, style="Sharing.TCheckbutton").grid(
-                            row=1, column=0, sticky="w", padx=18, pady=(0, 14))
-        ttk.Button(window, text="Done", command=window.destroy).grid(
-            row=4, column=0, sticky="e", padx=18, pady=(0, 12))
-        refresh()
+                                 "check folder permissions before restarting.", parent=self)
 
     def show_licenses(self):
         directory = Path(__file__).resolve().parent / "licenses"
