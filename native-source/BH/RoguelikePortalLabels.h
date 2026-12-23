@@ -25,8 +25,9 @@ struct Request {
     RoguelikeLoot::RewardFocus focus = RoguelikeLoot::RewardFocus::Equipment;
     unsigned rewardBonusBP = 0;
     const wchar_t* forgeOutcome = nullptr;
-    bool clone = false;
+    bool twin = false;
     const wchar_t* company = nullptr;
+    const wchar_t* reinforcement = nullptr;
 };
 
 struct StatEffect {
@@ -337,9 +338,11 @@ inline bool Format(const Request& request, wchar_t* output,
     }
     if (!AppendColor(output, capacity, length, monsterColor) ||
         !AppendMonsterName(output, capacity, length, request) ||
-        (request.clone && !AppendText(output, capacity, length, L"\u00ffc5, clone")) ||
+        (request.twin && !AppendText(output, capacity, length, L"\u00ffc5, Twin")) ||
         (request.company && (!AppendText(output, capacity, length, L"\u00ffc4, ") ||
             !AppendText(output, capacity, length, request.company))) ||
+        (request.reinforcement && (!AppendText(output, capacity, length, L", ") ||
+            !AppendText(output, capacity, length, request.reinforcement))) ||
         !AppendColor(output, capacity, length, L'0')) return fail();
     return true;
 }

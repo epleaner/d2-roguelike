@@ -25,7 +25,7 @@ SOURCE_FILES = (
     "scripts/prepare_roguelike_artwork.py", "scripts/portal_art/main.go", "scripts/portal_art/main_test.go",
     "scripts/portal_art/go.mod", "scripts/portal_art/go.sum", "scripts/portal_art/LICENSE",
     "scripts/mod_strings.py", "standalone/install.py", "standalone/launcher.py",
-    "standalone/launcher_update.py",
+    "standalone/launcher_update.py", "standalone/telemetry.py",
     "standalone/mod_data_plan.py", "standalone/map_recipes.py", "standalone/ds1_reconstruct.py",
     "standalone/title_art.py", "standalone/tome_art.py", "standalone/releases.py",
     "standalone/release_signature.py", "standalone/requirements.txt", "standalone/licenses/Signature.txt",

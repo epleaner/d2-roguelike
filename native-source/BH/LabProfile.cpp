@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 #include <wincrypt.h>
+#include "AbyssTelemetry.h"
 #include <string>
 
 #pragma comment(lib, "advapi32.lib")
@@ -183,6 +184,7 @@ namespace LabProfile {
                 return false;
             }
         }
+        AbyssTelemetry::StartWriter();
         return true;
     }
 

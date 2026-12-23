@@ -538,7 +538,10 @@ bool ValidEncounterRoster(const ServerMonsters::Request& request) {
     if (request.encounterLevel < 1 || request.encounterLevel > 99 || roster.empty()) return false;
     const auto& leader = roster.front();
     if (request.fortifiedPack) {
-        if (request.bossEncounter || request.planned || request.urnPack || roster.size() != 2) return false;
+        if (request.bossEncounter || request.planned || request.urnPack) return false;
+        if (roster.size() == 1)
+            return leader.superuniqueId == -1 && leader.rank == Rank::Champion && leader.count == 1;
+        if (roster.size() != 2) return false;
         const auto& escort = roster[1];
         return leader.superuniqueId == -1 && leader.rank == Rank::Unique && leader.count == 1 &&
             escort.superuniqueId == -1 && escort.classId == leader.classId && escort.count == 1 &&

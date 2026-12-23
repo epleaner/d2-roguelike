@@ -16,6 +16,7 @@ from urllib.error import URLError
 
 from standalone import mod_data_plan, release_signature, releases
 from standalone.releases import Package
+from standalone.telemetry import Decisions
 
 
 _IMAGES = {
@@ -465,6 +466,9 @@ def _lock(meta: Path):
                 fcntl.flock(stream, fcntl.LOCK_UN)
 
 
+decisions = Decisions(lock=_lock, game_paths=lambda: _game_process_paths())
+
+
 def _journal(meta: Path) -> tuple[Path, list[dict]]:
     pending = _load_json(meta / _PENDING)
     if (set(pending) != {"schema_version", "transaction", "entries"} or
@@ -714,7 +718,7 @@ def _maximize_wine_game(process: subprocess.Popen) -> None:
         time.sleep(0.2)
 
 
-def launch(folder: Path, *, wine: bool = False) -> int:
+def launch(folder: Path, *, wine: bool = False, share: bool = False) -> int:
     """Start the installed game; the player chooses Single Player."""
     folder = _selected_root(folder)
     if not (folder / _METADATA / _RECEIPT).is_file():
@@ -733,14 +737,17 @@ def launch(folder: Path, *, wine: bool = False) -> int:
         if wine:
             _prepare_wine_game()
         display = "-w" if wine else "-3dfx"
-        process = subprocess.Popen([str(project / "Game.exe"), display, "-direct", "-txt"],
-                                   cwd=project, close_fds=True)
+        with decisions.launching(state["version"], share=share) as options:
+            process = subprocess.Popen([str(project / "Game.exe"), display, "-direct", "-txt"],
+                                       cwd=project, close_fds=True, **options)
+        if share and decisions.enabled():
+            decisions.after_exit(process)
     if wine:
         _maximize_wine_game(process)
     return process.pid
 
 
-def play(folder: Path, *, wine: bool = False) -> tuple[int, bool]:
+def play(folder: Path, *, wine: bool = False, share: bool = False) -> tuple[int, bool]:
     """Recover, update and launch; preserve offline play for an existing install."""
     recover(folder)
     state = inspect(folder)
@@ -749,6 +756,6 @@ def play(folder: Path, *, wine: bool = False) -> tuple[int, bool]:
     except (URLError, TimeoutError, ConnectionError):
         if not state.get("installed"):
             raise
-        return launch(folder, wine=wine), False
+        return launch(folder, wine=wine, share=share), False
     install(folder, package)
-    return launch(folder, wine=wine), True
+    return launch(folder, wine=wine, share=share), True

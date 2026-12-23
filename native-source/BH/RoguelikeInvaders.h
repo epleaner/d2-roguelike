@@ -61,7 +61,7 @@ constexpr int SkillRank(int depth) {
 // D2Common +1F980 restricts monster pairs to a separate class whitelist.
 struct HeroKit {
     int level, quality;
-    HeroPiece pieces[7]; // Optional shield for one-handed clones.
+    HeroPiece pieces[7]; // Optional shield for one-handed twins.
 };
 constexpr bool IsHero(int monster) {
     return monster >= 1183 && monster <= 1189;
@@ -190,6 +190,17 @@ struct Plan {
     StockClass nemesis, secondNemesis;
     int hunters, mercenaries;
     const Company* company;
+    const Company* reinforcement = nullptr;
+
+    constexpr int ReinforcementCount() const { return reinforcement ? mercenaries / 2 : 0; }
+    constexpr void SetSquad(int count, std::uint32_t seed, int selection = -1) {
+        mercenaries = count;
+        const bool mixed = selection == 5 || (selection < 0 && (Mix(seed ^ 0xb87adc31u) & 1));
+        const unsigned lead = selection >= 0 && selection < 5 ? unsigned(selection) : Mix(seed ^ 0xa597bc71u) % 5;
+        company = count ? &companies[lead] : nullptr;
+        reinforcement = count >= 2 && mixed ?
+            &companies[(lead + 1 + Mix(seed ^ 0x2bf4af17u) % 4) % 5] : nullptr;
+    }
 };
 constexpr Plan Roll(int depth, unsigned playerClass, int area, int monster, int density) {
     if (depth <= 50 || playerClass >= sizeof(nemeses) / sizeof(*nemeses)) return {};
@@ -201,8 +212,8 @@ constexpr Plan Roll(int depth, unsigned playerClass, int area, int monster, int 
     const bool two = second < SecondBP(depth);
     const auto other = two ? nemeses[Mix(seed ^ 0x27d4eb2du) %
         (sizeof(nemeses) / sizeof(*nemeses))] : StockClass{};
-    const auto* company = squad ? &companies[Mix(seed ^ 0xa597bc71u) % 5] : nullptr;
-    return {nemeses[playerClass], other, (first < FirstBP(depth)) + two,
-        squad ? SquadSize(depth) : 0, company};
+    Plan plan{nemeses[playerClass], other, (first < FirstBP(depth)) + two, 0, nullptr};
+    if (squad) plan.SetSquad(SquadSize(depth), seed);
+    return plan;
 }
 }

@@ -11,6 +11,7 @@
 #include "RoguelikePortalLabels.h"
 #include "RoguelikeProgression.h"
 #include "RoguelikeMonsterScaling.h"
+#include "AbyssTelemetry.h"
 #include "RoguelikeInvaders.h"
 #include "RoguelikeAura.h"
 #include "RoguelikeBosses.h"
@@ -156,6 +157,7 @@ struct Pending {
         int lootScaleBP = 0;
         bool legacySummit = false; // Only an existing optional-event route may retain the old Summit.
         int absoluteDepth = 0;
+        json encounter;
     };
     std::optional<Zone> zoneJob;
     int offerIndex = -1;
@@ -279,6 +281,7 @@ struct ZoneSlot {
     bool bossRewardsPaid = false;
     int lootScaleBP = 0;
     json fortifiedPack; // Server identities at construction, not snapshot state.
+    json encounter;
     bool replayCombat = false, killedHostile = false;
     json invaders;
     json bossRewards;
@@ -1180,7 +1183,12 @@ __declspec(naked) void GheedCopyHook() {
 }
 void __stdcall CommitGheedPurchase(UnitAny* stock) {
     const int area = runStage.load(std::memory_order_acquire);
-    if (MarketActive(area)) gheedQuotes.Consume(stock->dwUnitId, zoneSlots[area].gheedSold);
+    if (MarketActive(area)) {
+        const int slot = gheedQuotes.Find(stock->dwUnitId);
+        // Successful placement, not a quote or an attempted transaction.
+        AbyssTelemetry::Outcome(AbyssTelemetry::MarketBuy, slot + 1);
+        gheedQuotes.Consume(stock->dwUnitId, zoneSlots[area].gheedSold);
+    }
 }
 // BEC6D is reached only after placement succeeds. [esp+10h] is the
 // original offer, still alive before PD2's +385220 removal callback.
@@ -4548,7 +4556,7 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
         entry["deferred_censuses"] = zoneSlots[cave].pendingCensuses;
         entry["magic_find"] = rolled ? json(zoneSlots[cave].magicFind) : json(nullptr);
         entry["run_level"] = rolled && zoneSlots[cave].depth ?
-            json(zoneSlots[cave].testOnly ? zoneSlots[cave].depth : zoneSlots[cave].absoluteDepth) : json(nullptr);
+            json(zoneSlots[cave].absoluteDepth) : json(nullptr);
         if (rolled) entry["zone_kind"] = static_cast<int>(zoneSlots[cave].kind);
         json monsterClasses = json::array();
         if (rolled)
@@ -6640,7 +6648,7 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
     const int absoluteDepth = zone.absoluteDepth ? zone.absoluteDepth : zone.depth;
     if (zone.kind != Pending::ZoneKind::Forge && absoluteDepth > 0 &&
         wcscmp(baseline.wszLevelName, L"The Abyss") == 0)
-        swprintf_s(replacement.wszLevelName, L"The Abyss - Level %d", zone.testOnly ? zone.depth : absoluteDepth);
+        swprintf_s(replacement.wszLevelName, L"The Abyss - Level %d", absoluteDepth);
     if (startedWrite) *startedWrite = true;
     if (!reuse) slot.original = row;
     const LevelsTxt& previous = reuse ? slot.configuredRow : slot.original;
@@ -6699,6 +6707,9 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
     slot.absoluteDepth = absoluteDepth;
     slot.densityBaseline = zone.densityBaseline;
     slot.testOnly = zone.testOnly;
+    slot.encounter = zone.encounter;
+    slot.invaders = nullptr;
+    slot.fortifiedPack = nullptr;
     slot.legacySummit = zone.legacySummit;
     slot.merchantRoleOverride = zone.merchantRoleOverride;
     slot.merchantRoleClasses = zone.merchantRoleClasses;
@@ -6752,7 +6763,7 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
         {"density", zone.density}, {"region_density", *reinterpret_cast<DWORD*>(region + 0x2B8)},
         {"density_baseline", baselineDensity},
         {"natural_level_hook", ordinary}, {"hp_scaling", "proportional_level_ratio"},
-        {"magic_find", zone.magicFind}, {"run_level", absoluteDepth ? json(zone.testOnly ? zone.depth : absoluteDepth) : json(nullptr)},
+        {"magic_find", zone.magicFind}, {"run_level", absoluteDepth ? json(absoluteDepth) : json(nullptr)},
         {"zone_kind", static_cast<int>(zone.kind)},
         {"reward_focus", static_cast<int>(zone.reward)},
         {"zone_affixes", zone.depth ? ZoneAffixReceipt(zone.affixes) : json(nullptr)}};
@@ -7878,6 +7889,25 @@ struct PortalSuperUniqueNameRow {
 #pragma pack(pop)
 static_assert(sizeof(PortalSuperUniqueNameRow) == 0x34,
     "pinned S13 portal superunique row");
+// The same plan drives the portal label and the server constructors.
+RoguelikeInvaders::Plan EncounterPlan(int depth, unsigned player, int area,
+    int monster, int density, const json& overrides) {
+    using namespace RoguelikeInvaders;
+    auto plan = Roll(depth, player, area, monster, density);
+    if (overrides.is_null()) return plan;
+    const auto seed = Mix(depth) ^ Mix((unsigned(area) << 16) | unsigned(monster)) ^
+        Mix(unsigned(density) + 0x9e3779b9u);
+    if (overrides.contains("hunters")) {
+        plan.hunters = overrides["hunters"].get<int>();
+        if (overrides.contains("first")) plan.nemesis = nemeses[overrides["first"].get<int>()];
+        if (plan.hunters == 2)
+            plan.secondNemesis = nemeses[overrides.value("second", int(Mix(seed ^ 0x27d4eb2du) % 7))];
+    }
+    if (overrides.contains("mercenaries")) {
+        plan.SetSquad(overrides["mercenaries"].get<int>(), seed, overrides.value("company", -1));
+    }
+    return plan;
+}
 const wchar_t* PortalBossName(const Pending::Zone& zone) {
     if (zone.bossSuperuniqueId < 0) return nullptr;
     sgptDataTable* table = Tables();
@@ -8006,10 +8036,11 @@ bool FormatChoiceName(wchar_t (&text)[2048], const wchar_t* monsterName,
     } else {
         request.kind = RoguelikePortalLabels::Kind::Monster;
         if (runPlayer) {
-            const auto plan = RoguelikeInvaders::Roll(zone.absoluteDepth,
-                runPlayer->dwTxtFileNo, target, zone.classId, zone.density);
-            request.clone = plan.hunters != 0;
+            const auto plan = EncounterPlan(zone.absoluteDepth,
+                runPlayer->dwTxtFileNo, target, zone.classId, zone.density, zone.encounter);
+            request.twin = plan.hunters != 0;
             request.company = plan.company ? plan.company->name : nullptr;
+            request.reinforcement = plan.reinforcement ? plan.reinforcement->name : nullptr;
         }
         request.mapTiles = AuthoredMapTiles(table, target);
         request.quality = zone.affixes.quality;
@@ -8405,7 +8436,7 @@ json CreateTrigger(void* game, UnitAny* player, const Pending& request,
         {"zone_kind", static_cast<int>(roll.kind)},
         {"reward_focus", static_cast<int>(roll.reward)},
         {"x", x}, {"y", y}, {"destinations_fresh", untouched},
-        {"run_level", roll.depth ? json(!roll.testOnly && roll.absoluteDepth ? roll.absoluteDepth : roll.depth) : json(nullptr)},
+        {"run_level", roll.depth ? json(roll.absoluteDepth ? roll.absoluteDepth : roll.depth) : json(nullptr)},
         {"zone_affixes", roll.depth ? ZoneAffixReceipt(roll.affixes) : json(nullptr)},
         {"monster_level", roll.monsterLevel}, {"density", roll.density},
         {"magic_find", roll.magicFind}};
@@ -8838,15 +8869,17 @@ bool DeferArrivalCensus(int level) {
 }
 // Use the first two supplemental slots before adding any bodies over the floor.
 unsigned PlanArenaFill(ServerMonsters::Request& pack, int absoluteDepth, int classId,
-    unsigned livingHostiles, unsigned requiredHostiles) {
+    unsigned livingHostiles, unsigned requiredHostiles,
+    std::optional<bool> leader, std::optional<bool> escort) {
     const unsigned missing = RoguelikeProgression::MissingMobPackMembers(livingHostiles, requiredHostiles);
-    if (absoluteDepth < 40) return missing;
+    const bool fortified = leader.value_or(absoluteDepth >= 40);
+    const bool champion = escort.value_or(fortified && absoluteDepth >= 60);
+    if (!fortified && !champion) return missing;
     using Rank = ServerMonsters::Rank;
     pack.fortifiedPack = true;
-    pack.enemies.reserve(2);
-    pack.enemies.push_back({classId, -1, Rank::Unique, 1});
-    pack.enemies.push_back({classId, -1, absoluteDepth >= 60 ? Rank::Champion : Rank::Normal, 1});
-    return (std::max)(missing, 2u);
+    if (fortified) pack.enemies.push_back({classId, -1, Rank::Unique, 1});
+    pack.enemies.push_back({classId, -1, champion ? Rank::Champion : Rank::Normal, 1});
+    return (std::max)(missing, static_cast<unsigned>(pack.enemies.size()));
 }
 json EnsureArenaEncounter(void* game, UnitAny* player, int level,
     const std::array<int, 4>& monsterClasses, unsigned monsterClassCount,
@@ -8888,8 +8921,12 @@ json EnsureArenaEncounter(void* game, UnitAny* player, int level,
         }
     }
     ServerMonsters::Request pack;
+    auto option = [&](const char* key) -> std::optional<bool> {
+        if (ordinary && ordinary->encounter.contains(key)) return ordinary->encounter[key].get<bool>();
+        return std::nullopt;
+    };
     const unsigned toSpawn = PlanArenaFill(pack, ordinary ? ordinary->absoluteDepth : 0,
-        monsterClasses[0], livingHostiles, requiredHostiles);
+        monsterClasses[0], livingHostiles, requiredHostiles, option("fortified"), option("champion"));
     if (!toSpawn)
         return {{"ok", true}, {"status", "natural_population"},
             {"living_hostiles", livingHostiles}};
@@ -8904,10 +8941,10 @@ json EnsureArenaEncounter(void* game, UnitAny* player, int level,
         for (auto& enemy : pack.enemies) enemy.classId = seedClasses[0];
         json spawned = ServerMonsters::Execute(game, player, pack);
         if (!spawned.value("ok", false) || !spawned.value("group_observation_complete", false) ||
-            spawned.value("spawned_count", 0u) != 2 || !runError.empty())
+            spawned.value("spawned_count", 0u) != pack.enemies.size() || !runError.empty())
             return {{"ok", false}, {"status", "fortified_pack_failed"}, {"detail", std::move(spawned)}};
         ordinary->fortifiedPack = std::move(spawned["enemies"]);
-        seeded = 2;
+        seeded = static_cast<unsigned>(pack.enemies.size());
     }
     if (seeded < toSpawn) {
         pack.fortifiedPack = false;
@@ -8957,6 +8994,7 @@ json CompleteStarterEncounter(void* game, UnitAny* player) {
     if (runCleared[20] || !runPopulationReady[20] ||
         !PortalArea(player, 20) || runEncounters[20])
         return {{"ok", true}, {"status", "awaiting_native_population"}};
+    AbyssTelemetry::Arrive(20);
     sgptDataTable* table = *p_D2COMMON_sgptDataTable;
     if (!table || !table->pLevelsTxt || table->dwLevelsRecs <= 20 ||
         table->pLevelsTxt[20].wLevelNo != 20 ||
@@ -9044,7 +9082,7 @@ json SpawnBossEncounter(void* game, UnitAny* player, int level, const ZoneSlot& 
         !RoguelikeBosses::ValidFormation(formation, zone.absoluteDepth, boss, zone.bossSuperuniqueId))
         return Failure("invalid procedural boss roster");
     const auto roster = RoguelikeBosses::Roster(boss, formation);
-    if (formation.Extras()) {
+    if (formation.Extras() && !zone.testOnly) {
         const auto* table = Tables();
         const int playerLevel = MarketCharacterLevel();
         for (const int id : roster) {
@@ -9451,6 +9489,7 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
     }
     runEncounters[level] = 2;
     runCleared[level] = true; // Entry progress, never a kill-certified bonus level.
+    if (!runResume.active) AbyssTelemetry::Outcome(AbyssTelemetry::EventReady);
     if (zone.kind == Pending::ZoneKind::Merchant)
         marketSaleLimit.store(MarketSaleLimit(zone.depth), std::memory_order_release);
     event["choices_open"] = OfferNonCombatExits(game, level, zone, layout);
@@ -9808,11 +9847,13 @@ bool RankCompanySkills(UnitAny* unit, const RoguelikeInvaders::Company& company,
 void SpawnInvaders(void* game, UnitAny* player, int level, ZoneSlot& zone) {
     using namespace RoguelikeInvaders;
     if (zone.kind != Pending::ZoneKind::Monster || zone.absoluteDepth <= 50) return;
-    const Plan plan = Roll(zone.absoluteDepth, player->dwTxtFileNo, level,
-        zone.selectedClassId, zone.rolledDensity);
+    const Plan plan = EncounterPlan(zone.absoluteDepth, player->dwTxtFileNo, level,
+        zone.selectedClassId, zone.rolledDensity, zone.encounter);
     auto& report = zone.invaders;
     report = {{"absolute_depth", zone.absoluteDepth}, {"player_class", player->dwTxtFileNo},
         {"nemesis_class", plan.nemesis.id}, {"nemeses", plan.hunters},
+        {"company_class", plan.company ? plan.company->monster.id : -1},
+        {"reinforcement_class", plan.reinforcement ? plan.reinforcement->monster.id : -1},
         {"mercenaries", plan.mercenaries}, {"replay", zone.replayCombat},
         {"units", json::array()}, {"status", "not_rolled"}};
     if (!plan.hunters && !plan.mercenaries) return;
@@ -9853,18 +9894,25 @@ void SpawnInvaders(void* game, UnitAny* player, int level, ZoneSlot& zone) {
                     observed["skill_error"] = "missing or mismatched company skill";
             if (!EquipInvader(game, unit, zone.absoluteDepth, observed) ||
                 observed.contains("skill_error")) complete = false;
+            if (zone.testOnly) {
+                observed["level"] = D2COMMON_GetUnitStat(unit, STAT_LEVEL, 0);
+                observed["max_hp_raw"] = D2COMMON_GetUnitStat(unit, STAT_MAXHP, 0);
+            }
         }
         if (!complete) report["error"] = result.value("error", std::string("invader identity or census incomplete"));
         return complete;
     };
     if (plan.hunters && !spawn(plan.nemesis, 1)) return;
     if (plan.hunters == 2 && !spawn(plan.secondNemesis, 1)) return;
-    if (plan.company && !spawn(plan.company->monster, plan.mercenaries)) return;
+    const int extra = plan.ReinforcementCount();
+    if (plan.company && !spawn(plan.company->monster, plan.mercenaries - extra)) return;
+    if (extra && !spawn(plan.reinforcement->monster, extra)) return;
     report["status"] = "spawned";
 }
 json CompleteArenaEncounter(void* game, UnitAny* player, int level) {
     if (!zoneSlots[level].configured || !PortalArea(player, level))
         return {{"ok", true}, {"status", "awaiting_native_arrival"}};
+    AbyssTelemetry::Arrive(level);
     if (runEncounters[level] == kEncounterBuilding)
         return {{"ok", true}, {"status", "encounter_in_progress"}};
     std::string playerError;
@@ -10575,6 +10623,7 @@ int CompleteForgeChoice(void* game, UnitAny* player, int level,
             std::string("Forge token drop failed")));
     }
     forge.forgeTokenDropped = true;
+    AbyssTelemetry::Outcome(AbyssTelemetry::Tome, effect + 1);
     forge.forgeTokenId = token["item_id"].get<DWORD>();
     for (unsigned index = 0; index < forge.forgeCount; ++index) {
         const DWORD id = forge.forgeObjectIds[index];
@@ -10834,6 +10883,11 @@ int __fastcall ClickHook(void* game, UnitAny* player, BYTE* packet, int size) {
                         transit["status"] = "transition_requested";
                         transit["source_level"] = source;
                         CommitRunTransfer(*choice, source, destination);
+                        if (choice->zoneJob && !choice->zoneJob->testOnly)
+                            AbyssTelemetry::recorder.Update([&](auto& r) {
+                                r.Stage(choice->townEntry ? AbyssTelemetry::Start : AbyssTelemetry::Choose,
+                                    runCharacterClass, AbyssTelemetry::Describe(*choice->zoneJob, choice->offerIndex));
+                            });
                         runBossKillWitness.store(false, std::memory_order_release);
                         // Arm before the first census. The initial world callback
                         // can arrive before the player has changed rooms.
@@ -11387,6 +11441,27 @@ bool ReadAffixSnapshot(const json& value, RoguelikeAffixes::Roll& roll) {
     roll.monsterHealthPercent = health;
     return true;
 }
+bool ValidLabEncounter(const json& options, int depth) {
+    if (!options.is_object() || options.empty()) return false;
+    int hunters = -1, mercs = -1;
+    for (auto it = options.begin(); it != options.end(); ++it) {
+        const auto& key = it.key();
+        if (key == "fortified" || key == "champion") {
+            if (!it->is_boolean()) return false;
+            continue;
+        }
+        int number;
+        const int limit = key == "hunters" ? 2 : key == "mercenaries" ? 10 :
+            key == "company" ? 5 : (key == "first" || key == "second") ? 6 : -1;
+        if (limit < 0 || !SnapshotInteger(options, key.c_str(), 0, limit, number)) return false;
+        if (key == "hunters") hunters = number;
+        if (key == "mercenaries") mercs = number;
+    }
+    return (hunters <= 0 || depth >= 51) && (mercs <= 0 || depth >= 80) &&
+        (!options.contains("first") || hunters > 0) &&
+        (!options.contains("second") || hunters == 2) &&
+        (!options.contains("company") || mercs >= (options["company"] == 5 ? 2 : 1));
+}
 json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
     const RoguelikeLoot::ChestProgress& chestSettled,
     const std::array<int, RoguelikeLoot::kMaximumChestUniqueIds>& chestUniqueIds,
@@ -11429,6 +11504,7 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
         result["boss_second"] = zone.bossFormation.second;
         result["boss_third"] = zone.bossFormation.third;
     }
+    if (!zone.encounter.is_null()) result["lab_encounter"] = zone.encounter;
     if (zone.kind == Pending::ZoneKind::Merchant) {
         result["market_act"] = zone.marketAct;
         result["essence_stocked"] = zone.essenceStocked;
@@ -11729,6 +11805,11 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel, int legacyDepth,
             !RoguelikeBosses::ValidFormation(zone.bossFormation, zone.absoluteDepth,
                 zone.classId, zone.bossSuperuniqueId)) return false;
     }
+    if (value.contains("lab_encounter")) {
+        if (!zone.testOnly || LabProfile::Port() <= 0 || zone.kind != Pending::ZoneKind::Monster ||
+            !ValidLabEncounter(value["lab_encounter"], zone.absoluteDepth)) return false;
+        zone.encounter = value["lab_encounter"];
+    }
     if (!ReadBossPayouts(value, zone)) return false;
     if (value.contains("replay_combat")) {
         if (!value["replay_combat"].is_boolean()) return false;
@@ -11794,9 +11875,14 @@ json CreateTestPortal(void* game, UnitAny* player, Pending& request) {
     RunLayout layout{};
     if (!PlanClearChoices(D2COMMON_GetRoomFromUnit(player), player, layout))
         return Failure("no reachable unoccupied test portal tile");
-    request.zoneJob->absoluteDepth = NextAbsoluteDepth();
-    if (!request.zoneJob->depth)
-        request.zoneJob->depth = (std::min)(99, request.zoneJob->absoluteDepth);
+    auto& zone = *request.zoneJob;
+    if (!zone.absoluteDepth) zone.absoluteDepth = NextAbsoluteDepth();
+    zone.depth = (std::min)(99, zone.absoluteDepth);
+    if (!RoguelikeBosses::ValidFormation(zone.bossFormation, zone.absoluteDepth,
+            zone.classId, zone.bossSuperuniqueId))
+        return Failure("formations require act bosses at depth 60 (pair) or 80 (trio)");
+    if (!zone.encounter.is_null() && !ValidLabEncounter(zone.encounter, zone.absoluteDepth))
+        return Failure("invalid encounter options or depth below Nemesis (51) or mercenary (80) minimum");
     json created = CreateTrigger(game, player, request, &layout.portals[0],
         layout.portalRooms[0] ? layout.portalRooms[0] : layout.portalRoom);
     if (created.value("ok", false)) request.runSerial = runActiveSerial;
@@ -12067,6 +12153,7 @@ bool SaveRunSnapshot(void* game, UnitAny* player, std::string& error) {
         zone.replayCombat = !runCleared[to] && (slot.replayCombat || slot.killedHostile);
         zone.secondOtherShrine = slot.secondOtherShrine;
         zone.testOnly = slot.testOnly;
+        zone.encounter = slot.encounter;
         zone.legacySummit = slot.legacySummit;
         zone.forgeEffects = slot.forgeEffects;
         zone.forgeCount = slot.forgeCount;
@@ -12348,6 +12435,11 @@ json BeginRunResume(void* game, UnitAny* player, const Pending& entry,
     runBossProjectileHits = 0;
     runBossProjectileOriginal = runBossProjectileApplied = 0;
     runStage.store(rootLevel, std::memory_order_release);
+    AbyssTelemetry::recorder.Update([&](auto& r) {
+        if (!entry.zoneJob) return;
+        auto portal = AbyssTelemetry::Describe(*entry.zoneJob, -1);
+        r.Stage(AbyssTelemetry::Resume, runCharacterClass, portal);
+    });
     abyssEntryVoice.store(kAbyssVoicePending, std::memory_order_release);
     ContinueRunResume(game, player);
     return {{"ok", true}, {"status", "resume_transition_requested"},
@@ -12362,6 +12454,7 @@ void ContinueRunResume(void* game, UnitAny* player) {
         runGame.load(std::memory_order_acquire) != game || !runError.empty()) return;
     const int level = runResume.rootLevel;
     if (runStage.load(std::memory_order_acquire) != level || !PortalArea(player, level)) return;
+    AbyssTelemetry::Arrive(level);
     if (!runPopulationReady[level]) PollRunPopulation(game, player, level);
     if (!runPopulationReady[level] || !runError.empty()) return;
     const bool reopen = level == 20 ? runResume.rootCleared : runResume.zone.resumeCleared;
@@ -13984,6 +14077,10 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
             ownedJobs.emplace(choice->id, choice);
             portalReceipts.emplace(choice->id, std::make_pair("native-clear", result));
         }
+        AbyssTelemetry::recorder.Update([&](auto& r) {
+            r.Show(savedCount ? AbyssTelemetry::Restore : AbyssTelemetry::Offer,
+                AbyssTelemetry::Describe(zone, choice->offerIndex));
+        });
     }
 }
 // Event rerolls can replace a destination when its layout cannot host the event.
@@ -14241,6 +14338,10 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
             {"status", "native_item_consumed"}};
         choice->result = receipt;
     }
+    AbyssTelemetry::recorder.Update([&](auto& r) {
+        r.Show(AbyssTelemetry::Reroll, AbyssTelemetry::Describe(newZone, choice->offerIndex),
+            static_cast<unsigned>(effect));
+    });
     pendingPortalSound.store(RoguelikeLoot::PortalSound(effect));
     return true;
 }
@@ -14488,6 +14589,8 @@ bool RecordBossDefeat(void* game, UnitAny* defender, int level) {
         if (i == runBossDamageCount || runBossDamageSources[i].unit != defender) return false;
     }
     defeats.Record(defender->dwUnitId);
+    if (defeats.Complete(zoneSlots[level].bossFormation) && !zoneSlots[level].replayCombat)
+        AbyssTelemetry::Outcome(AbyssTelemetry::BossDefeat);
     runBossKillWitness.store(true, std::memory_order_release);
     auto& zone = zoneSlots[level];
     if (!RoguelikeBosses::DropsScriptedLootOnDeath(zone.selectedClassId) ||
@@ -14763,6 +14866,8 @@ void TryCompleteClear(void* game, int level, UnitAny* starter) {
         !RoguelikeBosses::DropsScriptedLootOnDeath(zoneSlots[level].selectedClassId) &&
         !AwardScriptedBossLoot(game, runPlayer, zoneSlots[level], nullptr)) return;
     runCleared[level] = true;
+    // A resumed partial fight can still earn its first certified clear.
+    if (!degraded) AbyssTelemetry::Outcome(AbyssTelemetry::Clear);
     runBossKillWitness.store(false, std::memory_order_release);
     runClearRetry.store(false, std::memory_order_release);
     // A level award may already have mutated XP. Don't replay it or strand
@@ -15162,6 +15267,7 @@ void RestoreRoguelikeZones(bool saveSnapshot) {
     snapshotStatus["route_edge_count"] = routeEdgeCount;
     snapshotStatus["natural_drop_failures"] = runDropFailureCount;
     snapshotStatus["last_natural_drop_error"] = runDropError;
+    if (saveSnapshot) AbyssTelemetry::Outcome(AbyssTelemetry::Exit);
     if (!saveSnapshot) {
         snapshotStatus["reason"] = "softcore_death_reset";
     } else if (runResume.active) {
@@ -15617,6 +15723,7 @@ void HandleRunDeath() {
         return;
     }
     if (runDeathHandled.load(std::memory_order_acquire)) return;
+    AbyssTelemetry::Outcome(AbyssTelemetry::Death);
     const auto mode = CharacterState::GetDeathMode(player);
     if (mode == CharacterState::DeathMode::Hardcore) return;
     if (mode != CharacterState::DeathMode::Softcore) {
@@ -15911,7 +16018,7 @@ bool ParseTestZoneFields(const json& args, int64_t& monsterClass,
     }
     runLevel = 0;
     if (args.contains("run_level") &&
-        !TestZoneInteger(args, "run_level", 1, 99, runLevel)) {
+        !TestZoneInteger(args, "run_level", 1, INT_MAX, runLevel)) {
         error = "invalid test-zone run level";
         return false;
     }
@@ -16087,7 +16194,30 @@ bool ParseTestZone(const json& args, int level,
                 static_cast<int>(classId);
         }
     }
-    zone.depth = static_cast<int>(runLevel);
+    zone.absoluteDepth = static_cast<int>(runLevel);
+    if (args.contains("boss_extras")) {
+        const auto& extras = args["boss_extras"];
+        if (kind != Pending::ZoneKind::Boss || !extras.is_array() ||
+            extras.empty() || extras.size() > 2 || superuniqueId >= 0) {
+            error = "invalid additional bosses";
+            return false;
+        }
+        for (size_t i = 0; i < extras.size(); ++i) {
+            int64_t id;
+            if (!Integer(extras[i], 0, 32767, id)) {
+                error = "invalid boss class";
+                return false;
+            }
+            (i ? zone.bossFormation.third : zone.bossFormation.second) = static_cast<int>(id);
+        }
+    }
+    if (args.contains("encounter")) {
+        if (kind != Pending::ZoneKind::Monster || !args["encounter"].is_object()) {
+            error = "encounter overrides require a monster zone";
+            return false;
+        }
+        zone.encounter = args["encounter"];
+    }
     zone.testOnly = true;
     zone.kind = kind;
     if (!ParseTestMerchantRoles(args, kind, zone, error)) return false;
@@ -16126,7 +16256,8 @@ bool ParseTestZoneTrigger(const json& args, std::string& id,
     const size_t expected = 8 + args.contains("zone_type") +
         args.contains("boss_superunique_id") + args.contains("run_level") +
         args.contains("reward_focus") + args.contains("monster_classes") +
-        args.contains("merchant_roles") + args.contains("market_act");
+        args.contains("merchant_roles") + args.contains("market_act") +
+        args.contains("boss_extras") + args.contains("encounter");
     if (args.size() != expected) {
         error = "unexpected test-zone arguments";
         return false;
