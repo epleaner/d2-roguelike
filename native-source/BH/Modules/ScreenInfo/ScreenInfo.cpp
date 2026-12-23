@@ -70,7 +70,6 @@ void ScreenInfo::OnAutomapDraw()
 	GameStructInfo* pInfo = (*p_D2CLIENT_GameInfo);
 	BnetData* pData = (*p_D2LAUNCH_BnData);
 	UnitAny* pUnit = D2CLIENT_GetPlayerUnit();
-	char* szDiff[3] = { "Normal", "Nightmare", "Hell" };
 	if (!pInfo || !pData || !pUnit || !pUnit->pPlayerData || !pUnit->pPath ||
 		!pUnit->pPath->pRoom1 || !pUnit->pPath->pRoom1->pRoom2 || !pUnit->pPath->pRoom1->pRoom2->pLevel)
 		return;
@@ -96,9 +95,6 @@ void ScreenInfo::OnAutomapDraw()
 
 	pUnit = D2CLIENT_GetPlayerUnit();
 	if (!pUnit) return;
-
-	CHAR szPing[10] = "";
-	sprintf_s(szPing, sizeof(szPing), "%d", *p_D2CLIENT_Ping);
 
 	DWORD levelId = pUnit->pPath->pRoom1->pRoom2->pLevel->dwLevelNo;
 	LevelsTxt* levelTxt = &(*p_D2COMMON_sgptDataTable)->pLevelsTxt[levelId];
@@ -144,11 +140,12 @@ void ScreenInfo::OnAutomapDraw()
 		{"GAMENAME", pData->szGameName},
 		{"GAMEPASS", App.screen.hideGamePassword.value && pData->szGamePass[0] != 0 ? "**" : pData->szGamePass},
 		{"GAMEIP", pData->szGameIP},
-		{"GAMEDIFF", szDiff[D2CLIENT_GetDifficulty()]},
+		// Empty values suppress these rows even in existing PD2 automap templates.
+		{"GAMEDIFF", ""},
 		{"ACCOUNTNAME", pData->szAccountName},
 		{"CHARNAME", pUnit->pPlayerData->szName},
 		{"LEVEL", szLevel},
-		{"PING", szPing},
+		{"PING", ""},
 		{"GAMETIME", gameTime},
 		{"REALTIME", szTime},
 		{"AREALEVEL", szAreaLevel}
@@ -172,26 +169,6 @@ void ScreenInfo::OnAutomapDraw()
 			Texthook::Draw(*p_D2CLIENT_ScreenSizeX - 10, y, Right, 0, Gold, "%s", key.c_str());
 			y += 16;
 		}
-	}
-
-	if (g_monstersRemaining.active)
-	{
-		char szMonsters[32];
-		int nCount = g_monstersRemaining.count;
-		if (nCount <= 0)
-		{
-			sprintf_s(szMonsters, sizeof(szMonsters), "0 Monsters Remaining");
-		}
-		else if (nCount > 100)
-		{
-			sprintf_s(szMonsters, sizeof(szMonsters), "100+ Monsters Remaining");
-		}
-		else
-		{
-			sprintf_s(szMonsters, sizeof(szMonsters), "%d Monsters Remaining", nCount);
-		}
-		Texthook::Draw(*p_D2CLIENT_ScreenSizeX - 10, y, Right, 0, Gold, "%s", szMonsters);
-		y += 16;
 	}
 
 	if (pUnit->pPlayerData && pUnit->pPlayerData->nItemAllocation != 0)

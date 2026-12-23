@@ -79,18 +79,17 @@ class Launcher(tk.Tk):
                   foreground=[("disabled", "#bbb1a9")])
         self.fullscreen = tk.BooleanVar()
         self.display_choice = None
-        display_switch = ttk.Checkbutton(self, variable=self.fullscreen, text="Fullscreen",
+        options = tk.Frame(self, bg=base, padx=32)
+        options.pack(fill="x", pady=(0, 18))
+        display_switch = ttk.Checkbutton(options, variable=self.fullscreen, text="Fullscreen",
                                          command=self._choose_display, style="Sharing.TCheckbutton")
-        display_switch.pack(anchor="w", padx=32, pady=(0, 10))
+        display_switch.pack(side="left", padx=(0, 28))
         self.sharing = tk.BooleanVar(value=install.decisions.initialize())
-        sharing_row = tk.Frame(self, bg=base, padx=32)
-        sharing_row.pack(fill="x", pady=(0, 18))
-        switch = ttk.Checkbutton(sharing_row, variable=self.sharing, text="Anonymous telemetry",
+        switch = ttk.Checkbutton(options, variable=self.sharing, text="Anonymous telemetry",
                                  command=self._toggle_sharing, style="Sharing.TCheckbutton")
-        switch.pack(anchor="w")
-        tk.Label(sharing_row, text="Collects anonymous gameplay telemetry to help balance The Abyss.",
-                 font=body, bg=base, fg=ivory,
-                 wraplength=width - 64, justify="left").pack(anchor="w", pady=(4, 0))
+        switch.pack(side="left")
+        tk.Label(options, text="Shares gameplay data to help balance The Abyss.",
+                 font=body, bg=base, fg="#aaa7a5").pack(side="left", padx=(8, 0))
         buttons = tk.Frame(self, bg=base, padx=32)
         buttons.pack(fill="x", pady=(0, 16))
         self.play_button = ttk.Button(buttons, text="Play", style="Play.TButton", command=self.play)
