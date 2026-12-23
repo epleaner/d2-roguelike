@@ -17,12 +17,12 @@ struct QualityWeights {
     unsigned rare = 0;
 };
 
-// Half of each post-cap increase at 199, approaching its limit at extreme
-// depths. Round magnitudes away from zero so even depth 100 moves both ends.
-constexpr unsigned DepthIncrease(unsigned depth, unsigned limit) noexcept {
+// Half the increase at 149. Round away from zero so even small rolls move.
+constexpr unsigned DepthIncrease(unsigned depth, unsigned limit, unsigned divisor = 1) noexcept {
     if (depth <= 99) return 0;
     const std::uint64_t extra = depth - 99;
-    return static_cast<unsigned>((extra * limit + extra + 99) / (extra + 100));
+    const auto denominator = (extra + 50) * divisor;
+    return static_cast<unsigned>((extra * limit + denominator - 1) / denominator);
 }
 
 inline QualityWeights QualityAtDepth(unsigned depth) {
@@ -127,7 +127,7 @@ constexpr int DeepStatValue(unsigned depth, unsigned id, int value) noexcept {
     }
     if (value >= limit || value <= -limit) return value;
     const int magnitude = value < 0 ? -value : value;
-    const int scaled = (std::min)(limit, magnitude + int(DepthIncrease(depth, magnitude)));
+    const int scaled = (std::min)(limit, magnitude + int(DepthIncrease(depth, 3 * magnitude, 2)));
     return value < 0 ? -scaled : scaled;
 }
 

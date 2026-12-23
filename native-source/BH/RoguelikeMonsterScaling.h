@@ -6,8 +6,8 @@
 namespace RoguelikeMonsterScaling {
 constexpr int kHitPointUnit = 256;
 
-// Start at the resistance ramp, then join the diminishing curve with
-// matching slopes at 99: one point of life and half a point of damage per floor.
+// The level cap ends the introductory ramp. Deeper floors add a steeper,
+// bounded curve without a one-time difficulty jump.
 constexpr int Ramp(int depth) noexcept {
     return depth <= 30 ? 0 : depth >= 99 ? 69 : depth - 30;
 }
@@ -18,11 +18,11 @@ constexpr int EndgameBonusBP(int depth, int limitBP, int halfDepth) noexcept {
 }
 
 constexpr int LifeBonusBP(int depth) noexcept {
-    return Ramp(depth) * 100 + EndgameBonusBP(depth, 40000, 400);
+    return Ramp(depth) * 100 + EndgameBonusBP(depth, 120000, 150);
 }
 
 constexpr int DamageBonusBP(int depth) noexcept {
-    return Ramp(depth) * 50 + EndgameBonusBP(depth, 15000, 300);
+    return Ramp(depth) * 50 + EndgameBonusBP(depth, 45000, 200);
 }
 
 constexpr int BoostRaw(int raw, int bonusBP) noexcept {

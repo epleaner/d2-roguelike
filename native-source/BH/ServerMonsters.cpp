@@ -612,7 +612,7 @@ bool BuildResistanceTargets(UnitAny* unit, const MonStatsTxt& row,
         int64_t delta = int64_t(interpolated) - normal;
         // The getters carry signed stats in DWORDs. Sign-extend before adding the delta.
         const int current = static_cast<int>(gGetter(unit, stat, 0));
-        if (i == 0) delta += RoguelikeResistance::PhysicalBonus(depth, hell, current + delta);
+        delta += RoguelikeResistance::MonsterBonus(i == 0, depth, hell, current + delta);
         const int64_t target = current + delta;
         const int64_t replacement = static_cast<int>(gBaseGetter(unit, stat, 0)) + delta;
         if (target < INT_MIN || target > INT_MAX ||
