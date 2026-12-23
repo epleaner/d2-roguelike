@@ -1234,12 +1234,8 @@ struct GoldRoll { DWORD id; int rolled, paid; };
 GoldRoll lastGoldRoll{};
 void ScaleNativeGold(UnitAny* item) {
     const int amount = static_cast<int>(D2COMMON_GetUnitStat(item, STAT_GOLD, 0));
-    if (amount > 1) {
-        const int area = runArrivalLevel ? runArrivalLevel : runStage.load();
-        const int depth = area > 0 && area < 255 ? zoneSlots[area].absoluteDepth : 0;
-        setNativeItemStat(item, STAT_GOLD, RoguelikeLoot::DepthReward(
-            RoguelikeLoot::DroppedGold(amount), depth, INT_MAX), 0);
-    }
+    if (amount > 1)
+        setNativeItemStat(item, STAT_GOLD, RoguelikeLoot::DroppedGold(amount), 0);
     lastGoldRoll = {item->dwUnitId, amount, static_cast<int>(D2COMMON_GetUnitStat(item, STAT_GOLD, 0))};
 }
 DWORD __stdcall TreasureClassRollHook(void* game, UnitAny* source, UnitAny* killer,
@@ -12564,9 +12560,7 @@ void DropTreasureGold(void* game, UnitAny* player, int level, unsigned chestInde
     random.discard(1); // Mix nearby chest seeds before sampling.
     const int count = std::uniform_int_distribution<int>(
         1, RoguelikeLoot::kChestMaximumGoldPiles)(random);
-    const int minimum = RoguelikeLoot::DepthReward(
-        RoguelikeLoot::ChestGoldRollMinimum(zoneSlots[level].depth),
-        zoneSlots[level].absoluteDepth, 3000000);
+    const int minimum = RoguelikeLoot::ChestGoldRollMinimum(zoneSlots[level].depth);
     std::uniform_int_distribution<int> amount(minimum, minimum + minimum / 2);
     for (int i = 0; i < count; ++i) {
         const int gold = RoguelikeLoot::DroppedGold(amount(random));

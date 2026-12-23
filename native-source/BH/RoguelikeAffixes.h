@@ -103,7 +103,8 @@ constexpr int DeepStatValue(unsigned depth, unsigned id, int value) noexcept {
     if (value < 0 && !penalty) return value;
     int limit = 0;
     switch (id) {
-    case 370: case 371: limit = 1000; break;
+    case 370: limit = 1000; break;
+    case 371: return value; // Gold Find keeps its stock roll at every depth.
     case 372: limit = 300; break;
     case 373: limit = 100; break;
     case 376: case 377: case 378: case 379: case 380: case 381:
