@@ -7970,7 +7970,7 @@ bool FormatChoiceName(wchar_t (&text)[2048], const wchar_t* monsterName,
             const auto plan = RoguelikeInvaders::Roll(zone.absoluteDepth,
                 runPlayer->dwTxtFileNo, target, zone.classId, zone.density);
             request.clone = plan.hunters != 0;
-            request.desertGuards = plan.mercenaries != 0;
+            request.company = plan.company ? plan.company->name : nullptr;
         }
         request.mapTiles = AuthoredMapTiles(table, target);
         request.quality = zone.affixes.quality;
@@ -9441,8 +9441,10 @@ void CreateHeroPiece(const BYTE* entry, void* game, UnitAny* monster,
         call entry
     }
 }
-bool EquipHero(void* game, UnitAny* monster, int depth, json& observation) {
-    const auto kit = RoguelikeInvaders::HeroGear(monster->dwTxtFileNo, depth);
+bool EquipInvader(void* game, UnitAny* monster, int depth, json& observation) {
+    using namespace RoguelikeInvaders;
+    const auto* company = CompanyFor(monster->dwTxtFileNo);
+    const auto kit = company ? HireGear(*company, depth) : HeroGear(monster->dwTxtFileNo, depth);
     if (!kit.level) return false;
     const BYTE* image = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2Game.dll"));
     if (!image) return false;
@@ -9466,7 +9468,7 @@ bool EquipHero(void* game, UnitAny* monster, int depth, json& observation) {
         if (!Readable(base, sizeof(ItemsTxt)) || baseId < 0 || base->dwcode != code ||
             (inventory && (!Readable(inventory, sizeof(Inventory)) || inventory->pOwner != monster ||
                 D2COMMON_GetItemByBodyLoc(inventory, piece.slot)))) {
-            observation["gear_error"] = "invalid hero base or occupied slot";
+            observation["gear_error"] = "invalid invader base or occupied slot";
             return false;
         }
         CreateHeroPiece(entry, game, monster, code, piece.slot, kit.level, kit.quality);
@@ -9479,7 +9481,7 @@ bool EquipHero(void* game, UnitAny* monster, int depth, json& observation) {
             item->pItemData->BodyLocation != piece.slot ||
             item->pItemData->dwQuality != static_cast<DWORD>(kit.quality) ||
             item->pItemData->dwItemLevel != static_cast<DWORD>(kit.level)) {
-            observation["gear_error"] = "native hero equipment readback failed";
+            observation["gear_error"] = "native invader equipment readback failed";
             observation["failed_slot"] = piece.slot;
             return false;
         }
@@ -9488,7 +9490,29 @@ bool EquipHero(void* game, UnitAny* monster, int depth, json& observation) {
     }
     return true;
 }
-// Reserve both traitors together. A second Nemesis is a separate request so a
+bool RankCompanySkills(UnitAny* unit, const RoguelikeInvaders::Company& company,
+    int depth, json& observation) {
+    if (!Readable(unit->pInfo, sizeof(Info))) return false;
+    auto& ranks = observation["skills"] = json::array();
+    for (const int id : company.skills) {
+        if (!id) break;
+        Skill* skill = unit->pInfo->pFirstSkill;
+        for (int steps = 0; ; ++steps) {
+            if (steps >= 64 || !Readable(skill, sizeof(Skill)) ||
+                !Readable(skill->pSkillInfo, sizeof(SkillsTxt))) return false;
+            if (skill->pSkillInfo->wSkillId == id) break;
+            skill = skill->pNextSkill;
+        }
+        // Only the newly constructed server unit owns this skill instance.
+        // Never edit MonStats, which is shared with other encounters.
+        const DWORD rank = RoguelikeInvaders::SkillRank(depth);
+        skill->skillLevel = rank;
+        if (D2COMMON_GetSkillLevel(unit, skill, FALSE) != rank) return false;
+        ranks.push_back({{"id", id}, {"rank", rank}});
+    }
+    return true;
+}
+// Reserve each squad together. A second Nemesis is a separate request so a
 // cramped room can still fit the guaranteed one. Never retry a partial spawn:
 // the ordinary active + inactive census owns all actually constructed units.
 void SpawnInvaders(void* game, UnitAny* player, int level, ZoneSlot& zone) {
@@ -9532,18 +9556,20 @@ void SpawnInvaders(void* game, UnitAny* player, int level, ZoneSlot& zone) {
             report["units"].push_back({{"id", id}, {"class_id", enemy.value("class_id", -1)},
                 {"hostile", hostile}});
             complete = complete && hostile;
-            if (complete && stock.id != traitor.id &&
-                !EquipHero(game, unit, zone.absoluteDepth, report["units"].back())) {
-                report["error"] = "Corrupted Hero equipment incomplete";
-                return false;
-            }
+            if (!hostile) continue;
+            auto& observed = report["units"].back();
+            if (const auto* company = CompanyFor(stock.id))
+                if (!RankCompanySkills(unit, *company, zone.absoluteDepth, observed))
+                    observed["skill_error"] = "missing or mismatched company skill";
+            if (!EquipInvader(game, unit, zone.absoluteDepth, observed) ||
+                observed.contains("skill_error")) complete = false;
         }
         if (!complete) report["error"] = result.value("error", std::string("invader identity or census incomplete"));
         return complete;
     };
     if (plan.hunters && !spawn(plan.nemesis, 1)) return;
     if (plan.hunters == 2 && !spawn(plan.secondNemesis, 1)) return;
-    if (plan.mercenaries && !spawn(traitor, plan.mercenaries)) return;
+    if (plan.company && !spawn(plan.company->monster, plan.mercenaries)) return;
     report["status"] = "spawned";
 }
 json CompleteArenaEncounter(void* game, UnitAny* player, int level) {

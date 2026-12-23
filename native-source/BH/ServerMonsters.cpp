@@ -553,7 +553,7 @@ bool ValidEncounterRoster(const ServerMonsters::Request& request) {
             roster[1].rank == Rank::Normal && roster[1].count == count - 1;
     }
     if (!request.bossEncounter && roster.size() == 1 &&
-        leader.classId == RoguelikeInvaders::traitor.id && leader.count == 2 &&
+        RoguelikeInvaders::CompanyFor(leader.classId) && leader.count >= 1 && leader.count <= 10 &&
         leader.superuniqueId == -1 && leader.rank == Rank::Normal) return true;
     return roster.size() <= (request.bossEncounter ? 3u : 1u) &&
         std::all_of(roster.begin(), roster.end(), [](const ServerMonsters::Enemy& enemy) {

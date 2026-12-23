@@ -13,9 +13,33 @@ inline constexpr StockClass nemeses[] = {
     {1186, 53}, // Druid: Summoner
     {1184, 44}, // Assassin: Duriel
 };
-// act2hireTraitorBoss: the hostile GU with TraitorBossConeJab and
-// TraitorBossStunSpear, not the aligned act2hire (338, Hireable).
-inline constexpr StockClass traitor{893, 47};
+// Only Act II uses an existing hostile hireling. Never repurpose a follower.
+struct Company {
+    StockClass monster;
+    const wchar_t* name;
+    const char *exceptional, *elite;
+    int skills[4];
+};
+// Use compiled S14 row ordinals, not the discontinuous source hcIdx column.
+inline constexpr Company companies[] = {
+    {{1283, 35},  L"Rogues",        "8l8", "6l7", {339, 340, 342}},
+    {{893, 47},   L"Desert Guards", "9sr", "7sr", {467, 468, 465, 466}},
+    {{1284, 28},  L"Iron Wolves",   "9ls", "7ls", {462, 461}},
+    {{1285, 28},  L"Ascendants",    "9bw", "7bw", {84, 67}},
+    {{1286, 125}, L"Barbarians",    "9bs", "7bs", {328}},
+};
+constexpr const Company* CompanyFor(int id) {
+    for (const auto& company : companies)
+        if (id == company.monster.id) return &company;
+    return nullptr;
+}
+constexpr int SquadSize(int depth) {
+    return depth < 80 ? 0 : depth >= 170 ? 10 : 1 + (depth - 80) / 10;
+}
+// Rank and equipment never depend on how many enemies rolled or survived.
+constexpr int SkillRank(int depth) {
+    return depth < 80 ? 0 : depth >= 200 ? 40 : 10 + (depth - 80) / 4;
+}
 
 // S14 Weapons/Armor exceptional and elite upgrades of the Invader MonStats2
 // components. The dual-wield artwork isn't permission to equip two weapons:
@@ -49,6 +73,18 @@ constexpr HeroKit HeroGear(int monster, int depth) {
     }};
 }
 
+constexpr HeroKit HireGear(const Company& company, int depth) {
+    if (depth < 80) return {};
+    const bool elite = depth >= 100;
+    return {depth < 99 ? depth : 99, depth < 90 ? 4 : 6, {
+        {elite ? company.elite : company.exceptional, 4},
+        {elite ? "uhm" : "xhm", 1}, {elite ? "utp" : "xtp", 3},
+        {depth >= 120 ? "uhg" : nullptr, 10},
+        {depth >= 140 ? "uhb" : nullptr, 9},
+        {depth >= 160 ? "uhc" : nullptr, 8},
+    }};
+}
+
 constexpr bool NecromancerMinion(int leader, unsigned child) {
     return leader == 1187 && (child == 1190 || child == 1191);
 }
@@ -73,6 +109,7 @@ constexpr std::uint32_t Mix(std::uint32_t x) {
 struct Plan {
     StockClass nemesis, secondNemesis;
     int hunters, mercenaries;
+    const Company* company;
 };
 constexpr Plan Roll(int depth, unsigned playerClass, int area, int monster, int density) {
     if (depth <= 50 || playerClass >= sizeof(nemeses) / sizeof(*nemeses)) return {};
@@ -84,6 +121,8 @@ constexpr Plan Roll(int depth, unsigned playerClass, int area, int monster, int 
     const bool two = second < SecondBP(depth);
     const auto other = two ? nemeses[Mix(seed ^ 0x27d4eb2du) %
         (sizeof(nemeses) / sizeof(*nemeses))] : StockClass{};
-    return {nemeses[playerClass], other, (first < FirstBP(depth)) + two, squad ? 2 : 0};
+    const auto* company = squad ? &companies[Mix(seed ^ 0xa597bc71u) % 5] : nullptr;
+    return {nemeses[playerClass], other, (first < FirstBP(depth)) + two,
+        squad ? SquadSize(depth) : 0, company};
 }
 }

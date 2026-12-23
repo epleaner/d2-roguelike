@@ -33,6 +33,8 @@ _ROW_TEMPLATE_KEYS = {
     "data/global/excel/lvlprest.txt": "Def",
     "data/global/excel/misc.txt": "code",
     "data/global/excel/itemtypes.txt": "Code",
+    "data/global/excel/monstats.txt": "Id",
+    "data/global/excel/monstats2.txt": "Id",
 }
 _PATCHSTRING = "data/local/LNG/ENG/patchstring.tbl"
 ROGUELIKE_ABYSS_KEY = "d2lab_roguelike_abyss"
@@ -481,8 +483,8 @@ def _template_rows(data, operation):
 
 
 def _validated_row_templates(operations, baseline):
-    if not isinstance(operations, list) or len(operations) > 5:
-        raise ValueError("At most five row-template operations allowed")
+    if not isinstance(operations, list) or len(operations) > len(_ROW_TEMPLATE_KEYS):
+        raise ValueError("Too many row-template operations")
     inventory = {file["path"] for file in baseline["files"]}
     paths = []
     for operation in operations:
@@ -491,7 +493,9 @@ def _validated_row_templates(operations, baseline):
             raise ValueError("Invalid row-template operation")
         path = _table(operation["table"])
         if path not in inventory or operation["key_column"] != _ROW_TEMPLATE_KEYS.get(path):
-            raise ValueError("Only keyed Levels, LvlPrest, TreasureClassEx, Misc, and ItemTypes source rows can be cloned")
+            raise ValueError("Only keyed source tables with an approved template key can be cloned")
+        if path in (_MONSTATS, _MONSTATS2) and operation["updates"]:
+            raise ValueError("Monster templates cannot replace stock classes")
         paths.append(path)
         for field in ("key_column", "template_key"):
             _cell(operation[field])
@@ -503,6 +507,8 @@ def _validated_row_templates(operations, baseline):
                 raise ValueError("Row-template batch exceeds 128 rows")
             for entry in entries:
                 allowed = {"key", "cells"}
+                if path == _MONSTATS:
+                    allowed.add("display_name")
                 if mode == "additions" and path == "data/global/excel/misc.txt":
                     allowed.update(("localizations", "display_name", "template_key"))
                 if (not isinstance(entry, dict) or
@@ -519,6 +525,13 @@ def _validated_row_templates(operations, baseline):
                 _cell(entry["key"])
                 if not entry["key"]:
                     raise ValueError("Empty template target key")
+                if path == _MONSTATS:
+                    cells = entry["cells"]
+                    if (not isinstance(cells, dict) or cells.get("BaseId") != entry["key"] or
+                            cells.get("NameStr") != f"d2lab_{entry['key']}" or
+                            cells.get("Align") != "0" or cells.get("placespawn") != "0"):
+                        raise ValueError("Expected an independent hostile monster template")
+                    _localized_text(entry.get("display_name"), "monster name", 63)
         if not operation["updates"] and not operation["additions"]:
             raise ValueError("Empty row-template operation")
         if path == "data/global/excel/misc.txt":
@@ -964,16 +977,17 @@ class Store:
         source_id = manifest.get("localization_source_id")
         if not all(isinstance(entries, list) for entries in (unique_items, skills, monsters)):
             raise ValueError("Invalid revision localized operations")
-        misc_items = any(op["table"] == "data/global/excel/misc.txt" for op in row_templates)
+        localized_rows = any(op["table"] in ("data/global/excel/misc.txt", _MONSTATS)
+                             for op in row_templates)
         abyss = Store._has_abyss_name(row_templates)
-        if not unique_items and not skills and not monsters and not misc_items and not abyss:
+        if not unique_items and not skills and not monsters and not localized_rows and not abyss:
             if source_id is not None:
                 raise ValueError("Unneeded localized string-table resource")
             return None
         if source_id is None:
             if abyss:
                 raise ValueError("Roguelike arena names require authenticated English localization")
-            if monsters or misc_items:
+            if monsters or localized_rows:
                 raise ValueError("Misc and monster revisions require authenticated English localization")
             Store._validate_legacy_localized_operations(unique_items, skills)
             return None
@@ -1917,6 +1931,9 @@ class Store:
             entries.extend(self._skill_localization_entries(tables, skills))
         entries.extend((f"d2lab_monster_{monster['token'].lower()}_name", monster["name"])
                        for monster in monsters)
+        entries.extend((entry["cells"]["NameStr"], entry["display_name"])
+                       for operation in row_templates if operation["table"] == _MONSTATS
+                       for entry in operation["additions"])
         if self._has_abyss_name(row_templates):
             entries.extend(((ROGUELIKE_ABYSS_KEY, "The Abyss"),
                             (ROGUELIKE_ABYSS_START_KEY, "The Abyss - Level 1")))
@@ -1995,7 +2012,8 @@ class Store:
         self._render_authored_tables(
             result, baseline, recipes, unique_items, skills, monsters, legacy)
         if (unique_items or skills or monsters or self._has_abyss_name(row_templates or []) or any(
-                op["table"] == "data/global/excel/misc.txt" for op in row_templates or [])) and not legacy:
+                op["table"] in ("data/global/excel/misc.txt", _MONSTATS)
+                for op in row_templates or [])) and not legacy:
             result[_PATCHSTRING] = self._render_localization(
                 baseline, result, unique_items or [], skills or [], monsters or [],
                 row_templates or [])
@@ -2751,7 +2769,7 @@ class Store:
         source_id = None
         source = baseline.get("localization_source")
         if (unique_items or skills or monsters or self._has_abyss_name(state.get("row_templates", [])) or any(
-                op["table"] == "data/global/excel/misc.txt"
+                op["table"] in ("data/global/excel/misc.txt", _MONSTATS)
                 for op in state.get("row_templates", []))) and not self._legacy_rendering(state):
             if source is None:
                 raise ValueError("Authenticated English localized string-table source is required")

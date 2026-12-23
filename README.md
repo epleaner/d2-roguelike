@@ -24,7 +24,7 @@ Requires Windows and [Project Diablo 2](https://www.projectdiablo2.com/download)
 2. Put the launcher in the copy, next to `ProjectD2`.
 3. Run the launcher, select the copy and click **Play**. The first install requires internet access.
 
-To update, close the game, select the same copy in the launcher and click **Play** while online. Updates leave your saves and run progress intact. [Release notes](https://github.com/epleaner/pd2-abyss/releases/latest)
+To update, close the game. For v0.8.83, click **Update launcher** first so the launcher can install the new mercenaries. After it restarts, select the same copy and click **Play** while online. Updates leave your saves and run progress intact. [Release notes](https://github.com/epleaner/pd2-abyss/releases/latest)
 
 Using a launcher older than v0.8.76? Replace it once with the download above. The launcher now checks for updates when it opens. Click **Update launcher** when offered to install the new version and restart the launcher.
 
@@ -82,10 +82,11 @@ Town Portal and Identify scrolls and tomes aren’t available. Monsters have an 
 - **Depths 31–99:** Each floor adds 1 percentage point of monster life and half a point of physical attack damage. Weak attacks also gain a rising minimum. Both bonuses keep growing more slowly after level 99.
 - **Depth 40:** Monster maps gain an Extra Strong pack. From depth 60, it includes a champion.
 - **Depth 51:** A PD2 Invader of your class can hunt you on monster maps. The chance grows every floor: 10% at 60, 55% at 80 and 100% at 100. Starting at 100, a second Nemesis can be any of the seven classes. Its chance starts at 0.25% and rises by 0.25 percentage points per floor, up to 10%.
-  Look for **clone** in dark gray after the monster name. **Desert Guards** in gold means hostile Act II mercenaries will join the fight.
+  Look for **clone** in dark gray after the monster name. A gold name warns you which mercenaries will attack: **Rogues**, **Desert Guards**, **Iron Wolves**, **Ascendants** or **Barbarians**.
   Corrupted Heroes wear class-specific magic gear. They get rares at depth 70, elite bases at 90, gloves at 110 and boots at 130.
 - **Depth 60:** Boss portals can pit you against two act bosses at once. Most fights are still singles.
 - **Depth 80:** You can also face three act bosses at once. Pairs and trios can mix Andariel, Duriel, Mephisto, Diablo and Baal in any combination, including repeats. The portal lists every boss. They start spread out where the arena allows. Defeat them all for one payout. Map bosses and hostile mercenaries unlock at 80, followed by Ubers at 85.
+  Ordinary monster portals now have a 10% chance to add a hostile mercenary squad. It starts with one mercenary and grows by one every ten floors, up to ten at depth 170. Each mercenary’s stats, skills and gear scale with depth, not squad size.
 
 Monster zones have at least four enemies at depth 100. The minimum rises by one every 25 depths, up to nine at depth 225.
 

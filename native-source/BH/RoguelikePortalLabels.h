@@ -26,7 +26,7 @@ struct Request {
     unsigned rewardBonusBP = 0;
     const wchar_t* forgeOutcome = nullptr;
     bool clone = false;
-    bool desertGuards = false;
+    const wchar_t* company = nullptr;
 };
 
 struct StatEffect {
@@ -338,7 +338,8 @@ inline bool Format(const Request& request, wchar_t* output,
     if (!AppendColor(output, capacity, length, monsterColor) ||
         !AppendMonsterName(output, capacity, length, request) ||
         (request.clone && !AppendText(output, capacity, length, L"\u00ffc5, clone")) ||
-        (request.desertGuards && !AppendText(output, capacity, length, L"\u00ffc4, Desert Guards")) ||
+        (request.company && (!AppendText(output, capacity, length, L"\u00ffc4, ") ||
+            !AppendText(output, capacity, length, request.company))) ||
         !AppendColor(output, capacity, length, L'0')) return fail();
     return true;
 }
