@@ -80,10 +80,6 @@ class Launcher(tk.Tk):
         self.fullscreen = tk.BooleanVar()
         self.display_choice = None
         options = tk.Frame(self, bg=base, padx=32)
-        options.pack(fill="x", pady=(0, 18))
-        display_switch = ttk.Checkbutton(options, variable=self.fullscreen, text="Fullscreen",
-                                         command=self._choose_display, style="Sharing.TCheckbutton")
-        display_switch.pack(side="left", padx=(0, 28))
         self.sharing = tk.BooleanVar(value=install.decisions.initialize())
         switch = ttk.Checkbutton(options, variable=self.sharing, text="Anonymous telemetry",
                                  command=self._toggle_sharing, style="Sharing.TCheckbutton")
@@ -94,6 +90,9 @@ class Launcher(tk.Tk):
         buttons.pack(fill="x", pady=(0, 16))
         self.play_button = ttk.Button(buttons, text="Play", style="Play.TButton", command=self.play)
         self.play_button.pack(side="right")
+        display_switch = ttk.Checkbutton(buttons, variable=self.fullscreen, text="Fullscreen",
+                                         command=self._choose_display, style="Sharing.TCheckbutton")
+        display_switch.pack(side="right", padx=(10, 16))
         self.controls = (self.folder_entry, self.folder_button, display_switch, switch, self.play_button)
         if install.is_wine():
             wine_button = ttk.Button(buttons, text="Play in Wine", command=lambda: self.play(wine=True))
@@ -101,6 +100,7 @@ class Launcher(tk.Tk):
             self.controls += (wine_button,)
             self.status.set("Play in Wine maximizes the game after the intro, with sound enabled.")
         ttk.Button(buttons, text="Licenses", command=self.show_licenses).pack(side="left")
+        options.pack(fill="x", pady=(0, 18))
         self.configure(bg=base)
         self.status_label = tk.Label(self, textvariable=self.status, font=body, bg=base, fg="#e6daca",
                                      anchor="w", justify="left", wraplength=width - 64, padx=32)

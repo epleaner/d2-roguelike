@@ -21,32 +21,43 @@ struct HeroPiece {
     unsigned sockets = 0;
     constexpr int Quality(int ordinary) const { return sockets ? 2 : name ? 7 : ordinary; }
 };
-// Only Act II uses an existing hostile hireling. Never repurpose a follower.
+// Each company owns consecutive hostile variants, never a follower or map boss.
 struct Company {
     StockClass monster;
     const wchar_t* name;
     const char* elite;
-    int skills[4];
+    int variants;
     HeroPiece unique, word;
 };
 // Compiled S14 ordinals, not the discontinuous source hcIdx column. Both
 // casters use wands for their rare mastery suffixes. Mist avoids reanimation.
 inline constexpr Company companies[] = {
-    {{1283, 35}, L"Rogues", "6l7", {339, 340, 342},
+    {{1283, 35}, L"Rogues", "6l7", 3,
         {"6lw", 4, 266, "Windforce"}, {"6lw", 4, 114, "Mist", 5}},
-    {{893, 47}, L"Desert Guards", "7sr", {467, 468, 465, 466},
+    {{1286, 36}, L"Desert Guards", "7sr", 3,
         {"7sr", 4, 382, "Arioc's Needle"}, {"7sr", 4, 101, "Infinity", 4}},
-    {{1284, 28}, L"Iron Wolves", "7bw", {462, 461},
+    {{1289, 28}, L"Iron Wolves", "7bw", 3,
         {"obc", 4, 367, "Eschuta's temper"}, {"6ws", 4, 181, "Phoenix", 4}},
-    {{1285, 28}, L"Ascendants", "7bw", {84, 67},
+    {{1292, 28}, L"Ascendants", "7bw", 2,
         {"7bw", 4, 351, "Boneshade"}, {"6ws", 4, 62, "Obsession", 6}},
-    {{1286, 125}, L"Barbarians", "7bs", {328},
+    {{1294, 36}, L"Barbarians", "7bs", 2,
         {"7gd", 4, 261, "The Grandfather"}, {"7gd", 4, 26, "Breath of the Dying", 6}},
 };
 constexpr const Company* CompanyFor(int id) {
     for (const auto& company : companies)
-        if (id == company.monster.id) return &company;
+        if (id >= company.monster.id && id < company.monster.id + company.variants) return &company;
     return nullptr;
+}
+struct HireSkills { int aura, skills[6]; };
+inline constexpr HireSkills hireSkills[] = {
+    {115, {385, 16, 13, 29}}, {120, {386, 31, 13, 29}}, {0, {545, 26, 17, 13, 29}},
+    {103, {10}}, {104, {10}}, {108, {10}},
+    {109, {462, 461, 456}}, {99, {464, 463, 457}}, {118, {460, 459, 458}},
+    {0, {84, 552, 68, 67, 551, 374}}, {119, {101, 121, 371, 551}},
+    {98, {144, 126}}, {0, {149, 146, 425}},
+};
+constexpr const HireSkills* SkillsFor(int id) {
+    return CompanyFor(id) ? &hireSkills[id - companies[0].monster.id] : nullptr;
 }
 constexpr int SquadSize(int depth) {
     return depth < 80 ? 0 : depth >= 170 ? 10 : 1 + (depth - 80) / 10;
@@ -66,9 +77,9 @@ struct HeroKit {
 constexpr bool IsHero(int monster) {
     return monster >= 1183 && monster <= 1189;
 }
-constexpr bool FireCaster(int monster) { return monster == 1284 || monster == 1186; }
+constexpr bool FireCaster(int monster) { return monster == 1289 || monster == 1186; }
 constexpr bool Caster(int monster) {
-    return FireCaster(monster) || monster == 1285 || monster == 1187 || monster == 1189;
+    return (monster >= 1289 && monster <= 1293) || monster == 1186 || monster == 1187 || monster == 1189;
 }
 
 // Both kinds of invader use the same promotion schedule. Preserve a hero's
@@ -144,7 +155,8 @@ constexpr HireMods HireAffixes(int monster, int slot, int depth) {
     case 4:
         // Wands: fire or magic mastery, cast rate. Physical: enhanced damage,
         // speed, Master's damage/AR, flat damage and additional AR.
-        if (caster) return {{350, FireCaster(monster) ? 998 : monster == 1189 ? 1001 : 1013,
+        if (caster) return {{350, FireCaster(monster) ? 998 : monster == 1189 || monster == 1291 ? 1001 :
+                              monster == 1290 ? 1004 : 1013,
                               389, 978, 409, 380}};
         return {{depth < 90 ? 192 : depth < 95 ? 193 : 194, 168, 264, 202, 245, 226}};
     case 5: return {{150, 331, 350, 264, 409, 798}};
@@ -185,6 +197,9 @@ constexpr std::uint32_t Mix(std::uint32_t x) {
     x ^= x >> 15;
     x *= 0x846ca68bu;
     return x ^ (x >> 16);
+}
+constexpr StockClass Variant(const Company& company, unsigned seed, unsigned index) {
+    return {company.monster.id + int(Mix(seed ^ Mix(index + 1)) % company.variants), company.monster.ai};
 }
 struct Plan {
     StockClass nemesis, secondNemesis;

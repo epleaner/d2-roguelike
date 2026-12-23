@@ -555,9 +555,13 @@ bool ValidEncounterRoster(const ServerMonsters::Request& request) {
             roster[1].superuniqueId == -1 && roster[1].classId == leader.classId &&
             roster[1].rank == Rank::Normal && roster[1].count == count - 1;
     }
-    if (!request.bossEncounter && roster.size() == 1 &&
-        RoguelikeInvaders::CompanyFor(leader.classId) && leader.count >= 1 && leader.count <= 10 &&
-        leader.superuniqueId == -1 && leader.rank == Rank::Normal) return true;
+    if (!request.bossEncounter && roster.size() <= 10) {
+        if (const auto* company = RoguelikeInvaders::CompanyFor(leader.classId))
+            return std::all_of(roster.begin(), roster.end(), [company](const auto& enemy) {
+                return RoguelikeInvaders::CompanyFor(enemy.classId) == company && enemy.count == 1 &&
+                    enemy.superuniqueId == -1 && enemy.rank == Rank::Normal;
+            });
+    }
     return roster.size() <= (request.bossEncounter ? 3u : 1u) &&
         std::all_of(roster.begin(), roster.end(), [](const ServerMonsters::Enemy& enemy) {
             return enemy.count == 1 && (enemy.rank == Rank::Normal || enemy.rank == Rank::Unique);

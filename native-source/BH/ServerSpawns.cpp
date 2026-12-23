@@ -9648,6 +9648,15 @@ bool FillHireWord(void* game, UnitAny* item, const Drop& source,
 }
 UnitAny* BuildHirePiece(void* game, Drop* drop, int flags, HireConstruction& request) {
     const auto& piece = request.piece;
+    // Apply item_aura before native equip so PD2 owns pulses and removal.
+    const auto finish = [&](UnitAny* item) {
+        if (item && piece.slot == 1) {
+            const auto* skills = RoguelikeInvaders::SkillsFor(request.owner->dwTxtFileNo);
+            if (skills && skills->aura)
+                setNativeItemStat(item, 151, RoguelikeInvaders::SkillRank(request.depth), skills->aura);
+        }
+        return item;
+    };
     if (piece.name && !piece.sockets) {
         request.stage = "named unique";
         const auto* records = Tables();
@@ -9659,7 +9668,7 @@ UnitAny* BuildHirePiece(void* game, Drop* drop, int flags, HireConstruction& req
             row.wLvl > drop->level || strncmp(row.szName, piece.name, sizeof(row.szName))) return nullptr;
         // PD2 restores the unique-spawn bit: every squad member can wear the
         // same item without consuming the player's chance to find that unique.
-        return createGheedUnique(game, request.owner, piece.row, drop->level, ITEM_MODE_ON_CURSOR, 0, 1);
+        return finish(createGheedUnique(game, request.owner, piece.row, drop->level, ITEM_MODE_ON_CURSOR, 0, 1));
     }
     request.stage = "cursor constructor";
     if (piece.sockets) {
@@ -9681,7 +9690,7 @@ UnitAny* BuildHirePiece(void* game, Drop* drop, int flags, HireConstruction& req
         return nullptr;
     }
     request.stage = "equip";
-    return item;
+    return finish(item);
 }
 bool ReadHireGear(UnitAny* item, const HireConstruction& request, json& result) {
     const auto& piece = request.piece;
@@ -9819,11 +9828,11 @@ bool EquipInvader(void* game, UnitAny* monster, int depth, json& observation) {
     }
     return true;
 }
-bool RankCompanySkills(UnitAny* unit, const RoguelikeInvaders::Company& company,
+bool RankCompanySkills(UnitAny* unit, const RoguelikeInvaders::HireSkills& kit,
     int depth, json& observation) {
     if (!Readable(unit->pInfo, sizeof(Info))) return false;
     auto& ranks = observation["skills"] = json::array();
-    for (const int id : company.skills) {
+    for (const int id : kit.skills) {
         if (!id) break;
         Skill* skill = unit->pInfo->pFirstSkill;
         for (int steps = 0; ; ++steps) {
@@ -9863,37 +9872,47 @@ void SpawnInvaders(void* game, UnitAny* player, int level, ZoneSlot& zone) {
     ServerMonsters::Request request;
     request.encounterLevel = zone.configuredRow.wMonLvl[0];
     auto spawn = [&](StockClass stock, int count) {
-        if (!tables || !tables->pMonStatsTxt || static_cast<DWORD>(stock.id) >= tables->dwMonStatsRecs) {
-            report["error"] = "missing stock invader row";
-            return false;
-        }
-        const auto& row = tables->pMonStatsTxt[stock.id];
-        if (row.wId != stock.id || row.wBaseId != stock.id || row.wAI != stock.ai ||
-            row.bAlign || !row.dwFlags.bPrimeEvil || row.dwFlags.bPlaceSpawn) {
-            report["error"] = "stock invader identity changed";
-            return false;
-        }
         request.enemies.clear();
-        request.enemies.push_back(ServerMonsters::Enemy{stock.id, -1,
-            ServerMonsters::Rank::Normal, count});
+        const auto* company = CompanyFor(stock.id);
+        const unsigned seed = Mix(zone.absoluteDepth) ^ Mix(level) ^ Mix(zone.rolledDensity) ^ Mix(stock.id);
+        for (int i = 0; i < count; ++i) {
+            const auto actor = company ? Variant(*company, seed, i) : stock;
+            if (!tables || !tables->pMonStatsTxt || static_cast<DWORD>(actor.id) >= tables->dwMonStatsRecs) {
+                report["error"] = "missing stock invader row";
+                return false;
+            }
+            const auto& row = tables->pMonStatsTxt[actor.id];
+            if (row.wId != actor.id || row.wBaseId != actor.id || row.wAI != actor.ai ||
+                row.bAlign || !row.dwFlags.bPrimeEvil || row.dwFlags.bPlaceSpawn) {
+                report["error"] = "stock invader identity changed";
+                return false;
+            }
+            request.enemies.push_back(ServerMonsters::Enemy{actor.id, -1, ServerMonsters::Rank::Normal, 1});
+        }
         const json result = ServerMonsters::Execute(game, player, request);
         bool complete = result.value("ok", false) && result.value("spawned_count", 0) == count &&
             result.value("group_observation_complete", false) && runError.empty();
         if (result.contains("enemies")) for (const auto& enemy : result["enemies"]) {
             const DWORD id = enemy["id"].get<DWORD>();
             UnitAny* unit = FindServerMonster(game, id);
-            const bool hostile = unit && unit->dwTxtFileNo == static_cast<DWORD>(stock.id) &&
+            const int actor = enemy.value("class_id", -1);
+            const bool hostile = unit && unit->dwTxtFileNo == static_cast<DWORD>(actor) &&
+                (company ? CompanyFor(actor) == company : actor == stock.id) &&
                 unit->pStats && D2COMMON_GetUnitStat(unit, STAT_ALIGNMENT, 0) == 0;
             report["units"].push_back({{"id", id}, {"class_id", enemy.value("class_id", -1)},
                 {"hostile", hostile}});
             complete = complete && hostile;
             if (!hostile) continue;
             auto& observed = report["units"].back();
-            if (const auto* company = CompanyFor(stock.id))
-                if (!RankCompanySkills(unit, *company, zone.absoluteDepth, observed))
-                    observed["skill_error"] = "missing or mismatched company skill";
+            const auto* skills = SkillsFor(actor);
+            if (skills && !RankCompanySkills(unit, *skills, zone.absoluteDepth, observed))
+                observed["skill_error"] = "missing or mismatched company skill";
             if (!EquipInvader(game, unit, zone.absoluteDepth, observed) ||
                 observed.contains("skill_error")) complete = false;
+            if (skills && skills->aura) {
+                observed["aura"] = skills->aura;
+                observed["aura_rank"] = D2COMMON_GetUnitStat(unit, 151, skills->aura);
+            }
             if (zone.testOnly) {
                 observed["level"] = D2COMMON_GetUnitStat(unit, STAT_LEVEL, 0);
                 observed["max_hp_raw"] = D2COMMON_GetUnitStat(unit, STAT_MAXHP, 0);
