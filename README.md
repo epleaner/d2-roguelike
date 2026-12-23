@@ -91,7 +91,7 @@ Town Portal and Identify scrolls and tomes aren’t available. Monsters have an 
 - **Depth 40:** Monster maps gain an Extra Strong pack. From depth 60, it includes a champion.
 - **Depth 51:** A PD2 Invader of your class can hunt you on monster maps. The chance grows every floor: 10% at 60, 55% at 80 and 100% at 100. Starting at 100, a second Nemesis can be any of the seven classes. Its chance starts at 0.25% and rises by 0.25 percentage points per floor, up to 10%.
   Look for **Twin** in dark gray after the monster name. Gold names warn you which mercenaries will attack: **Rogues**, **Desert Guards**, **Iron Wolves**, **Ascendants** or **Barbarians**. Two companies can share a squad and attack alongside Twins. The squad still has at most ten mercenaries.
-  Each mercenary rolls a PD2 hireling specialty. Two Desert Guards can bring different auras, such as Thorns and Defiance. Waheed the Traitor is a separate boss.
+  Each mercenary rolls a PD2 hireling specialty. Rogues fire elemental or magic arrows from range. Two Desert Guards can bring different auras, such as Thorns and Defiance. Waheed the Traitor is a separate boss.
   Both Corrupted Heroes wear a full set of class-specific gear. They start in magic Exceptional gear and switch to Elite rares at depth 70.
 - **Depth 60:** Boss portals can pit you against two act bosses at once. Most fights are still singles.
 - **Depth 80:** You can also face three act bosses at once. Pairs and trios can mix Andariel, Duriel, Mephisto, Diablo and Baal in any combination, including repeats. The portal lists every boss. They start spread out where the arena allows. Defeat them all for one payout. Map bosses and hostile mercenaries unlock at 80, followed by Ubers at 85.
