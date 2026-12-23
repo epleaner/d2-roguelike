@@ -83,11 +83,12 @@ Town Portal and Identify scrolls and tomes aren’t available. Monsters have an 
 - **Depth 40:** Monster maps gain an Extra Strong pack. From depth 60, it includes a champion.
 - **Depth 51:** A PD2 Invader of your class can hunt you on monster maps. The chance grows every floor: 10% at 60, 55% at 80 and 100% at 100. Starting at 100, a second Nemesis can be any of the seven classes. Its chance starts at 0.25% and rises by 0.25 percentage points per floor, up to 10%.
   Look for **clone** in dark gray after the monster name. A gold name warns you which mercenaries will attack: **Rogues**, **Desert Guards**, **Iron Wolves**, **Ascendants** or **Barbarians**.
-  Corrupted Heroes wear class-specific magic gear. They get rares at depth 70, elite bases at 90, gloves at 110 and boots at 130.
+  Both Corrupted Heroes wear a full set of class-specific gear. They start in magic Exceptional gear and switch to Elite rares at depth 70.
 - **Depth 60:** Boss portals can pit you against two act bosses at once. Most fights are still singles.
 - **Depth 80:** You can also face three act bosses at once. Pairs and trios can mix Andariel, Duriel, Mephisto, Diablo and Baal in any combination, including repeats. The portal lists every boss. They start spread out where the arena allows. Defeat them all for one payout. Map bosses and hostile mercenaries unlock at 80, followed by Ubers at 85.
   Ordinary monster portals now have a 10% chance to add a hostile mercenary squad. It starts with one mercenary and grows by one every ten floors, up to ten at depth 170. Each mercenary’s stats, skills and gear scale with depth, not squad size.
-  All six slots start with magic Elite gear. At 90 every piece becomes rare, with better rolls and more affixes as you descend. Uniques replace rares from 130 through 150. Expect runeword armor at 160 and runeword weapons at 170.
+  Mercenaries start with six magic Elite pieces and switch to rares at 90.
+  Both mercenaries and Corrupted Heroes get stronger rare rolls and reach six affixes at 105. They get unique weapons at 110, helms, armor and shields where applicable at 115, and gloves, boots and belts at 120. Expect runeword armor at 125 and runeword weapons at 130.
 
 Monster zones have at least four enemies at depth 100. The minimum rises by one every 25 depths, up to nine at depth 225.
 

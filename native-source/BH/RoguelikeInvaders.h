@@ -61,75 +61,93 @@ constexpr int SkillRank(int depth) {
 // D2Common +1F980 restricts monster pairs to a separate class whitelist.
 struct HeroKit {
     int level, quality;
-    HeroPiece pieces[6];
+    HeroPiece pieces[7]; // Optional shield for one-handed clones.
 };
 constexpr bool IsHero(int monster) {
     return monster >= 1183 && monster <= 1189;
 }
-constexpr HeroKit HeroGear(int monster, int depth) {
-    if (depth <= 50 || !IsHero(monster)) return {};
-    struct Bases { const char *weapon, *shield, *helm; };
-    constexpr Bases kits[][2] = {
-        {{"am6", nullptr, "ci1"}, {"amb", nullptr, "ci3"}}, // Amazon bow
-        {{"9lw", nullptr, "xhm"}, {"7lw", nullptr, "uhm"}}, // Assassin claws
-        {{"9bs", nullptr, "baa"}, {"7bs", nullptr, "baf"}}, // Barbarian sword
-        {{"9cl", "xsh", "dr8"}, {"7cl", "ush", "drd"}},     // Druid club + pelt
-        {{"9bw", "ne7", "xsk"}, {"7bw", "neg", "usk"}},     // Necromancer wand + head
-        {{"9fl", "pa8", "xrn"}, {"7fl", "pad", "urn"}},     // Paladin flail + shield
-        {{"8cs", nullptr, "xsk"}, {"6cs", nullptr, "usk"}}, // Sorceress staff
-    };
-    const bool elite = depth >= 90;
-    const auto& bases = kits[monster - 1183][elite];
-    return {depth < 99 ? depth : 99, depth < 70 ? 4 : 6, {
-        {bases.weapon, 4}, {bases.shield, 5}, {bases.helm, 1},
-        {elite ? "utp" : "xtp", 3}, {depth >= 110 ? "uhg" : nullptr, 10},
-        {depth >= 130 ? "uhb" : nullptr, 9},
-    }};
+constexpr bool FireCaster(int monster) { return monster == 1284 || monster == 1186; }
+constexpr bool Caster(int monster) {
+    return FireCaster(monster) || monster == 1285 || monster == 1187 || monster == 1189;
 }
 
-// S14 compiled IDs: zero-based UniqueItems and Runes rows. A named piece
-// replaces its underlying rare, never a separate treasure roll.
-constexpr HeroKit HireGear(const Company& company, int depth) {
-    if (depth < 80) return {};
-    const bool fire = company.monster.id == 1284;
-    const bool caster = fire || company.monster.id == 1285;
-    HeroKit kit{depth < 99 ? depth : 99, depth < 90 ? 4 : 6, {
-        {company.elite, 4}, {"uhm", 1}, {"utp", 3}, {"uhg", 10}, {"uhb", 9}, {"uhc", 8},
+// Both kinds of invader use the same promotion schedule. Preserve a hero's
+// existing rare unlock at 70, before hostile hirelings can appear.
+constexpr HeroKit Outfit(int monster, int depth, const char* weapon,
+    HeroPiece unique, HeroPiece word) {
+    const bool fire = FireCaster(monster);
+    const bool caster = Caster(monster);
+    HeroKit kit{depth < 99 ? depth : 99, depth < (IsHero(monster) ? 70 : 90) ? 4 : 6, {
+        {weapon, 4}, {"uhm", 1}, {"utp", 3}, {"uhg", 10}, {"uhb", 9}, {"uhc", 8},
     }};
     auto& pieces = kit.pieces;
-    if (depth >= 130) pieces[0] = company.unique;
-    if (depth >= 140) {
+    if (depth >= 110) pieces[0] = unique;
+    if (depth >= 115) {
         pieces[1] = caster ? HeroPiece{"uap", 1, 248, "Harlequin Crest"}
                            : HeroPiece{"usk", 1, 345, "Andariel's Visage"};
         pieces[2] = fire ? HeroPiece{"uui", 3, 358, "Ormus' Robes"}
                          : HeroPiece{"upl", 3, 251, "Arkaine's Valor"};
     }
-    if (depth >= 150) {
+    if (depth >= 120) {
         pieces[3] = caster ? HeroPiece{"utg", 10, 424, "Occultist"}
                            : HeroPiece{"uhg", 10, 391, "Steelrend"};
         pieces[4] = {"uvb", 9, 369, "Sandstorm Trek"};
         pieces[5] = caster ? HeroPiece{"ulc", 8, 373, "Arachnid Mesh"}
                            : HeroPiece{"uvc", 8, 374, "Nosferatu's Coil"};
     }
-    if (depth >= 160) pieces[2] = caster
+    if (depth >= 125) pieces[2] = caster
         ? HeroPiece{"utp", 3, 24, "Bound by Duty", 4} // Chains of Honor
         : HeroPiece{"utp", 3, 66, "Fortitude", 4};
-    if (depth >= 170) pieces[0] = company.word;
+    if (depth >= 130) pieces[0] = word;
+    return kit;
+}
+
+constexpr HeroKit HireGear(const Company& company, int depth) {
+    if (depth < 80) return {};
+    return Outfit(company.monster.id, depth, company.elite, company.unique, company.word);
+}
+
+constexpr HeroKit HeroGear(int monster, int depth) {
+    if (depth <= 50 || !IsHero(monster)) return {};
+    struct Hero {
+        const char *exceptional, *elite;
+        HeroPiece unique, word;
+    };
+    // Compiled S14 UniqueItems and Runes indices, in Invader row order.
+    constexpr Hero heroes[] = {
+        {"am6", "amb", companies[0].unique, {"amb", 4, 70, "Faith", 4}},
+        {"9lw", "7lw", {"7lw", 4, 368, "Firelizard's Talons"}, {"7lw", 4, 42, "Chaos", 3}},
+        {"9bs", "7bs", companies[4].unique, companies[4].word},
+        {"9cl", "7cl", {"7fl", 4, 360, "Stormlash"}, {"7fl", 4, 37, "Heart of the Oak", 4}},
+        {"9bw", "7bw", companies[3].unique, {"7bw", 4, 22, "White", 2}},
+        {"9fl", "7fl", {"7sc", 4, 371, "Heaven's Light"}, {"7wa", 4, 83, "Death", 5}},
+        {"8cs", "6cs", {"6ws", 4, 322, "Mang Song's Lesson"}, companies[3].word},
+    };
+    const auto& hero = heroes[monster - 1183];
+    const bool shield = monster >= 1186 && monster <= 1188;
+    if (depth < 70) return {depth, 4, {
+        {hero.exceptional, 4}, {"xhm", 1}, {"xtp", 3}, {"xhg", 10}, {"xhb", 9}, {"zhb", 8},
+        {shield ? "xsh" : nullptr, 5},
+    }};
+    auto kit = Outfit(monster, depth, hero.elite, hero.unique, hero.word);
+    if (shield) kit.pieces[6] = depth >= 115 ?
+        HeroPiece{"uit", 5, 253, "Stormshield"} : HeroPiece{"ush", 5};
     return kit;
 }
 
 // Alternate prefixes/suffixes, using one-based rows within the compiled
 // MagicPrefix/MagicSuffix tables. Each side has three distinct affix groups.
 struct HireMods { int rows[6]; };
-constexpr HireMods HireAffixes(const Company& company, int slot, int depth) {
-    const bool fire = company.monster.id == 1284;
-    const bool caster = fire || company.monster.id == 1285;
+constexpr HireMods HireAffixes(int monster, int slot, int depth) {
+    const bool caster = Caster(monster);
     switch (slot) {
     case 4:
         // Wands: fire or magic mastery, cast rate. Physical: enhanced damage,
         // speed, Master's damage/AR, flat damage and additional AR.
-        if (caster) return {{350, fire ? 998 : 1013, 389, 978, 409, 380}};
-        return {{depth < 90 ? 192 : depth < 100 ? 193 : 194, 168, 264, 202, 245, 226}};
+        if (caster) return {{350, FireCaster(monster) ? 998 : monster == 1189 ? 1001 : 1013,
+                              389, 978, 409, 380}};
+        return {{depth < 90 ? 192 : depth < 95 ? 193 : 194, 168, 264, 202, 245, 226}};
+    case 5: return {{150, 331, 350, 264, 409, 798}};
     case 1: return {{150, 331, caster ? 351 : 915, 264, caster ? 410 : 961, 798}};
     case 3: return {{150, 318, caster ? 390 : 761, caster ? 818 : 264, 325, 797}};
     case 10: return {{caster ? 370 : 961, caster ? 817 : 170, 150, 386, caster ? 409 : 921, 358}};
@@ -138,12 +156,13 @@ constexpr HireMods HireAffixes(const Company& company, int slot, int depth) {
     default: return {};
     }
 }
-constexpr unsigned HireAffixCount(int depth) {
-    return depth < 80 ? 0 : depth >= 120 ? 6 : 2 + (depth - 80) / 10;
+constexpr unsigned HireAffixCount(int depth, bool hero) {
+    if (depth < 80) return 0;
+    if (depth < 90) return hero ? 3 : 2;
+    return depth >= 105 ? 6 : 3 + (depth - 90) / 5;
 }
-// Raise the native roll floor gradually, reaching perfect rolls at 129.
 constexpr int HireRollFloor(int low, int high, int depth) {
-    return depth <= 80 ? low : depth >= 129 ? high : low + (high - low) * (depth - 80) / 49;
+    return depth <= 80 ? low : depth >= 109 ? high : low + (high - low) * (depth - 80) / 29;
 }
 
 constexpr bool NecromancerMinion(int leader, unsigned child) {

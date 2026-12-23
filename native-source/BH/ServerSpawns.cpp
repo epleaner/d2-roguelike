@@ -3466,7 +3466,6 @@ UnitAny* RollNaturalDrop(void* game, Drop* drop, int flags, const ItemsTxt* base
 struct HireConstruction {
     UnitAny* owner;
     int baseId, depth;
-    const RoguelikeInvaders::Company* company;
     const RoguelikeInvaders::HeroPiece& piece;
     WORD affixes[6]{};
     UnitAny* created = nullptr;
@@ -6585,6 +6584,8 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
     const int originalLevel = *reinterpret_cast<int*>(region + 0x2dc);
     const int originalBaseLevel = *reinterpret_cast<int*>(region + 0x2e0);
     LevelsTxt replacement = baseline;
+    // Arena scenery must not inherit the campaign quest of its source map.
+    replacement.nQuest = 0;
     TownBinding town;
     const auto* preset = EventMap(zone);
     if (!preset && zone.kind == Pending::ZoneKind::Merchant) return Failure("missing Market act");
@@ -9476,7 +9477,8 @@ bool RollHireAffixes(UnitAny* item, HireConstruction& request) {
     const auto apply = NativeAffixDispatcher();
     if (!apply || !ExactAffixes(item, emptyAffixes)) return false;
     const auto* table = D2COMMON_10492_DATATBLS_GetMagicAffixDataTables();
-    const auto mods = HireAffixes(*request.company, request.piece.slot, request.depth);
+    const int monster = request.owner->dwTxtFileNo;
+    const auto mods = HireAffixes(monster, request.piece.slot, request.depth);
     const auto total = [item]() -> int64_t {
         const auto* list = D2COMMON_GetItemPropertyList(item, 0, 0x40);
         if (!list) return 0;
@@ -9488,7 +9490,7 @@ bool RollHireAffixes(UnitAny* item, HireConstruction& request) {
     };
     auto previous = total();
     if (previous < 0) return false;
-    for (unsigned i = 0; i < HireAffixCount(request.depth); ++i) {
+    for (unsigned i = 0; i < HireAffixCount(request.depth, IsHero(monster)); ++i) {
         const bool suffix = i % 2 != 0;
         const auto* start = suffix ? table->pMagicSuffix : table->pMagicPrefix;
         const auto* end = suffix ? table->pMagicPrefix : table->pAutoMagic;
@@ -9716,8 +9718,8 @@ bool EquipInvader(void* game, UnitAny* monster, int depth, json& observation) {
             return false;
         }
         const int quality = piece.Quality(kit.quality);
-        HireConstruction request{monster, baseId, depth, company, piece};
-        if (company) {
+        HireConstruction request{monster, baseId, depth, piece};
+        if (depth >= 80) {
             if (base->dwultracode != code || constructingHire) {
                 observation["gear_error"] = "invalid elite base or nested hireling construction";
                 return false;
@@ -9725,7 +9727,7 @@ bool EquipInvader(void* game, UnitAny* monster, int depth, json& observation) {
             constructingHire = &request;
         }
         CreateHeroPiece(entry, game, monster, code, piece.slot, kit.level, quality);
-        if (company) {
+        if (depth >= 80) {
             constructingHire = nullptr;
             if (!request.created) {
                 observation["gear_error"] = request.stage;
@@ -9748,13 +9750,13 @@ bool EquipInvader(void* game, UnitAny* monster, int depth, json& observation) {
         }
         gear.push_back({{"id", item->dwUnitId}, {"code", piece.code}, {"slot", piece.slot},
             {"quality", item->pItemData->dwQuality}, {"item_level", item->pItemData->dwItemLevel}});
-        if (company && !ReadHireGear(item, request, gear.back())) {
+        if (depth >= 80 && !ReadHireGear(item, request, gear.back())) {
             observation["gear_error"] = "hostile hireling modifier or identity readback failed";
             observation["failed_slot"] = piece.slot;
             return false;
         }
     }
-    if (company && !LimitHireResistances(monster)) {
+    if (!LimitHireResistances(monster)) {
         observation["gear_error"] = "equipped hireling resistance readback failed";
         return false;
     }
@@ -13120,9 +13122,11 @@ bool PreserveNativeMonsterClass(void* game, int area, int monsterClass) {
 int CombatRunDepth(void* game, int area) {
     if (!game || game != zoneGame || area < 13 || area > 254) return 0;
     const ZoneSlot& zone = zoneSlots[area];
-    if (!zone.configured ||
-        (zone.kind != Pending::ZoneKind::Monster && !BossZone(zone.kind)) ||
-        zone.depth < 1 || zone.depth > 99) return 0;
+    // Optional event fights are not kill-gated, but their actors still
+    // need the same combat curve as ordinary and boss encounters.
+    if (!zone.configured || zone.depth < 1 || zone.depth > 99 ||
+        (zone.kind != Pending::ZoneKind::Monster && !BossZone(zone.kind) &&
+         zone.kind != Pending::ZoneKind::EvilUrns && !SummitHunt(zone.kind))) return 0;
     return zone.absoluteDepth > 99 ? zone.absoluteDepth : zone.depth;
 }
 unsigned TooltipRunDepth() {
