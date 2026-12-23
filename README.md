@@ -79,7 +79,8 @@ Town Portal and Identify scrolls and tomes aren’t available. Monsters have an 
 - **Bosses:** Both your level and depth must qualify. Act bosses need at least 12 for Andariel, 22 for Duriel, 26 for Mephisto, 40 for Diablo and 60 for Baal. Higher monster level requirements still apply.
 - **Depths 31–80:** You lose 2 points of elemental and poison resistance per depth, for a total of −100. The All Resistances inscription offsets part of the penalty.
 - **Depths 61–120:** Monsters’ minimum base physical resistance rises by one point per floor, reaching 20% at 80, 40% at 100 and 60% at 120. Higher resistances and existing immunities stay in place. The increase alone won’t create a new immunity, and curses still work.
-- **Depths 31–99:** Each floor adds 1 percentage point of monster life and half a point of physical attack damage. Weak attacks also gain a rising minimum. Both bonuses keep growing more slowly after level 99.
+- **Depths 31–99:** Each floor adds 1 percentage point of monster life and half a point of physical attack damage. Weak attacks also gain a rising minimum. Regular monsters use the same attack rating and defense scaling as scripted enemies.
+- **Past 99:** Monster life keeps growing. The extra damage now applies to melee, missiles, spells and damage over time. At depth 199, hits deal about 28% more damage than at 99. New monster portals roll stronger threats and rewards, with more rare portals and more modifiers. Saved choices keep their rolls.
 - **Depth 40:** Monster maps gain an Extra Strong pack. From depth 60, it includes a champion.
 - **Depth 51:** A PD2 Invader of your class can hunt you on monster maps. The chance grows every floor: 10% at 60, 55% at 80 and 100% at 100. Starting at 100, a second Nemesis can be any of the seven classes. Its chance starts at 0.25% and rises by 0.25 percentage points per floor, up to 10%.
   Look for **clone** in dark gray after the monster name. A gold name warns you which mercenaries will attack: **Rogues**, **Desert Guards**, **Iron Wolves**, **Ascendants** or **Barbarians**.
@@ -129,7 +130,9 @@ Some rings, amulets and boots grant 1% Magic Find or monster XP per zone entered
 | Alkor | Craft Infusions and bases for crafting |
 | Gheed | Five unidentified items, 1,000,000 gold each. Every purchase rolls a unique in the chosen base family. |
 
-Gheed rolls the base tier when you buy. Normal is always possible. Exceptional unlocks at character level 35 and Elite at 65. Reopening his shop won’t refresh the choices.
+Market stock follows run depth, not character level. Stock item level is depth plus five, capped at 99. Eligible gear goes from 5% rare at depth 1 to 80% at 99.
+
+Gheed rolls the base tier when you buy. Normal is always possible. Exceptional unlocks at depth 35 and Elite at 65. Reopening his shop won’t refresh the choices.
 
 Anya and Alkor display rings on the left and amulets on the right. Markets have no stash or waypoint.
 

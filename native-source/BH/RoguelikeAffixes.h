@@ -17,7 +17,20 @@ struct QualityWeights {
     unsigned rare = 0;
 };
 
+// Half of each post-cap increase at 199, approaching its limit at extreme
+// depths. Round magnitudes away from zero so even depth 100 moves both ends.
+constexpr unsigned DepthIncrease(unsigned depth, unsigned limit) noexcept {
+    if (depth <= 99) return 0;
+    const std::uint64_t extra = depth - 99;
+    return static_cast<unsigned>((extra * limit + extra + 99) / (extra + 100));
+}
+
 inline QualityWeights QualityAtDepth(unsigned depth) {
+    if (depth > 99) {
+        const unsigned normal = 100 - DepthIncrease(depth, 90);
+        const unsigned rare = 9000 + DepthIncrease(depth, 900);
+        return {normal, 10000 - normal - rare, rare};
+    }
     const unsigned progress = depth < 1 ? 0 : depth - 1;
     const unsigned normalProgress = (std::min)(progress, 18u);
     const unsigned rareProgress = (std::min)(progress, 35u);
@@ -77,19 +90,78 @@ struct Roll {
     int densityPercent = 0;
     int magicFind = 0;
     int monsterHealthPercent = 0;
+    bool deepRoll = false;
 };
+
+// Only continuous stock properties. Never scale flags, monster IDs, skill
+// layers, corruption, or converted event counters. Respect native zero (+1)
+// and never reduce an already stronger stock roll to a tuning ceiling.
+constexpr int DeepStatValue(unsigned depth, unsigned id, int value) noexcept {
+    if (depth <= 99 || !value) return value;
+    const bool penalty = (id >= 410 && id <= 413) || (id >= 418 && id <= 421) ||
+        (id >= 428 && id <= 431);
+    if (value < 0 && !penalty) return value;
+    int limit = 0;
+    switch (id) {
+    case 370: case 371: limit = 1000; break;
+    case 372: limit = 300; break;
+    case 373: limit = 100; break;
+    case 376: case 377: case 378: case 379: case 380: case 381:
+    case 382: case 383: case 385: case 386: limit = 65535; break;
+    case 414: case 415: case 416: case 417: limit = 50; break;
+    case 418: case 419: case 420: case 421: limit = 20; break;
+    case 388: case 389: case 390: case 391:
+    case 394: case 395: case 405: case 426:
+    case 432: case 433: case 434: case 435: case 436:
+        limit = 300; break;
+    case 396: case 397: case 398: case 399: limit = 40; break;
+    case 400: limit = 500; break;
+    case 402: limit = 2048; break;
+    case 403: limit = 25; break;
+    case 392: case 393: case 401: case 404:
+    case 406: case 407: case 408: case 409:
+    case 410: case 411: case 412: case 413:
+    case 428: case 429: case 430: case 431:
+        limit = 100; break;
+    default: return value;
+    }
+    if (value >= limit || value <= -limit) return value;
+    const int magnitude = value < 0 ? -value : value;
+    const int scaled = (std::min)(limit, magnitude + int(DepthIncrease(depth, magnitude)));
+    return value < 0 ? -scaled : scaled;
+}
+
+// Resolve once, before preview, focus conversion and snapshotting. Refocusing
+// and loading only read these values; neither rolls nor scales them again.
+inline void ResolveStats(Roll& roll, unsigned depth) {
+    roll.deepRoll = depth > 99;
+    for (unsigned i = 0; i < roll.statCount; ++i) {
+        auto& stat = roll.stats[i];
+        stat.value = DeepStatValue(depth, stat.mapStat, stat.value);
+        if (stat.mapStat == 374) roll.areaLevel += stat.value;
+        if (stat.mapStat == 372) roll.densityPercent += stat.value;
+        if (stat.mapStat == 370) roll.magicFind += stat.value;
+        if (stat.mapStat == 405) roll.monsterHealthPercent += stat.value;
+    }
+}
 // Count one representative stat per compound modifier (e.g. attack/cast
 // speed and all-resistance penalties), never the label color or player buffs.
-constexpr unsigned DangerStrength(const NativeStat& stat) {
+constexpr unsigned DangerStrength(const NativeStat& stat, bool deepRoll = false) {
     const unsigned id = stat.mapStat;
-    if ((id >= 410 && id <= 413) || id == 428)
-        return stat.value < 0 ? 6u : 0u;
+    if ((id >= 410 && id <= 413) || id == 428 || (deepRoll && id == 418)) {
+        if (stat.value >= 0) return 0;
+        return deepRoll ? 7u + unsigned(-(std::max)(-100, stat.value)) / 10 : 6u;
+    }
     if (id == 437 || id == 470 || id == 498 || id == 499)
         return 10; // Dolls, Souls, extra boss, Minions of Destruction.
     const bool threat = (id >= 388 && id <= 392) || id == 405 ||
         id == 407 || id == 408 || id == 426 || id == 427 ||
         (id >= 432 && id <= 436);
-    if (!threat || stat.value <= 0) return 0;
+    const bool extraThreat = (id >= 394 && id <= 404) || id == 406 || id == 409 ||
+        (id >= 414 && id <= 417) || id == 377 || id == 379 || id == 381 || id == 383 || id == 386;
+    if (stat.value <= 0 || (!threat && !(deepRoll && extraThreat))) return 0;
+    if (deepRoll && id != 427)
+        return 4u + (std::min)(unsigned(stat.value), 300u) / 10u;
     return 3u + (std::min)(unsigned(stat.value), 100u) / 15u;
 }
 inline void ApplyRewardFocus(Roll& roll, RoguelikeLoot::RewardFocus focus,
@@ -137,7 +209,7 @@ inline void ApplyRewardFocus(Roll& roll, RoguelikeLoot::RewardFocus focus,
     unsigned active = 0;
     for (unsigned i = 0; i < total; ++i) {
         if (!keep(roll.stats[i])) continue;
-        strength += DangerStrength(roll.stats[i]);
+        strength += DangerStrength(roll.stats[i], roll.deepRoll);
         if (i != active) std::swap(roll.stats[i], roll.stats[active]);
         ++active;
     }
@@ -208,9 +280,11 @@ Roll Generate(unsigned depth, const Candidate* pool, std::size_t poolCount, Rand
     const unsigned tierBit = 1u << TierIndex(depth);
     result.quality = RollQuality(depth, random);
     if (result.quality == Quality::Normal) return result;
-    const unsigned target = result.quality == Quality::Magic ?
-        static_cast<unsigned>(std::uniform_int_distribution<int>(1, 2)(random)) :
-        static_cast<unsigned>(std::uniform_int_distribution<int>(2, 3)(random));
+    const unsigned minimum = result.quality == Quality::Magic ? 1u : 2u;
+    const unsigned target = depth <= 99 ?
+        static_cast<unsigned>(std::uniform_int_distribution<int>(minimum, minimum + 1)(random)) :
+        minimum + (std::uniform_int_distribution<unsigned>(0, 9999)(random) <
+            5000 + DepthIncrease(depth, 4500));
     std::array<const Candidate*, 3> selected{};
     unsigned prefixCount = 0, suffixCount = 0;
     while (result.count < target) {

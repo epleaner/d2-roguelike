@@ -368,9 +368,13 @@ constexpr bool IsEquipment(Category category) {
         category == Category::Circlet;
 }
 
+constexpr int StockItemLevel(int depth) {
+    return depth < 1 ? 0 : depth >= 94 ? 99 : depth + 5;
+}
+
 // Vendor gear is magic unless the compiled base permits rare quality.
-constexpr unsigned ShopRarePercent(int playerLevel) {
-    const int level = playerLevel < 1 ? 1 : playerLevel > 99 ? 99 : playerLevel;
+constexpr unsigned ShopRarePercent(int depth) {
+    const int level = depth < 1 ? 1 : depth > 99 ? 99 : depth;
     return 5u + 75u * static_cast<unsigned>(level - 1) / 98u;
 }
 

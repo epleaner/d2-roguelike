@@ -11,8 +11,8 @@ constexpr unsigned kPrice = 1000000;
 constexpr unsigned kChoices = 5;
 constexpr unsigned kSoldOut = (1u << kChoices) - 1;
 
-constexpr unsigned TierCount(int level) {
-    return level < 1 || level > 99 ? 0 : level < 35 ? 1 : level < 65 ? 2 : 3;
+constexpr unsigned TierCount(int depth) {
+    return depth < 1 ? 0 : depth < 35 ? 1 : depth < 65 ? 2 : 3;
 }
 
 // Only GUIDs cross from the server to the client price thread. A slot stays

@@ -10,6 +10,7 @@
 #include "RoguelikeAffixes.h"
 #include "RoguelikePortalLabels.h"
 #include "RoguelikeProgression.h"
+#include "RoguelikeMonsterScaling.h"
 #include "RoguelikeInvaders.h"
 #include "RoguelikeAura.h"
 #include "RoguelikeBosses.h"
@@ -407,6 +408,7 @@ std::array<BossDamageSource, 3 * 17> runBossDamageSources{}; // Three bosses, up
 unsigned runBossDamageCount = 0;
 unsigned runScaledHits = 0;
 unsigned runScaledMissileHits = 0;
+std::array<int, 7> hitBefore{}, hitAfter{};
 unsigned runBossProjectileHits = 0;
 int runBossProjectileOriginal = 0, runBossProjectileApplied = 0;
 unsigned runBossProjectileComponent = 0;
@@ -877,6 +879,10 @@ bool MarketActive(int area) {
         zoneSlots[area].configured &&
         zoneSlots[area].kind == Pending::ZoneKind::Merchant && runCleared[area];
 }
+int MarketStockDepth() {
+    const int area = runStage.load(std::memory_order_acquire);
+    return area >= 13 && area < 255 ? (std::min)(99, zoneSlots[area].depth) : 0;
+}
 // Sold-back items can reach native placement outside the stock fill scope.
 bool MarketRejectsResale(UnitAny* item) {
     return Readable(item, sizeof(UnitAny)) && item->dwType == UNIT_ITEM &&
@@ -1017,7 +1023,7 @@ unsigned filteredAkaraPotions = 0;
 bool observedAkaraTrade = false;
 // D2Game BEE30: EAX=game, ECX=item code, five callee-cleaned stack args.
 __declspec(naked) UnitAny* __stdcall CreateMarketStockItem(
-    void* game, UnitAny* npc, DWORD code, int quality, int itemLevel, int playerLevel) {
+    void* game, UnitAny* npc, DWORD code, int quality, int itemLevel, int stockLevel) {
     __asm {
         push ebx
         mov ebx, [esp + 8]
@@ -1127,7 +1133,7 @@ UnitAny* __stdcall GheedPurchase(void* game, UnitAny* player, UnitAny* npc,
     const auto* base = D2COMMON_GetItemText(stock->dwTxtFileNo);
     const auto* records = Tables();
     DWORD* seed = MarketStoreSeed(game);
-    const unsigned tiers = RoguelikeGheed::TierCount(MarketCharacterLevel());
+    const unsigned tiers = RoguelikeGheed::TierCount(MarketStockDepth());
     if (!base || !GheedUniqueTable(records) || !seed || !tiers) return nullptr;
     const DWORD codes[] = {base->dwcode, base->dwubercode, base->dwultracode};
     const DWORD code = codes[tiers == 1 ? 0 : MarketNativeRandom(seed, 0, tiers)];
@@ -2597,9 +2603,8 @@ int MarketTabForStockItem(UnitAny* item,
         return -1;
     const int baseId = static_cast<int>(item->dwTxtFileNo);
     const int playerClass = static_cast<int>(stockMarketPlayer->dwTxtFileNo);
-    const int playerLevel = D2COMMON_GetUnitStat(stockMarketPlayer, STAT_LEVEL, 0);
-    if (playerLevel < 1 || playerLevel > 99) return -1;
-    const int itemLevel = (std::min)(99, playerLevel + 5);
+    const int itemLevel = MerchantQuality::StockItemLevel(MarketStockDepth());
+    if (!itemLevel) return -1;
     MerchantQuality::ItemTypeFacts facts{};
     if (!MarketTypeFactsForBase(
             stockMarketBases, stockMarketTypes, baseId, itemLevel, facts))
@@ -2624,10 +2629,10 @@ struct MarketRoleCandidate {
     bool rareAllowed = false;
 };
 bool MarketRoleCandidateForBase(const D2ItemDataTbl* bases,
-    const sgptDataTable* records, int baseId, int itemLevel, int playerLevel,
+    const sgptDataTable* records, int baseId, int itemLevel, int depth,
     int playerClass, MerchantQuality::Merchant role,
     MarketRoleCandidate& candidate) {
-    if (!RewardLevelsValid(itemLevel, playerLevel) || baseId < 0 ||
+    if (!RewardLevelsValid(itemLevel, depth) || baseId < 0 ||
         baseId >= bases->nItemsTxtRecordCount)
         return false;
     const ItemsTxt& base = bases->pItemsTxt[baseId];
@@ -2636,7 +2641,7 @@ bool MarketRoleCandidateForBase(const D2ItemDataTbl* bases,
     if (!base.bspawnable || base.bquest || base.bunique || !base.binvwidth ||
         !base.binvheight || (baseId < equipmentCount && base.buseable) ||
         !RoguelikeLoot::RewardBaseLevelsEligible(base.blevel,
-            base.blevelreq, itemLevel, playerLevel, false, false) ||
+            base.blevelreq, itemLevel, depth, false, false) ||
         !RewardBaseItemTypeValid(records, base))
         return false;
     if (MerchantQuality::ForbiddenCode(base.dwcode)) return false;
@@ -2718,7 +2723,7 @@ unsigned OwnedEssences(UnitAny* player) {
 // The essence is not spawnable random equipment, nor permanent vendor stock.
 // Insert once before equipment consumes the grid. BCAA0 only allows bulk
 // buying for permanent stock, so a shift-click also removes this one unit.
-bool StockMarketEssence(void* game, UnitAny* npc, int itemLevel, int playerLevel) {
+bool StockMarketEssence(void* game, UnitAny* npc, int itemLevel, int depth) {
     const int area = runStage.load(std::memory_order_acquire);
     if (!MarketActive(area)) return true;
     auto& offer = zoneSlots[area].essenceOffer;
@@ -2731,7 +2736,7 @@ bool StockMarketEssence(void* game, UnitAny* npc, int itemLevel, int playerLevel
         base != stockMarketBases->pItemsTxt + baseId || base->dwcode != code ||
         !base->bstackable || base->dwspawnstack != 1)
         return MarketEquipmentFailure("invalid_essence_base");
-    UnitAny* item = CreateMarketStockItem(game, npc, code, 2, itemLevel, playerLevel);
+    UnitAny* item = CreateMarketStockItem(game, npc, code, 2, itemLevel, depth);
     if (!item) return MarketEquipmentFailure("essence_placement_failed");
     offer.stocked = true;
     offer.itemId = item->dwUnitId;
@@ -2744,6 +2749,8 @@ bool FillGheedStock(void* game, UnitAny* npc, int playerClass) {
     gheedQuotes.Clear();
     const int area = runStage.load(std::memory_order_acquire);
     const auto& zone = zoneSlots[area];
+    const int depth = MarketStockDepth();
+    const int itemLevel = MerchantQuality::StockItemLevel(depth);
     if (zone.gheedSold == RoguelikeGheed::kSoldOut) {
         marketEquipmentDiagnostic.status = "sold_out";
         return true;
@@ -2779,7 +2786,7 @@ bool FillGheedStock(void* game, UnitAny* npc, int playerClass) {
             stockMarketBases->pItemsTxt[elite].dwnormcode != base.dwcode) continue;
         MarketRoleCandidate candidate{};
         if (!MarketRoleCandidateForBase(stockMarketBases, stockMarketTypes, id,
-                99, 99, playerClass, MerchantQuality::Merchant::Gheed, candidate)) continue;
+                itemLevel, depth, playerClass, MerchantQuality::Merchant::Gheed, candidate)) continue;
         const unsigned slot = eligible < codes.size() ? eligible : random() % (eligible + 1);
         if (slot < codes.size()) codes[slot] = base.dwcode;
         ++eligible;
@@ -2790,7 +2797,7 @@ bool FillGheedStock(void* game, UnitAny* npc, int playerClass) {
         if (zone.gheedSold & (1u << i)) continue;
         // BEE88 uses the last parameter only for native base upgrading.
         // Suppress that roll: the actual tier is selected at purchase.
-        UnitAny* stock = CreateMarketStockItem(game, npc, codes[i], 4, 99, 1);
+        UnitAny* stock = CreateMarketStockItem(game, npc, codes[i], 4, itemLevel, 1);
         if (!stock) return MarketEquipmentFailure("gheed_placement_failed");
         if (!stock->pItemData || stock->pItemData->pOwnerInventory != npc->pInventory)
             return MarketEquipmentFailure("gheed_owner_mismatch");
@@ -2821,19 +2828,18 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
         return MarketEquipmentFailure("invalid_reward_tables");
     if (!Readable(npc->pInventory, sizeof(Inventory)))
         return MarketEquipmentFailure("invalid_npc_inventory");
-    const int playerLevel = D2COMMON_GetUnitStat(player, STAT_LEVEL, 0);
+    const int depth = MarketStockDepth();
     const int playerClass = static_cast<int>(player->dwTxtFileNo);
-    marketEquipmentDiagnostic.playerLevel = playerLevel;
+    marketEquipmentDiagnostic.playerLevel = D2COMMON_GetUnitStat(player, STAT_LEVEL, 0);
     marketEquipmentDiagnostic.playerClass = playerClass;
-    if (playerLevel < 1 || playerLevel > 99 ||
-        playerClass < 0 || playerClass > 6)
-        return MarketEquipmentFailure("invalid_player_class_or_level");
+    if (depth < 1 || playerClass < 0 || playerClass > 6)
+        return MarketEquipmentFailure("invalid_player_class_or_depth");
     DWORD* seed = MarketStoreSeed(game);
     if (!seed) return MarketEquipmentFailure("invalid_market_seed");
-    const int itemLevel = (std::min)(99, playerLevel + 5);
     if (role == MerchantQuality::Merchant::Gheed)
         return FillGheedStock(game, npc, playerClass);
-    if (!StockMarketEssence(game, npc, itemLevel, playerLevel)) return false;
+    const int itemLevel = MerchantQuality::StockItemLevel(depth);
+    if (!StockMarketEssence(game, npc, itemLevel, depth)) return false;
     std::array<MarketRoleCandidate, 2048> candidates;
     std::array<std::array<unsigned, 2048>, 4> pageIndices;
     std::array<unsigned, 4> pageCounts{};
@@ -2844,7 +2850,7 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
          baseId < stockMarketBases->nItemsTxtRecordCount; ++baseId) {
         MarketRoleCandidate candidate{};
         if (!MarketRoleCandidateForBase(stockMarketBases, stockMarketTypes,
-                baseId, itemLevel, playerLevel, playerClass, role, candidate))
+                baseId, itemLevel, depth, playerClass, role, candidate))
             continue;
         const int tab = MerchantQuality::StoreTab(role, candidate.category);
         if (tab < 0 || tab >= static_cast<int>(pageCounts.size())) continue;
@@ -2905,15 +2911,15 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
                 const int roll = MarketNativeRandom(seed, 0, 100);
                 if (roll < 0 || roll >= 100)
                     return MarketEquipmentFailure("invalid_market_random");
-                if (static_cast<unsigned>(roll) < MerchantQuality::ShopRarePercent(playerLevel))
+                if (static_cast<unsigned>(roll) < MerchantQuality::ShopRarePercent(depth))
                     quality = 6;
             }
             if (!CreateMarketStockItem(game, npc, candidate.code,
-                    quality, itemLevel, playerLevel)) {
+                    quality, itemLevel, depth)) {
                 // A failed rare roll must not eliminate the only eligible
                 // base on an empty page. Its magic quality was prevalidated.
                 if (placed || quality != 6 || !CreateMarketStockItem(game, npc,
-                        candidate.code, candidate.quality, itemLevel, playerLevel)) {
+                        candidate.code, candidate.quality, itemLevel, depth)) {
                     std::swap(pageIndices[page][draw], pageIndices[page][--remainingCandidates]);
                     continue;
                 }
@@ -4809,6 +4815,7 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
             {"natural_equipment_last_base", naturalEquipmentBase},
             {"natural_equipment_forced", naturalEquipmentForced},
             {"natural_equipment_rejected", naturalEquipmentRejected},
+            {"depth_damage_before", hitBefore}, {"depth_damage_after", hitAfter},
             {"boss_damage_hits", runScaledHits},
             {"boss_missile_damage_hits", runScaledMissileHits},
             {"boss_owner_projectile_damage_hits", runBossProjectileHits},
@@ -5472,20 +5479,14 @@ bool ResolveMapRoll(void* game, UnitAny* player, unsigned depth,
         if (!resolved) { error = "native map item did not materialize all affix stats"; return false; }
     }
     for (unsigned i = 0; i < roll.count; ++i) {
-        if (roll.modifiers[i].id != kZoneAreaAffix) continue;
+        if (roll.modifiers[i].id != kZoneAreaAffix || depth >= 99) continue;
         if (roll.statCount == roll.stats.size()) {
             error = "native zone stat capacity exceeded"; return false;
         }
         roll.stats[roll.statCount++] = {374, 0, 2001,
             static_cast<int>((std::min)(99u - depth, 1u + (std::min)(depth / 10, 4u)))};
     }
-    for (unsigned i = 0; i < roll.statCount; ++i) {
-        const auto& stat = roll.stats[i];
-        if (stat.mapStat == 374) roll.areaLevel += stat.value;
-        if (stat.mapStat == 372) roll.densityPercent += stat.value;
-        if (stat.mapStat == 370) roll.magicFind += stat.value;
-        if (stat.mapStat == 405) roll.monsterHealthPercent += stat.value;
-    }
+    RoguelikeAffixes::ResolveStats(roll, depth);
     return true;
 }
 struct MapContext {
@@ -11190,6 +11191,8 @@ json ArmRun(void* game, UnitAny* player, const Pending& request) {
     runBossDamageCount = 0;
     runScaledHits = 0;
     runScaledMissileHits = 0;
+    hitBefore.fill(0);
+    hitAfter.fill(0);
     runBossProjectileHits = 0;
     runBossProjectileOriginal = runBossProjectileApplied = 0;
     runRejectedMissileOwners = 0;
@@ -11323,7 +11326,7 @@ json AffixSnapshot(const RoguelikeAffixes::Roll& roll) {
         {"modifiers", std::move(modifiers)}, {"stats", std::move(stats)},
         {"area_level", roll.areaLevel}, {"density_percent", roll.densityPercent},
         {"magic_find", roll.magicFind},
-        {"monster_health_percent", roll.monsterHealthPercent}};
+        {"monster_health_percent", roll.monsterHealthPercent}, {"deep_roll", roll.deepRoll}};
 }
 bool ReadAffixSnapshot(const json& value, RoguelikeAffixes::Roll& roll) {
     int quality, areaLevel, density, magicFind, health;
@@ -11337,6 +11340,8 @@ bool ReadAffixSnapshot(const json& value, RoguelikeAffixes::Roll& roll) {
         value["modifiers"].size() > roll.modifiers.size() ||
         !value.contains("stats") || !value["stats"].is_array() ||
         value["stats"].size() > roll.stats.size()) return false;
+    if (value.contains("deep_roll") && !value["deep_roll"].is_boolean()) return false;
+    roll.deepRoll = value.value("deep_roll", false);
     roll.quality = static_cast<RoguelikeAffixes::Quality>(quality);
     roll.count = static_cast<unsigned>(value["modifiers"].size());
     for (unsigned i = 0; i < roll.count; ++i) {
@@ -13546,9 +13551,10 @@ bool RollChoiceZone(void* game, int target, unsigned progressed,
     }
     RoguelikeAffixes::Roll affixes{};
     if (kind == Pending::ZoneKind::Monster) {
+        const unsigned offerDepth = NextAbsoluteDepth();
         affixes = RoguelikeAffixes::Generate(
-            progressed, mapCatalog.data(), mapCatalogCount, random);
-        if (!ResolveMapRoll(game, runPlayer, progressed, random, affixes, error)) return false;
+            offerDepth, mapCatalog.data(), mapCatalogCount, random);
+        if (!ResolveMapRoll(game, runPlayer, offerDepth, random, affixes, error)) return false;
     }
     const bool natural = kind == Pending::ZoneKind::Monster;
     if (natural && (!naturalEncounter.count ||
@@ -14206,13 +14212,14 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
     pendingPortalSound.store(RoguelikeLoot::PortalSound(effect));
     return true;
 }
+bool IsRunHostile(UnitAny* defender);
 void ScaleRoguelikeDamage(void* game, UnitAny* attacker, UnitAny* defender,
     int bMissile, void* damage) {
     const int level = runStage.load(std::memory_order_acquire);
     if (runGame.load(std::memory_order_acquire) != game || level < 13 ||
         level > 254 || !zoneSlots[level].configured ||
-        !BossZone(zoneSlots[level].kind) ||
-        !runBossDamageCount || !attacker || !defender ||
+        (!BossZone(zoneSlots[level].kind) && zoneSlots[level].absoluteDepth <= 99) ||
+        !attacker || !defender ||
         !Readable(attacker, sizeof(UnitAny)) || !Readable(defender, sizeof(UnitAny)) ||
         !Readable(defender->pPath, sizeof(Path)) ||
         !Readable(defender->pPath->pRoom1, sizeof(Room1)) ||
@@ -14233,34 +14240,43 @@ void ScaleRoguelikeDamage(void* game, UnitAny* attacker, UnitAny* defender,
     if (attacker->dwType != UNIT_MONSTER &&
         !(missileUnit && attacker->dwOwnerType == UNIT_MONSTER)) return;
     const DWORD sourceId = missileUnit ? attacker->dwOwnerId : attacker->dwUnitId;
+    const int depth = CombatRunDepth(game, level);
+    UnitAny* owner = missileUnit ? FindServerMonster(game, sourceId) : attacker;
+    if (!owner || !IsRunHostile(owner)) return;
     WORD nativeLevel = 0;
-    for (unsigned i = 0; i < runBossDamageCount; ++i) {
+    const unsigned bossCount = BossZone(zoneSlots[level].kind) ? runBossDamageCount : 0;
+    for (unsigned i = 0; i < bossCount; ++i) {
         const BossDamageSource& source = runBossDamageSources[i];
         if (source.id != sourceId) continue;
         // Missile owner fields only nominate a monster. Validate its live
         // server identity, and never scale a recycled GUID or another unit.
-        UnitAny* owner = FindServerMonster(game, sourceId);
-        if (!owner || owner != source.unit || (!missileUnit && attacker != owner)) {
+        if (owner != source.unit) {
             if (projectile) ++runRejectedMissileOwners;
             return;
         }
         nativeLevel = source.nativeLevel;
         break;
     }
-    if (!nativeLevel) return;
-    constexpr size_t components[] = {8, 0x10, 0x1c, 0x20, 0x24, 0x28};
-    int scaled[6];
+    if (!nativeLevel && depth <= 99) return;
+    // Physical, fire, lightning, magic, cold, poison rate and burn rate.
+    // Duration, drain, stun and other fields are not damage components.
+    constexpr size_t components[] = {8, 0x10, 0x1c, 0x20, 0x24, 0x28, 0x14};
+    int scaled[std::size(components)];
     auto* bytes = static_cast<BYTE*>(damage);
-    for (unsigned i = 0; i < 6; ++i) {
+    for (unsigned i = 0; i < std::size(components); ++i) {
         const int original = *reinterpret_cast<int*>(bytes + components[i]);
-        if (original < 0) return;
-        const int64_t value = (int64_t(original) * zoneSlots[level].configuredRow.wMonLvl[0] +
-            nativeLevel / 2) / nativeLevel;
+        const int64_t value = nativeLevel && original > 0 ?
+            (int64_t(original) * zoneSlots[level].configuredRow.wMonLvl[0] +
+                nativeLevel / 2) / nativeLevel : original;
         if (value > INT_MAX) return;
-        scaled[i] = static_cast<int>(value);
+        scaled[i] = RoguelikeMonsterScaling::ScaleHit(static_cast<int>(value), depth);
+        if (value > 0 && depth > 99) {
+            hitBefore[i] = static_cast<int>(value);
+            hitAfter[i] = scaled[i];
+        }
     }
-    if (!runDamageNativeLevel || (projectile && !runDamageMissile))
-        for (unsigned i = 0; i < 6; ++i) {
+    if (nativeLevel && (!runDamageNativeLevel || (projectile && !runDamageMissile)))
+        for (unsigned i = 0; i < std::size(components); ++i) {
             const int original = *reinterpret_cast<int*>(bytes + components[i]);
             if (original > 0 && original != scaled[i]) {
                 runDamageOriginal = original;
@@ -14271,10 +14287,10 @@ void ScaleRoguelikeDamage(void* game, UnitAny* attacker, UnitAny* defender,
                 break;
             }
         }
-    if (projectile && sourceId == runBossDamageSources[0].id) {
+    if (nativeLevel && projectile && sourceId == runBossDamageSources[0].id) {
         ++runBossProjectileHits;
         if (!runBossProjectileOriginal)
-            for (unsigned i = 0; i < 6; ++i) {
+            for (unsigned i = 0; i < std::size(components); ++i) {
                 const int original = *reinterpret_cast<int*>(bytes + components[i]);
                 if (original > 0 && original != scaled[i]) {
                     runBossProjectileOriginal = original;
@@ -14284,10 +14300,12 @@ void ScaleRoguelikeDamage(void* game, UnitAny* attacker, UnitAny* defender,
                 }
             }
     }
-    for (unsigned i = 0; i < 6; ++i)
+    for (unsigned i = 0; i < std::size(components); ++i)
         *reinterpret_cast<int*>(bytes + components[i]) = scaled[i];
-    ++runScaledHits;
-    if (projectile) ++runScaledMissileHits;
+    if (nativeLevel) {
+        ++runScaledHits;
+        if (projectile) ++runScaledMissileHits;
+    }
 }
 enum class KillLootClaim { Added, Duplicate, Full };
 KillLootClaim ClaimKillLoot(DWORD unitId) {

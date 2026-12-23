@@ -641,7 +641,7 @@ bool ScaleMonsterResistances(UnitAny* unit, int depth) {
         ApplyResistanceTargets(unit, targets);
 }
 bool ScalePhysicalAttacks(UnitAny* unit, int runDepth) {
-    const int bonus = RoguelikeMonsterScaling::DamageBonusBP(runDepth);
+    const int bonus = RoguelikeMonsterScaling::DamageBonusBP((std::min)(99, runDepth));
     if (!bonus) return true;
     // Normal-difficulty families can still have single-digit damage at
     // level 99. Raise weak attacks without giving non-attackers a new one.
@@ -694,7 +694,10 @@ bool ScaleEncounterMonster(UnitAny* unit, int level, int runDepth,
         return false;
     const auto hire = RoguelikeMonsterScaling::HireMinimums(
         RoguelikeInvaders::CompanyFor(unit->dwTxtFileNo) ? runDepth : 0);
-    return ScaleEncounterStat(unit, STAT_ATTACKRATING, level, nativeLevel, hire.attackRating) &&
+    const int ratingFloor = gGetter(unit, STAT_ATTACKRATING, 0) ?
+        25 * RoguelikeMonsterScaling::Ramp(runDepth) : 0;
+    return ScaleEncounterStat(unit, STAT_ATTACKRATING, level, nativeLevel,
+        (std::max)(ratingFloor, hire.attackRating)) &&
         ScaleEncounterStat(unit, STAT_DEFENSE, level, nativeLevel, hire.defense);
 }
 bool PalaceCombatMap(const Level* level) {
@@ -875,12 +878,8 @@ UnitAny* __fastcall NaturalHook(ConstructorRecord* record) {
     gNaturalCounters[3].fetch_add(1, std::memory_order_relaxed);
     const int level = selected & 0xffff;
     const int depth = ServerSpawns::CombatRunDepth(record->game, cave);
-    if (!ScaleMonsterForZone(unit, level, depth)) return unit;
-    // Natural spawns, unlike supplemental encounters, retain Normal attack
-    // rating. Avoid turning low-level opponents into guaranteed misses.
-    const int rating = static_cast<int>(gGetter(unit, STAT_ATTACKRATING, 0));
-    const int minimum = 25 * RoguelikeMonsterScaling::Ramp(depth);
-    if (rating > 0 && rating < minimum) SetEffective(unit, STAT_ATTACKRATING, minimum);
+    int nativeLevel = 0;
+    if (!ScaleEncounterMonster(unit, level, depth, nativeLevel)) return unit;
     ServerSpawns::ApplyStockMapMonster(record->game, unit, cave);
     gNaturalCounters[4].fetch_add(1, std::memory_order_relaxed);
     return unit;

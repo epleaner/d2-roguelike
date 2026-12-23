@@ -30,6 +30,15 @@ constexpr int BoostRaw(int raw, int bonusBP) noexcept {
     return value > INT_MAX ? INT_MAX : static_cast<int>(value);
 }
 
+// Physical weapon stats already include the depth-99 ramp. Apply only the
+// relative increase above that baseline to the complete server hit.
+constexpr int ScaleHit(int raw, int depth) noexcept {
+    if (raw <= 0 || depth <= 99) return raw;
+    constexpr int baseline = 10000 + DamageBonusBP(99);
+    const auto value = (std::int64_t(raw) * (10000 + DamageBonusBP(depth)) + baseline / 2) / baseline;
+    return value > INT_MAX ? INT_MAX : static_cast<int>(value);
+}
+
 struct HitPoints {
     int currentRaw;
     int maximumRaw;

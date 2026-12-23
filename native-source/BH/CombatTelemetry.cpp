@@ -59,6 +59,23 @@ bool attached = false;
 bool runHookAttached = false;
 std::atomic<CombatTelemetry::KillListener> runListener{nullptr};
 std::atomic<CombatTelemetry::DamageListener> runDamageListener{nullptr};
+// S14 redirects D2Game's damage calls through ProjectDiablo+3A1E20.
+// The shared stdcall target also receives PD2's own direct spell hits.
+using RunHit = void (__stdcall*)(UnitAny*, void*, UnitAny*, BOOL, void*);
+RunHit originalRunHit = nullptr;
+struct ActiveHit { void* damage; ActiveHit* prior; };
+thread_local ActiveHit* currentHit = nullptr;
+void __stdcall RunHitHook(UnitAny* defender, void* game, UnitAny* attacker,
+    BOOL missile, void* damage) {
+    auto scale = runDamageListener.load(std::memory_order_acquire);
+    ActiveHit hit{damage, currentHit};
+    currentHit = &hit;
+    for (auto* prior = hit.prior; prior; prior = prior->prior)
+        if (prior->damage == damage) { scale = nullptr; break; }
+    if (scale && damage) scale(game, attacker, defender, missile, damage);
+    originalRunHit(defender, game, attacker, missile, damage);
+    currentHit = hit.prior;
+}
 
 using DamageNative = void (__stdcall*)(void*, UnitAny*, BOOL, void*);
 // D2Game DE0C0: EAX=defender, stack=(game, attacker, bMissile, damage), ret 16.
@@ -159,17 +176,8 @@ DWORD __stdcall GetterHook(UnitAny* unit, DWORD stat, DWORD layer) {
     return actual;
 }
 void __stdcall BeforeDamage(DamageContext* ctx, UnitAny* defender, void* game,
-    UnitAny* attacker, BOOL bMissile, const BYTE* damage) {
+    UnitAny* attacker, const BYTE* damage) {
     ctx->prior = activeDamage;
-    ctx->damage = damage; // Also track untraced run hits for nested deduplication.
-    // DE0C0 can nest while processing a hit. The same native damage record
-    // must not receive the run multiplier twice in a nested invocation.
-    bool alreadyScaled = false;
-    for (DamageContext* prior = ctx->prior; prior; prior = prior->prior)
-        if (prior->damage == damage) { alreadyScaled = true; break; }
-    auto scale = runDamageListener.load(std::memory_order_acquire);
-    if (scale && damage && !alreadyScaled)
-        scale(game, attacker, defender, bMissile, const_cast<BYTE*>(damage));
     ctx->admitted = StartAdmission();
     ctx->record = ctx->admitted &&
         game == reinterpret_cast<void*>(serverGame.load(std::memory_order_relaxed)) &&
@@ -211,13 +219,11 @@ __declspec(naked) void DamageHook() {
         lea ecx, [esp + 36]
         mov edx, [esp + 116]
         push edx
-        mov edx, [esp + 116]
+        mov edx, [esp + 112]
         push edx
-        mov edx, [esp + 116]
+        mov edx, [esp + 112]
         push edx
-        mov edx, [esp + 116]
-        push edx
-        push dword ptr [esp + 44]
+        push dword ptr [esp + 40]
         push ecx
         call BeforeDamage
         popad
@@ -720,9 +726,12 @@ bool Transaction(bool attach, bool killOnly = false) {
         {reinterpret_cast<void**>(&originalCreate), reinterpret_cast<void*>(CreateHook)},
         {reinterpret_cast<void**>(&originalFree), reinterpret_cast<void*>(FreeHook)}
     };
+    if (killOnly) for (auto& hook : hooks)
+        if (hook.original == reinterpret_cast<void**>(&originalDamage))
+            hook = {reinterpret_cast<void**>(&originalRunHit), reinterpret_cast<void*>(RunHitHook)};
     for (auto& hook : hooks) if ((!killOnly ||
         hook.original == reinterpret_cast<void**>(&originalKill) ||
-        hook.original == reinterpret_cast<void**>(&originalDamage)) &&
+        hook.original == reinterpret_cast<void**>(&originalRunHit)) &&
         (attach ? DetourAttach(hook.original, hook.hook) :
         DetourDetach(hook.original, hook.hook)) != NO_ERROR) {
         DetourTransactionAbort();
@@ -901,6 +910,13 @@ bool ListenForRoguelikeKills(KillListener listener, DamageListener damage,
         runDamageListener.store(damage, std::memory_order_release);
         return true;
     }
+    const auto pd2 = GetModuleHandleA("ProjectDiablo.dll");
+    static constexpr BYTE hit[] = {0x55,0x8b,0xec,0x83,0xe4,0xf8,0x83,0xec,0x0c,
+        0x53,0x56,0x8b,0x75,0x10,0x57,0x85,0xf6,0x0f};
+    if (!Bytes(pd2, 0x3059a0, hit, sizeof(hit))) {
+        error = "unrecognized S14 damage handler"; return false;
+    }
+    originalRunHit = reinterpret_cast<RunHit>(reinterpret_cast<BYTE*>(pd2) + 0x3059a0);
     if (!Bind(error) || !Transaction(true, true)) {
         if (error.empty()) error = "cannot attach isolated kill event";
         return false;
