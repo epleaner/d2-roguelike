@@ -335,6 +335,7 @@ struct DepthMagicState {
     DepthValues bonus{};
 };
 DepthMagicState depthMagic; // Mutated only by the verified server callbacks.
+RoguelikeDepthMagic::DepthSession depthSession;
 using RoguelikeDepthMagic::DepthSnapshot;
 using RoguelikeDepthMagic::SheetValues;
 using RoguelikeDepthMagic::kSheetStats;
@@ -3460,7 +3461,26 @@ UnitAny* RollNaturalDrop(void* game, Drop* drop, int flags, const ItemsTxt* base
     }
     return item;
 }
+// One synchronous +AFCE0 -> +11980 -> +11490 constructor call. Consume
+// before entering PD2 so nested creates (including runes) cannot match it.
+struct HireConstruction {
+    UnitAny* owner;
+    int baseId, depth;
+    const RoguelikeInvaders::Company* company;
+    const RoguelikeInvaders::HeroPiece& piece;
+    WORD affixes[6]{};
+    UnitAny* created = nullptr;
+    const char* stage = "MonEquip dispatch";
+};
+thread_local HireConstruction* constructingHire = nullptr;
+UnitAny* BuildHirePiece(void* game, Drop* drop, int flags, HireConstruction& request);
 UnitAny* __stdcall NaturalDropHook(void* game, Drop* drop, int flags) {
+    if (constructingHire && drop && drop->game == game && drop->spawnType == ITEM_MODE_ON_CURSOR &&
+        drop->unit == constructingHire->owner && drop->baseId == constructingHire->baseId) {
+        auto* request = constructingHire;
+        constructingHire = nullptr;
+        return request->created = BuildHirePiece(game, drop, flags, *request);
+    }
     // Includes summoned adds and native event drops without a monster anchor.
     // Scripted rewards use the original constructor; cursor transfers stay native.
     if (drop && drop->spawnType == ITEM_MODE_ON_GROUND && drop->game == game &&
@@ -6453,7 +6473,8 @@ bool ValidOrdinaryDensity(const Pending::Zone& zone) {
         zone.density == RoguelikeAffixes::NativeDensity(
             zone.densityBaseline, zone.affixes.densityPercent);
 }
-json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
+json ConfigureZone(void* game, UnitAny* player, const Pending& request,
+    bool* startedWrite = nullptr) {
     const Pending::Zone& zone = *request.zoneJob;
     if (!ObservationTelemetry::MatchesContext(request.expectedEpoch, game, player))
         return {{"ok", false}, {"code", "stale_epoch"}, {"request_id", request.id}};
@@ -6605,6 +6626,7 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     if (zone.kind != Pending::ZoneKind::Forge && absoluteDepth > 0 &&
         wcscmp(baseline.wszLevelName, L"The Abyss") == 0)
         swprintf_s(replacement.wszLevelName, L"The Abyss - Level %d", zone.testOnly ? zone.depth : absoluteDepth);
+    if (startedWrite) *startedWrite = true;
     if (!reuse) slot.original = row;
     const LevelsTxt& previous = reuse ? slot.configuredRow : slot.original;
     if (!UpdateLevelRow(row, replacement)) {
@@ -9232,7 +9254,12 @@ bool PlanNonCombatLayout(UnitAny* player, int level, const ZoneSlot& zone, RunLa
     switch (zone.kind) {
     case Kind::Merchant: return PlanRunLayout(room, player, 4, layout, false);
     case Kind::Shrine: return PlanSanctuaryLayout(room, player, layout);
-    case Kind::Forge: return PlanSummitForgeLayout(room, player, level, zone.forgeCount, layout);
+    case Kind::Forge:
+        // A settled altar restores its award and exits, never the three
+        // lecterns. Their exact tiles can be occupied on the next visit.
+        return RoguelikeProgression::ForgeChoiceReopensPortals(
+            zone.forgeSelection, zone.forgeTokenDropped) ||
+            PlanSummitForgeLayout(room, player, level, zone.forgeCount, layout);
     case Kind::Armory: return PlanArmoryLayout(room, player, level, layout);
     case Kind::Chest:
     case Kind::EvilUrns:
@@ -9441,6 +9468,223 @@ void CreateHeroPiece(const BYTE* entry, void* game, UnitAny* monster,
         call entry
     }
 }
+// Restore the native base and automod, then roll private copies of the
+// selected S14 rows. Never edit the affix tables, or the owner's base stats.
+bool RollHireAffixes(UnitAny* item, HireConstruction& request) {
+    using namespace RoguelikeInvaders;
+    static const Pending emptyAffixes{};
+    const auto apply = NativeAffixDispatcher();
+    if (!apply || !ExactAffixes(item, emptyAffixes)) return false;
+    const auto* table = D2COMMON_10492_DATATBLS_GetMagicAffixDataTables();
+    const auto mods = HireAffixes(*request.company, request.piece.slot, request.depth);
+    const auto total = [item]() -> int64_t {
+        const auto* list = D2COMMON_GetItemPropertyList(item, 0, 0x40);
+        if (!list) return 0;
+        if (!ReadableStatArray(list, 256)) return -1;
+        int64_t sum = 0;
+        for (unsigned i = 0; i < list->wStatCount1; ++i)
+            sum += static_cast<int32_t>(list->pStat[i].dwStatValue);
+        return sum;
+    };
+    auto previous = total();
+    if (previous < 0) return false;
+    for (unsigned i = 0; i < HireAffixCount(request.depth); ++i) {
+        const bool suffix = i % 2 != 0;
+        const auto* start = suffix ? table->pMagicSuffix : table->pMagicPrefix;
+        const auto* end = suffix ? table->pMagicPrefix : table->pAutoMagic;
+        const int id = mods.rows[i];
+        if (id <= 0 || id > end - start || !Readable(start + id - 1, sizeof(AutoMagicTxt)))
+            return false;
+        AutoMagicTxt row = start[id - 1];
+        if (!row.wSpawnable || !row.nRare || !row.bFrequency || row.dwLevel > item->pItemData->dwItemLevel)
+            return false;
+        for (auto& mod : row.hMods) {
+            if (mod.dwProp == 0xffffffff) break;
+            if (mod.dwMin < 0 || mod.dwMax < mod.dwMin || mod.dwMax > 1000) return false;
+            mod.dwMin = HireRollFloor(mod.dwMin, mod.dwMax, request.depth);
+        }
+        // All selected properties are positive and additive, including the
+        // second enhanced damage and attack rating rolls on physical weapons.
+        apply(0, nullptr, item, &row, 0, 0);
+        const auto value = total();
+        if (value <= previous) return false;
+        previous = value;
+        const WORD actual = static_cast<WORD>(start - table->pMagicAffixTxt + id);
+        (suffix ? item->pItemData->wSuffix : item->pItemData->wPrefix)[i / 2] = actual;
+        request.affixes[i] = actual;
+    }
+    return true;
+}
+
+// S14 D2Game +1092D (native item duplication) calls +D4A70 with
+// EAX=filler GUID, stack=(game,parent,parent GUID,error,0,1,0,0), RET 20h.
+// Use this server-only path before equip, without touching a player cursor.
+int SocketHireRune(const BYTE* entry, void* game, UnitAny* parent, DWORD target, DWORD rune) {
+    int error = 0, placed = 0;
+    __asm {
+        push 0
+        push 0
+        push 1
+        push 0
+        lea ecx, error
+        push ecx
+        push target
+        push parent
+        push game
+        mov eax, rune
+        call entry
+        mov placed, eax
+    }
+    return placed && !error;
+}
+const RunesTxt* HireWord(const RoguelikeInvaders::HeroPiece& piece) {
+    const int* count = D2COMMON_GetRunesTxtRecords();
+    if (!Readable(count, sizeof(int)) || piece.row <= 0 || piece.row >= *count) return nullptr;
+    const auto* row = D2COMMON_GetRunesTxt(piece.row);
+    if (!Readable(row, sizeof(RunesTxt)) || !row->bComplete || row->bServer ||
+        strncmp(row->szRuneName, piece.name, sizeof(row->szRuneName))) return nullptr;
+    for (unsigned i = 0; i < 6; ++i)
+        if ((static_cast<int>(row->dwRune[i]) > 0) != (i < piece.sockets)) return nullptr;
+    return row;
+}
+bool FillHireWord(void* game, UnitAny* item, const Drop& source,
+    const RoguelikeInvaders::HeroPiece& piece) {
+    const auto* image = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2Game.dll"));
+    if (!image || !setNativeItemStat || !(item->pItemData->dwFlags & ITEM_HASSOCKETS) ||
+        D2COMMON_GetMaxSockets(item) < piece.sockets) return false;
+    const BYTE* entry = image + 0xD4A70;
+    static constexpr BYTE start[] = {0x53,0x55,0x8b,0x6c,0x24,0x14,0x56,0x8b,0x74,0x24,0x10,0x85,0xf6,0x8b,0xd8};
+    static constexpr BYTE update[] = {0x6a,0x00,0x57,0x53,0xe8,0x92,0x5c,0xf3,0xff};
+    static constexpr BYTE success[] = {0x5f,0x5e,0x5d,0xb8,1,0,0,0,0x5b,0xc2,0x20,0};
+    if (!Readable(entry, 0x294) || memcmp(entry, start, sizeof(start)) ||
+        memcmp(entry + 0x211, update, sizeof(update)) ||
+        memcmp(entry + 0x288, success, sizeof(success))) return false;
+    const auto* row = HireWord(piece);
+    if (!row) return false;
+    setNativeItemStat(item, STAT_SOCKETS, piece.sockets, 0);
+    if (D2COMMON_GetUnitStat(item, STAT_SOCKETS, 0) != piece.sockets) return false;
+    D2COMMON_SetItemFlag(item, ITEM_IDENTIFIED, TRUE);
+    Drop rune{};
+    rune.game = game;
+    rune.unit = source.unit;
+    rune.level = source.level;
+    rune.format = source.format;
+    rune.initFlags = 1;
+    rune.spawnType = ITEM_MODE_ON_CURSOR;
+    rune.quality = 2;
+    rune.generationFlags = RoguelikeLoot::DropGenerationFlags(false);
+    for (unsigned i = 0; i < piece.sockets; ++i) {
+        rune.baseId = row->dwRune[i];
+        const auto* base = D2COMMON_GetItemText(rune.baseId);
+        if (!Readable(base, sizeof(ItemsTxt)) || !RoguelikeLoot::NativeRuneCode(base->szCode)) return false;
+        UnitAny* child = originalNaturalDrop(game, &rune, 0);
+        if (!child) return false;
+        D2COMMON_SetItemFlag(child, ITEM_IDENTIFIED, TRUE);
+        if (!SocketHireRune(entry, game, item, item->dwUnitId, child->dwUnitId)) {
+            DiscardGheedItem(game, child);
+            return false;
+        }
+    }
+    return true;
+}
+UnitAny* BuildHirePiece(void* game, Drop* drop, int flags, HireConstruction& request) {
+    const auto& piece = request.piece;
+    if (piece.name && !piece.sockets) {
+        request.stage = "named unique";
+        const auto* records = Tables();
+        const auto* base = D2COMMON_GetItemText(request.baseId);
+        if (!createGheedUnique || !base || !GheedUniqueTable(records) ||
+            static_cast<DWORD>(piece.row) >= records->dwUniqItemsRecs) return nullptr;
+        const auto& row = records->pUniqueItemsTxt[piece.row];
+        if (row.dwCode != base->dwcode || !(row.dwUniqueItemFlags & 1) || !row.dwRarity ||
+            row.wLvl > drop->level || strncmp(row.szName, piece.name, sizeof(row.szName))) return nullptr;
+        // PD2 restores the unique-spawn bit: every squad member can wear the
+        // same item without consuming the player's chance to find that unique.
+        return createGheedUnique(game, request.owner, piece.row, drop->level, ITEM_MODE_ON_CURSOR, 0, 1);
+    }
+    request.stage = "cursor constructor";
+    if (piece.sockets) {
+        const auto* base = D2COMMON_GetItemText(request.baseId);
+        if (!base || base->bgemsockets < piece.sockets) return nullptr;
+        drop->force = TRUE;
+        drop->flags = ITEM_HASSOCKETS | ITEM_IDENTIFIED;
+        drop->maxDurability = drop->minDurability = base->bnodurability ? 0 : base->bdurability;
+        drop->generationFlags = RoguelikeLoot::DropGenerationFlags(true);
+        drop->seed = drop->itemSeed = RoguelikeInvaders::Mix(request.depth ^ (piece.row << 16));
+    }
+    UnitAny* item = originalNaturalDrop(game, drop, flags);
+    if (!item) return nullptr;
+    request.stage = piece.sockets ? "rune insertion" : "native affix roll";
+    if (!item->pItemData || item->dwMode != ITEM_MODE_ON_CURSOR ||
+        item->pItemData->dwQuality != static_cast<DWORD>(drop->quality) ||
+        !(piece.sockets ? FillHireWord(game, item, *drop, piece) : RollHireAffixes(item, request))) {
+        DiscardGheedItem(game, item);
+        return nullptr;
+    }
+    request.stage = "equip";
+    return item;
+}
+bool ReadHireGear(UnitAny* item, const HireConstruction& request, json& result) {
+    const auto& piece = request.piece;
+    const auto* data = item->pItemData;
+    if (item != request.created || !(data->dwFlags & ITEM_IDENTIFIED)) return false;
+    if (piece.sockets) {
+        const auto* row = HireWord(piece);
+        auto* inventory = item->pInventory;
+        if (!row || !(data->dwFlags & ITEM_RUNEWORD) ||
+            D2COMMON_GetUnitStat(item, STAT_SOCKETS, 0) != piece.sockets ||
+            !Readable(inventory, sizeof(Inventory)) || inventory->pOwner != item ||
+            inventory->dwItemCount != piece.sockets || D2COMMON_ITEMS_GetRunesTxtRecordFromItem(item) != row)
+            return false;
+        auto* rune = inventory->pFirstItem;
+        for (unsigned i = 0; i < piece.sockets; ++i) {
+            if (!Readable(rune, sizeof(UnitAny)) || rune->dwType != UNIT_ITEM ||
+                rune->dwMode != ITEM_MODE_SOCKETED_IN_ITEM || rune->dwTxtFileNo != row->dwRune[i] ||
+                !Readable(rune->pItemData, sizeof(ItemData)) || rune->pItemData->pOwnerInventory != inventory)
+                return false;
+            result["runes"].push_back(rune->dwTxtFileNo);
+            rune = rune->pItemData->pNextInvItem;
+        }
+        if (rune) return false;
+        result["runeword"] = piece.name;
+        result["runeword_id"] = piece.row;
+    } else if (piece.name) {
+        if (data->dwFileIndex != static_cast<DWORD>(piece.row)) return false;
+        result["unique"] = piece.name;
+        result["unique_id"] = data->dwFileIndex;
+    } else {
+        for (unsigned i = 0; i < 3; ++i) {
+            if (data->wPrefix[i] != request.affixes[2*i] || data->wSuffix[i] != request.affixes[2*i+1])
+                return false;
+            if (data->wPrefix[i]) result["prefixes"].push_back(data->wPrefix[i]);
+            if (data->wSuffix[i]) result["suffixes"].push_back(data->wSuffix[i]);
+        }
+    }
+    // Expose actual server values, including layered and shifted properties.
+    const auto* mods = piece.sockets ? D2COMMON_GetStateStatList(item, STATE_RUNEWORD)
+                                    : D2COMMON_GetItemPropertyList(item, 0, 0x40);
+    if (!ReadableStatArray(mods, 256) || !mods->wStatCount1) return false;
+    for (unsigned i = 0; i < mods->wStatCount1; ++i) {
+        const auto& stat = mods->pStat[i];
+        result["mods"].push_back(json::array({stat.wStatIndex, stat.wSubIndex, static_cast<int32_t>(stat.dwStatValue)}));
+    }
+    return true;
+}
+// Six player items can put every elemental resistance above 100. Limit
+// the equipped squad member once, before combat, so curses still work.
+bool LimitHireResistances(UnitAny* monster) {
+    constexpr int stats[] = {STAT_DMGREDUCTIONPCT, STAT_MAGICDMGREDUCTIONPCT,
+        STAT_FIRERESIST, STAT_LIGHTNINGRESIST, STAT_COLDRESIST, STAT_POISONRESIST};
+    for (int stat : stats) {
+        const int current = static_cast<int>(D2COMMON_GetUnitStat(monster, stat, 0));
+        const int limit = stat == STAT_DMGREDUCTIONPCT ? 75 : 85;
+        if (current <= limit) continue;
+        const int base = D2COMMON_GetBaseStatSigned(monster, stat, 0);
+        setNativeItemStat(monster, stat, base - (current - limit), 0);
+        if (D2COMMON_GetUnitStat(monster, stat, 0) != static_cast<DWORD>(limit)) return false;
+    }
+    return true;
+}
 bool EquipInvader(void* game, UnitAny* monster, int depth, json& observation) {
     using namespace RoguelikeInvaders;
     const auto* company = CompanyFor(monster->dwTxtFileNo);
@@ -9471,7 +9715,24 @@ bool EquipInvader(void* game, UnitAny* monster, int depth, json& observation) {
             observation["gear_error"] = "invalid invader base or occupied slot";
             return false;
         }
-        CreateHeroPiece(entry, game, monster, code, piece.slot, kit.level, kit.quality);
+        const int quality = piece.Quality(kit.quality);
+        HireConstruction request{monster, baseId, depth, company, piece};
+        if (company) {
+            if (base->dwultracode != code || constructingHire) {
+                observation["gear_error"] = "invalid elite base or nested hireling construction";
+                return false;
+            }
+            constructingHire = &request;
+        }
+        CreateHeroPiece(entry, game, monster, code, piece.slot, kit.level, quality);
+        if (company) {
+            constructingHire = nullptr;
+            if (!request.created) {
+                observation["gear_error"] = request.stage;
+                observation["failed_slot"] = piece.slot;
+                return false;
+            }
+        }
         inventory = monster->pInventory;
         UnitAny* item = Readable(inventory, sizeof(Inventory)) && inventory->pOwner == monster
             ? D2COMMON_GetItemByBodyLoc(inventory, piece.slot) : nullptr;
@@ -9479,7 +9740,7 @@ bool EquipInvader(void* game, UnitAny* monster, int depth, json& observation) {
             item->dwTxtFileNo != static_cast<DWORD>(baseId) || item->dwMode != ITEM_MODE_EQUIPPED ||
             !Readable(item->pItemData, sizeof(ItemData)) || item->pItemData->pOwnerInventory != inventory ||
             item->pItemData->BodyLocation != piece.slot ||
-            item->pItemData->dwQuality != static_cast<DWORD>(kit.quality) ||
+            item->pItemData->dwQuality != static_cast<DWORD>(quality) ||
             item->pItemData->dwItemLevel != static_cast<DWORD>(kit.level)) {
             observation["gear_error"] = "native invader equipment readback failed";
             observation["failed_slot"] = piece.slot;
@@ -9487,6 +9748,15 @@ bool EquipInvader(void* game, UnitAny* monster, int depth, json& observation) {
         }
         gear.push_back({{"id", item->dwUnitId}, {"code", piece.code}, {"slot", piece.slot},
             {"quality", item->pItemData->dwQuality}, {"item_level", item->pItemData->dwItemLevel}});
+        if (company && !ReadHireGear(item, request, gear.back())) {
+            observation["gear_error"] = "hostile hireling modifier or identity readback failed";
+            observation["failed_slot"] = piece.slot;
+            return false;
+        }
+    }
+    if (company && !LimitHireResistances(monster)) {
+        observation["gear_error"] = "equipped hireling resistance readback failed";
+        return false;
     }
     return true;
 }
@@ -10299,6 +10569,7 @@ int CompleteForgeChoice(void* game, UnitAny* player, int level,
         }
         std::lock_guard<std::mutex> lock(mutex);
         choiceNames.erase(id);
+        forge.forgeObjectIds[index] = 0;
     }
     ServerSpawns::OfferChoices(game, level);
     return runError.empty() ? 0 : reject(runError);
@@ -10450,21 +10721,16 @@ int __fastcall ClickHook(void* game, UnitAny* player, BYTE* packet, int size) {
             armed.itemId, armed.effect) ? 0 : 3;
     }
     const bool hadSelectedTarget = player->pPath->pTargetUnit == trigger;
-    if (!ReleaseSelectedTarget(player)) {
-        std::lock_guard<std::mutex> lock(mutex);
-        auto& receipt = portalReceipts.at(choice->id).second;
-        receipt["status"] = "transition_uncertain";
-        receipt["selection"] = {{"code", "target_release_failed"},
-            {"object_id", objectId}};
-        return 3;
-    }
+    // No portal or destination has changed. A failed target release must
+    // not consume this exit or lock the other two.
+    if (!ReleaseSelectedTarget(player)) return 3;
     {
         std::lock_guard<std::mutex> lock(mutex);
         auto selected = selectedTriggerEpochBySource.find(choice->triggerSource);
         if (selected != selectedTriggerEpochBySource.end() &&
             selected->second == choice->expectedEpoch) return 3;
         selectedTriggerEpochBySource[choice->triggerSource] = choice->expectedEpoch;
-    } // Never replay this round's transition, even if configuration fails.
+    }
     json arm = choice->townEntry ? ArmRun(game, player, *choice) :
         json{{"ok", true}, {"status", "already_armed"}};
     if (choice->resumeRun) {
@@ -10481,8 +10747,17 @@ int __fastcall ClickHook(void* game, UnitAny* player, BYTE* packet, int size) {
             "resume_transition_requested" : "transition_uncertain";
         return resumedResult;
     }
+    bool startedWrite = false;
     json roll = choice->townEntry ? json{{"ok", true}, {"status", "first_arena"}} :
-        ConfigureZone(game, player, *choice);
+        ConfigureZone(game, player, *choice, &startedWrite);
+    if (!choice->townEntry && !roll.value("ok", false) && !startedWrite) {
+        // Validation failed before changing the destination. Leave every
+        // original choice selectable; never retry an uncertain native write.
+        std::lock_guard<std::mutex> lock(mutex);
+        selectedTriggerEpochBySource.erase(choice->triggerSource);
+        portalReceipts.at(choice->id).second["selection"] = {{"roll", std::move(roll)}};
+        return 3;
+    }
     json transit = {{"ok", false}, {"error", "one-way route transition not attempted"}};
     int result = 3;
     json population = {{"ok", true}, {"status", "awaiting_native_population"}};
@@ -10874,6 +11149,7 @@ json ArmRun(void* game, UnitAny* player, const Pending& request) {
         }
         retired = result["removed"];
     }
+    depthSession.BeginRun(depthMagic, depthMagicActive);
     runActiveSerial = activeSerial;
     runCharacterName = std::move(characterName);
     runCharacterClass = player->dwTxtFileNo;
@@ -11893,7 +12169,7 @@ bool BuildFreshRunRootZone(int target, unsigned seed,
     error.clear();
     return true;
 }
-json StartTownRun(void* game, UnitAny* player) {
+json StartTownRun(void* game, UnitAny* player, bool automatic = false) {
     if (!PortalArea(player, 1) || runGame.load(std::memory_order_acquire))
         return Failure("start a fresh run in Rogue Encampment");
     autoEntrance.store(AutoEntrance::Handled, std::memory_order_release);
@@ -11904,11 +12180,14 @@ json StartTownRun(void* game, UnitAny* player) {
     observe.operation = ServerMonsters::Operation::Observe;
     const json state = ObservationTelemetry::Capture(game, player, observe);
     if (!state.value("ok", false) || !state.value("coherent", false) ||
-        !state.contains("session_epoch") || !state["session_epoch"].is_string())
+        !state.contains("session_epoch") || !state["session_epoch"].is_string() ||
+        !ObservationTelemetry::MatchesContext(state["session_epoch"].get<std::string>(), game, player)) {
+        // The client can enter town before the server has published its
+        // first coherent epoch. No entrance or saved route has been touched.
+        if (automatic) autoEntrance.store(AutoEntrance::Waiting, std::memory_order_release);
         return Failure("game epoch unavailable for run entrance");
+    }
     const std::string epoch = state["session_epoch"].get<std::string>();
-    if (!ObservationTelemetry::MatchesContext(epoch, game, player))
-        return Failure("game context changed before run entrance");
     if (runAreaUsageGame != game || runAreaUsageEpoch != epoch) {
         runAreaUsageGame = game;
         runAreaUsageEpoch = epoch;
@@ -12541,8 +12820,11 @@ int __fastcall ChatHook(void* game, UnitAny* player, BYTE* packet, int size) {
     }
     if (command == kAutoEntranceCommand) {
         auto expected = AutoEntrance::Queued;
-        if (autoEntrance.compare_exchange_strong(expected, AutoEntrance::Handled))
-            ReportStart(game, player, StartTownRun(game, player));
+        if (autoEntrance.compare_exchange_strong(expected, AutoEntrance::Handled)) {
+            const auto result = StartTownRun(game, player, true);
+            if (autoEntrance.load(std::memory_order_acquire) == AutoEntrance::Handled)
+                ReportStart(game, player, result);
+        }
         return 0;
     }
     if (command == "run start") {
@@ -14843,6 +15125,9 @@ void RestoreRoguelikeZones(bool saveSnapshot) {
     essenceQuoteId.store(0, std::memory_order_release);
     gheedQuotes.Clear();
     marketSaleLimit.store(0, std::memory_order_release);
+    // Only EndSession ends native ownership. Softcore death can rearm in
+    // this game and must still reject a surviving state 0xc6 list.
+    if (saveSnapshot) depthSession.EndSession();
     runGame.store(nullptr, std::memory_order_release);
     remainingMonstersChat.store(0, std::memory_order_release);
     runDeathHandled.store(false, std::memory_order_release);
@@ -15033,9 +15318,17 @@ bool InspectOwnedDeathItems(UnitAny* owner, UnitAny* player,
             data->NodePage == NODEPAGE_STORAGE &&
             (data->ItemLocation == STORAGE_INVENTORY ||
              data->ItemLocation == STORAGE_CUBE);
-        const bool equipment = current->dwMode == ITEM_MODE_EQUIPPED &&
-            data->NodePage == NODEPAGE_EQUIP &&
-            data->ItemLocation == STORAGE_NULL;
+        // S14 D2Common +0x21ACD assigns body grid slots 11/12 node 4,
+        // distinct from both active equipment (3) and the stash storage ID (4).
+        constexpr unsigned secondaryNode = 4;
+        const bool activeSlot = data->BodyLocation >= EQUIP_HEAD &&
+            data->BodyLocation <= EQUIP_GLOVES;
+        const bool secondarySlot = data->BodyLocation == EQUIP_RIGHT_SECONDARY ||
+            data->BodyLocation == EQUIP_LEFT_SECONDARY;
+        const bool equipment = !cursor && current->dwMode == ITEM_MODE_EQUIPPED &&
+            data->ItemLocation == STORAGE_NULL &&
+            ((activeSlot && data->NodePage == NODEPAGE_EQUIP) ||
+             (secondarySlot && data->NodePage == secondaryNode));
         const bool belt = current->dwMode == ITEM_MODE_IN_BELT &&
             data->NodePage == NODEPAGE_BELTSLOTS &&
             data->ItemLocation == STORAGE_NULL;

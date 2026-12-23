@@ -37,11 +37,21 @@ struct HitPoints {
 
 // Invaders inherit Normal's low base life (even less than a common Zombie).
 // Give them a champion-sized floor before applying the usual depth bonuses.
-constexpr void RaiseHeroLife(HitPoints& life, int level) noexcept {
-    const int floor = level * level * kHitPointUnit;
+constexpr void RaiseLifeFloor(HitPoints& life, int hitPoints) noexcept {
+    const int floor = hitPoints * kHitPointUnit;
     if (life.maximumRaw >= floor) return;
     life.currentRaw = static_cast<int>((std::int64_t(life.currentRaw) * floor) / life.maximumRaw);
     life.maximumRaw = floor;
+}
+
+// Pre-equipment minimums. Keep the ordinary depth curve on top for life
+// and physical attacks; attack rating and defense otherwise stop at level 99.
+struct HireStats { int life, attackRating, defense, minDamage, maxDamage; };
+constexpr HireStats HireMinimums(int depth) noexcept {
+    if (depth < 80) return {};
+    const int progress = depth >= 200 ? 120 : depth - 80;
+    return {4800 + 60 * progress, 4000 + 50 * progress, 1200 + 25 * progress,
+            45 + progress / 3, 75 + progress / 2};
 }
 
 constexpr bool ScaleHitPoints(int nativeLevel, int zoneLevel,

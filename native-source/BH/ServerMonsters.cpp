@@ -568,7 +568,10 @@ bool ScaleMonsterLevel(UnitAny* unit, int level, int runDepth) {
     if (!RoguelikeMonsterScaling::ScaleHitPoints(
             nativeLevel, level, nativeHp, nativeMax, scaled)) return false;
     if (runDepth > 50 && RoguelikeInvaders::IsHero(unit->dwTxtFileNo))
-        RoguelikeMonsterScaling::RaiseHeroLife(scaled, level);
+        RoguelikeMonsterScaling::RaiseLifeFloor(scaled, level * level);
+    if (RoguelikeInvaders::CompanyFor(unit->dwTxtFileNo))
+        RoguelikeMonsterScaling::RaiseLifeFloor(scaled,
+            RoguelikeMonsterScaling::HireMinimums(runDepth).life);
     const int bonus = RoguelikeMonsterScaling::LifeBonusBP(runDepth);
     scaled.maximumRaw = RoguelikeMonsterScaling::BoostRaw(scaled.maximumRaw, bonus);
     scaled.currentRaw = RoguelikeMonsterScaling::BoostRaw(scaled.currentRaw, bonus);
@@ -643,13 +646,16 @@ bool ScalePhysicalAttacks(UnitAny* unit, int runDepth) {
     // Normal-difficulty families can still have single-digit damage at
     // level 99. Raise weak attacks without giving non-attackers a new one.
     const int ramp = RoguelikeMonsterScaling::Ramp(runDepth);
+    const auto hire = RoguelikeMonsterScaling::HireMinimums(
+        RoguelikeInvaders::CompanyFor(unit->dwTxtFileNo) ? runDepth : 0);
     constexpr int stats[] = {STAT_MINIMUMDAMAGE, STAT_MAXIMUMDAMAGE,
         STAT_SECONDARYMINIMUMDAMAGE, STAT_SECONDARYMAXIMUMDAMAGE};
     for (const int stat : stats) {
         const int original = static_cast<int>(gGetter(unit, stat, 0));
         if (original <= 0) continue;
         const bool minimum = stat == STAT_MINIMUMDAMAGE || stat == STAT_SECONDARYMINIMUMDAMAGE;
-        const int floor = minimum ? ramp / 2 : ramp;
+        const int floor = minimum ? (std::max)(ramp / 2, hire.minDamage) :
+            (std::max)(ramp, hire.maxDamage);
         const int target = RoguelikeMonsterScaling::BoostRaw((std::max)(original, floor), bonus);
         if (target != original && (!SetEffective(unit, stat, target) ||
             static_cast<int>(gGetter(unit, stat, 0)) != target)) return false;
@@ -670,11 +676,11 @@ bool ScaleMonsterForZone(UnitAny* unit, int level, int runDepth) {
         ScalePhysicalAttacks(unit, runDepth) &&
         ScaleMonsterRegeneration(unit, runDepth);
 }
-bool ScaleEncounterStat(UnitAny* unit, int stat, int level, int nativeLevel) {
+bool ScaleEncounterStat(UnitAny* unit, int stat, int level, int nativeLevel, int minimum) {
     const int original = static_cast<int>(gGetter(unit, stat, 0));
     if (original < 0) return false;
-    const int64_t scaled = (int64_t(original) * level + nativeLevel / 2) /
-        nativeLevel;
+    const int64_t scaled = (std::max<int64_t>)(minimum,
+        (int64_t(original) * level + nativeLevel / 2) / nativeLevel);
     return scaled <= INT_MAX &&
         SetEffective(unit, stat, static_cast<int>(scaled)) &&
         static_cast<int>(gGetter(unit, stat, 0)) == scaled;
@@ -686,8 +692,10 @@ bool ScaleEncounterMonster(UnitAny* unit, int level, int runDepth,
     if (nativeLevel < 1 || nativeLevel > 65535 ||
         !ScaleMonsterForZone(unit, level, runDepth))
         return false;
-    return ScaleEncounterStat(unit, STAT_ATTACKRATING, level, nativeLevel) &&
-        ScaleEncounterStat(unit, STAT_DEFENSE, level, nativeLevel);
+    const auto hire = RoguelikeMonsterScaling::HireMinimums(
+        RoguelikeInvaders::CompanyFor(unit->dwTxtFileNo) ? runDepth : 0);
+    return ScaleEncounterStat(unit, STAT_ATTACKRATING, level, nativeLevel, hire.attackRating) &&
+        ScaleEncounterStat(unit, STAT_DEFENSE, level, nativeLevel, hire.defense);
 }
 bool PalaceCombatMap(const Level* level) {
     if (level->dwLevelNo < 138 || level->dwLevelNo > 254 || level->dwSizeX != 16 ||

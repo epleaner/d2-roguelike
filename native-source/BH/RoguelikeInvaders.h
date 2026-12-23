@@ -13,20 +13,35 @@ inline constexpr StockClass nemeses[] = {
     {1186, 53}, // Druid: Summoner
     {1184, 44}, // Assassin: Duriel
 };
+struct HeroPiece {
+    const char* code;
+    std::uint8_t slot;
+    int row = -1;
+    const char* name = nullptr;
+    unsigned sockets = 0;
+    constexpr int Quality(int ordinary) const { return sockets ? 2 : name ? 7 : ordinary; }
+};
 // Only Act II uses an existing hostile hireling. Never repurpose a follower.
 struct Company {
     StockClass monster;
     const wchar_t* name;
-    const char *exceptional, *elite;
+    const char* elite;
     int skills[4];
+    HeroPiece unique, word;
 };
-// Use compiled S14 row ordinals, not the discontinuous source hcIdx column.
+// Compiled S14 ordinals, not the discontinuous source hcIdx column. Both
+// casters use wands for their rare mastery suffixes. Mist avoids reanimation.
 inline constexpr Company companies[] = {
-    {{1283, 35},  L"Rogues",        "8l8", "6l7", {339, 340, 342}},
-    {{893, 47},   L"Desert Guards", "9sr", "7sr", {467, 468, 465, 466}},
-    {{1284, 28},  L"Iron Wolves",   "9ls", "7ls", {462, 461}},
-    {{1285, 28},  L"Ascendants",    "9bw", "7bw", {84, 67}},
-    {{1286, 125}, L"Barbarians",    "9bs", "7bs", {328}},
+    {{1283, 35}, L"Rogues", "6l7", {339, 340, 342},
+        {"6lw", 4, 266, "Windforce"}, {"6lw", 4, 114, "Mist", 5}},
+    {{893, 47}, L"Desert Guards", "7sr", {467, 468, 465, 466},
+        {"7sr", 4, 382, "Arioc's Needle"}, {"7sr", 4, 101, "Infinity", 4}},
+    {{1284, 28}, L"Iron Wolves", "7bw", {462, 461},
+        {"obc", 4, 367, "Eschuta's temper"}, {"6ws", 4, 181, "Phoenix", 4}},
+    {{1285, 28}, L"Ascendants", "7bw", {84, 67},
+        {"7bw", 4, 351, "Boneshade"}, {"6ws", 4, 62, "Obsession", 6}},
+    {{1286, 125}, L"Barbarians", "7bs", {328},
+        {"7gd", 4, 261, "The Grandfather"}, {"7gd", 4, 26, "Breath of the Dying", 6}},
 };
 constexpr const Company* CompanyFor(int id) {
     for (const auto& company : companies)
@@ -44,7 +59,6 @@ constexpr int SkillRank(int depth) {
 // S14 Weapons/Armor exceptional and elite upgrades of the Invader MonStats2
 // components. The dual-wield artwork isn't permission to equip two weapons:
 // D2Common +1F980 restricts monster pairs to a separate class whitelist.
-struct HeroPiece { const char* code; std::uint8_t slot; };
 struct HeroKit {
     int level, quality;
     HeroPiece pieces[6];
@@ -73,16 +87,63 @@ constexpr HeroKit HeroGear(int monster, int depth) {
     }};
 }
 
+// S14 compiled IDs: zero-based UniqueItems and Runes rows. A named piece
+// replaces its underlying rare, never a separate treasure roll.
 constexpr HeroKit HireGear(const Company& company, int depth) {
     if (depth < 80) return {};
-    const bool elite = depth >= 100;
-    return {depth < 99 ? depth : 99, depth < 90 ? 4 : 6, {
-        {elite ? company.elite : company.exceptional, 4},
-        {elite ? "uhm" : "xhm", 1}, {elite ? "utp" : "xtp", 3},
-        {depth >= 120 ? "uhg" : nullptr, 10},
-        {depth >= 140 ? "uhb" : nullptr, 9},
-        {depth >= 160 ? "uhc" : nullptr, 8},
+    const bool fire = company.monster.id == 1284;
+    const bool caster = fire || company.monster.id == 1285;
+    HeroKit kit{depth < 99 ? depth : 99, depth < 90 ? 4 : 6, {
+        {company.elite, 4}, {"uhm", 1}, {"utp", 3}, {"uhg", 10}, {"uhb", 9}, {"uhc", 8},
     }};
+    auto& pieces = kit.pieces;
+    if (depth >= 130) pieces[0] = company.unique;
+    if (depth >= 140) {
+        pieces[1] = caster ? HeroPiece{"uap", 1, 248, "Harlequin Crest"}
+                           : HeroPiece{"usk", 1, 345, "Andariel's Visage"};
+        pieces[2] = fire ? HeroPiece{"uui", 3, 358, "Ormus' Robes"}
+                         : HeroPiece{"upl", 3, 251, "Arkaine's Valor"};
+    }
+    if (depth >= 150) {
+        pieces[3] = caster ? HeroPiece{"utg", 10, 424, "Occultist"}
+                           : HeroPiece{"uhg", 10, 391, "Steelrend"};
+        pieces[4] = {"uvb", 9, 369, "Sandstorm Trek"};
+        pieces[5] = caster ? HeroPiece{"ulc", 8, 373, "Arachnid Mesh"}
+                           : HeroPiece{"uvc", 8, 374, "Nosferatu's Coil"};
+    }
+    if (depth >= 160) pieces[2] = caster
+        ? HeroPiece{"utp", 3, 24, "Bound by Duty", 4} // Chains of Honor
+        : HeroPiece{"utp", 3, 66, "Fortitude", 4};
+    if (depth >= 170) pieces[0] = company.word;
+    return kit;
+}
+
+// Alternate prefixes/suffixes, using one-based rows within the compiled
+// MagicPrefix/MagicSuffix tables. Each side has three distinct affix groups.
+struct HireMods { int rows[6]; };
+constexpr HireMods HireAffixes(const Company& company, int slot, int depth) {
+    const bool fire = company.monster.id == 1284;
+    const bool caster = fire || company.monster.id == 1285;
+    switch (slot) {
+    case 4:
+        // Wands: fire or magic mastery, cast rate. Physical: enhanced damage,
+        // speed, Master's damage/AR, flat damage and additional AR.
+        if (caster) return {{350, fire ? 998 : 1013, 389, 978, 409, 380}};
+        return {{depth < 90 ? 192 : depth < 100 ? 193 : 194, 168, 264, 202, 245, 226}};
+    case 1: return {{150, 331, caster ? 351 : 915, 264, caster ? 410 : 961, 798}};
+    case 3: return {{150, 318, caster ? 390 : 761, caster ? 818 : 264, 325, 797}};
+    case 10: return {{caster ? 370 : 961, caster ? 817 : 170, 150, 386, caster ? 409 : 921, 358}};
+    case 9: return {{150, 396, caster ? 351 : 355, 989, caster ? 370 : 374, 254}};
+    case 8: return {{150, 318, caster ? 390 : 392, caster ? 817 : 264, caster ? 410 : 412, 798}};
+    default: return {};
+    }
+}
+constexpr unsigned HireAffixCount(int depth) {
+    return depth < 80 ? 0 : depth >= 120 ? 6 : 2 + (depth - 80) / 10;
+}
+// Raise the native roll floor gradually, reaching perfect rolls at 129.
+constexpr int HireRollFloor(int low, int high, int depth) {
+    return depth <= 80 ? low : depth >= 129 ? high : low + (high - low) * (depth - 80) / 49;
 }
 
 constexpr bool NecromancerMinion(int leader, unsigned child) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cwchar>
 
@@ -239,6 +240,24 @@ constexpr unsigned Bonus(const Effect& effect, unsigned count, unsigned depth,
 // mana at different rates, and each delta must be reversible independently.
 using DepthCoefficients = std::array<int, kEffects.size()>;
 using DepthValues = std::array<std::array<int, 2>, kEffects.size()>;
+
+// GameState ends sessions on the client. Only the server can discard its
+// borrowed stat-list identity, before arming the first run of the next game.
+class DepthSession {
+    std::atomic<bool> ended{false};
+public:
+    void EndSession() {
+        ended.store(true, std::memory_order_release);
+    }
+
+    template<class State>
+    void BeginRun(State& state, std::atomic<bool>& active) {
+        if (!ended.exchange(false, std::memory_order_acq_rel)) return;
+        // Native teardown owns the old list; never detach or debit it here.
+        state = {};
+        active.store(false, std::memory_order_release);
+    }
+};
 
 // Publish only the five sheet stats from the server's shared zone list.
 // The client's native state packet may carry some, all, or none of them.

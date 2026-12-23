@@ -87,6 +87,7 @@ Town Portal and Identify scrolls and tomes aren’t available. Monsters have an 
 - **Depth 60:** Boss portals can pit you against two act bosses at once. Most fights are still singles.
 - **Depth 80:** You can also face three act bosses at once. Pairs and trios can mix Andariel, Duriel, Mephisto, Diablo and Baal in any combination, including repeats. The portal lists every boss. They start spread out where the arena allows. Defeat them all for one payout. Map bosses and hostile mercenaries unlock at 80, followed by Ubers at 85.
   Ordinary monster portals now have a 10% chance to add a hostile mercenary squad. It starts with one mercenary and grows by one every ten floors, up to ten at depth 170. Each mercenary’s stats, skills and gear scale with depth, not squad size.
+  All six slots start with magic Elite gear. At 90 every piece becomes rare, with better rolls and more affixes as you descend. Uniques replace rares from 130 through 150. Expect runeword armor at 160 and runeword weapons at 170.
 
 Monster zones have at least four enemies at depth 100. The minimum rises by one every 25 depths, up to nine at depth 225.
 
