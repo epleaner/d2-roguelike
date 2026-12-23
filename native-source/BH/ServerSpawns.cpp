@@ -14,6 +14,7 @@
 #include "RoguelikeAura.h"
 #include "RoguelikeBosses.h"
 #include "RoguelikeEssences.h"
+#include "RoguelikeGheed.h"
 #include "MerchantQuality.h"
 #include "RoguelikeLoot.h"
 #include "RoguelikeSummitGeometry.h"
@@ -131,6 +132,7 @@ struct Pending {
         bool merchantRoleOverride = false;
         std::array<int, 3> merchantRoleClasses{};
         bool essenceStocked = false;
+        unsigned gheedSold = 0;
         bool resumeCleared = false;
         bool replayCombat = false;
         int densityBaseline = 0;
@@ -232,6 +234,7 @@ struct ZoneSlot {
     bool merchantRoleOverride = false;
     std::array<int, 3> merchantRoleClasses{};
     RoguelikeEssences::MarketOffer essenceOffer{};
+    unsigned gheedSold = 0;
     json bossEssence;
     RoguelikeAffixes::Roll affixes{};
     Pending::ZoneKind kind = Pending::ZoneKind::Monster;
@@ -765,6 +768,7 @@ __declspec(naked) wchar_t* PortalHoverHook() {
         jmp dword ptr [originalHoverCall]
     }
 }
+sgptDataTable* Tables();
 bool RewardTables(D2ItemDataTbl*& bases, sgptDataTable*& records);
 bool RewardBase(const D2ItemDataTbl* table, const sgptDataTable* itemTypes,
     int index, int itemLevel, int playerLevel, bool starter, int sockets,
@@ -782,12 +786,16 @@ MarketStorePage originalMarketStorePage = nullptr;
 // Publish only the merchant class and server-issued stock GUID to the
 // shared client/server quote routine. Never use a server pointer on the UI thread.
 std::atomic<std::uint64_t> essenceQuoteId{0};
+RoguelikeGheed::Quotes gheedQuotes{};
 // S14 redirects D2Common ordinal 10107 through ProjectDiablo+3A3CE0.
 // Hook the six-argument PD2 implementation so normal quotes retain its rules.
 using MarketPrice = DWORD (__stdcall*)(UnitAny*, UnitAny*, DWORD, void*, DWORD, DWORD);
 MarketPrice originalMarketPrice = nullptr;
 DWORD __stdcall MarketPriceHook(UnitAny* player, UnitAny* item, DWORD difficulty,
     void* quest, DWORD vendor, DWORD transaction) {
+    if (!transaction && vendor == RoguelikeGheed::kVendor && item &&
+        item->dwType == UNIT_ITEM && gheedQuotes.Find(item->dwUnitId) >= 0)
+        return RoguelikeGheed::kPrice;
     const auto quote = essenceQuoteId.load(std::memory_order_acquire);
     if (transaction == 0 && quote && item && item->dwType == UNIT_ITEM &&
         quote == RoguelikeEssences::QuoteId(vendor, item->dwUnitId))
@@ -1085,6 +1093,93 @@ bool MarketGridFreeCells(const Inventory* inventory, unsigned page,
         if (!cells[i]) ++freeCells;
     return true;
 }
+// PD2's standalone named constructor, also used by +384740. It saves and
+// restores this row's unique bit; it needs neither a map ID nor an event.
+using GheedUnique = UnitAny* (__fastcall*)(void*, UnitAny*, int, int, int, int, int);
+GheedUnique createGheedUnique = nullptr;
+void* originalGheedCopy = nullptr;
+void* gheedCopyNext = nullptr;
+void* originalGheedCommit = nullptr;
+void* destroyGheedItem = nullptr;
+__declspec(naked) void __stdcall DiscardGheedItem(void* game, UnitAny* item) {
+    __asm {
+        push esi
+        mov eax, [esp + 8]
+        mov esi, [esp + 12]
+        call dword ptr [destroyGheedItem]
+        pop esi
+        ret 8
+    }
+}
+bool GheedUniqueTable(const sgptDataTable* records) {
+    return records && records->dwUniqItemsRecs && records->dwUniqItemsRecs <= 32768 &&
+        Readable(records->pUniqueItemsTxt, size_t(records->dwUniqItemsRecs) * sizeof(UniqueItemsTxt));
+}
+UnitAny* __stdcall GheedPurchase(void* game, UnitAny* player, UnitAny* npc,
+    UnitAny* stock, DWORD price, WORD transaction) {
+    if (!npc || npc->dwTxtFileNo != RoguelikeGheed::kVendor ||
+        !MarketStockCall(game, npc))
+        return reinterpret_cast<UnitAny*>(-1); // ordinary native duplication
+    if (player != runPlayer || transaction || price != RoguelikeGheed::kPrice ||
+        gheedQuotes.Find(stock->dwUnitId) < 0 || !stock->pItemData ||
+        stock->pItemData->pOwnerInventory != npc->pInventory) return nullptr;
+    const auto* base = D2COMMON_GetItemText(stock->dwTxtFileNo);
+    const auto* records = Tables();
+    DWORD* seed = MarketStoreSeed(game);
+    const unsigned tiers = RoguelikeGheed::TierCount(MarketCharacterLevel());
+    if (!base || !GheedUniqueTable(records) || !seed || !tiers) return nullptr;
+    const DWORD codes[] = {base->dwcode, base->dwubercode, base->dwultracode};
+    const DWORD code = codes[tiers == 1 ? 0 : MarketNativeRandom(seed, 0, tiers)];
+    const int row = RoguelikeGheed::SelectUnique(records->pUniqueItemsTxt,
+        records->dwUniqItemsRecs, code, [seed](int limit) {
+            return MarketNativeRandom(seed, 0, limit);
+        });
+    if (row < 0) return nullptr;
+    UnitAny* item = createGheedUnique(game, npc, row, 99, ITEM_MODE_ON_CURSOR, 0, 1);
+    if (!item) return nullptr;
+    const auto* actual = D2COMMON_GetItemText(item->dwTxtFileNo);
+    if (!actual || actual->dwcode != code || !item->pItemData ||
+        item->pItemData->dwQuality != 7 || item->pItemData->dwFileIndex != static_cast<DWORD>(row)) {
+        DiscardGheedItem(game, item);
+        return nullptr;
+    }
+    D2COMMON_SetItemFlag(item, 0x2000, FALSE);
+    D2COMMON_SetItemFlag(item, ITEM_IDENTIFIED, FALSE);
+    return item;
+}
+// BEB06: price and affordability checked; no debit yet. Replace only the
+// stock copy. Native code still charges, places, refunds and removes stock.
+__declspec(naked) void GheedCopyHook() {
+    __asm {
+        mov edx, esp
+        push dword ptr [edx + 54h]
+        push dword ptr [edx + 48h]
+        push esi
+        push dword ptr [edx + 4Ch]
+        push ebp
+        push dword ptr [edx + 44h]
+        call GheedPurchase
+        cmp eax, -1
+        je ordinary
+        add esp, 4
+        jmp dword ptr [gheedCopyNext]
+    ordinary:
+        jmp dword ptr [originalGheedCopy]
+    }
+}
+void __stdcall CommitGheedPurchase(UnitAny* stock) {
+    const int area = runStage.load(std::memory_order_acquire);
+    if (MarketActive(area)) gheedQuotes.Consume(stock->dwUnitId, zoneSlots[area].gheedSold);
+}
+// BEC6D is reached only after placement succeeds. [esp+10h] is the
+// original offer, still alive before PD2's +385220 removal callback.
+__declspec(naked) void GheedCommitHook() {
+    __asm {
+        push dword ptr [esp + 10h]
+        call CommitGheedPurchase
+        jmp dword ptr [originalGheedCommit]
+    }
+}
 bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc);
 // S14 BF730 and BF810 set trade[0] (ready) unconditionally AFTER the
 // void fill callback. BF810 honors trade[7] by resetting the inventory
@@ -1110,9 +1205,11 @@ void __stdcall StockFillHook(void* game, UnitAny* player, UnitAny* npc,
         return;
     }
     ScopedMarketStock marketScope(player, npc);
-    if (!FillMarketRoleStock(game, player, npc))
-        OutputDebugStringA("Roguelike: merchant role stock fill failed\n");
-    RecordMarketFill(trade, marketEquipmentDiagnostic.totalPlaced, tick);
+    const bool filled = FillMarketRoleStock(game, player, npc);
+    if (!filled) OutputDebugStringA("Roguelike: merchant role stock fill failed\n");
+    const bool ready = npc->dwTxtFileNo == RoguelikeGheed::kVendor ?
+        filled : marketEquipmentDiagnostic.totalPlaced != 0;
+    RecordMarketFill(trade, ready, tick);
 }
 // S14 D2Game+12380 applies treasure-class multipliers and Gold Find *after*
 // the item constructor. Keep only newly rolled piles until that call returns,
@@ -1183,13 +1280,24 @@ const wchar_t* __fastcall MarketCaption(WORD stockLabel, DWORD record) {
             zoneSlots[area].kind == Pending::ZoneKind::Merchant &&
             Readable(npc, sizeof(UnitAny)) && npc->dwType == UNIT_MONSTER &&
             MerchantQuality::RandomMerchantForNpcClass(npc->dwTxtFileNo, role)) {
+            // Trade only sends identified items. Mask the temporary offers
+            // on the client as it draws the tab, never in the server inventory.
+            if (role == MerchantQuality::Merchant::Gheed && offset == 0 &&
+                Readable(npc->pInventory, sizeof(Inventory)) && npc->pInventory->pOwner == npc) {
+                for (UnitAny* offer = D2COMMON_GetItemFromInventory(npc->pInventory); offer;
+                     offer = D2COMMON_GetNextItemFromInventory(offer)) {
+                    if (offer->pItemData && (offer->pItemData->dwFlags & ITEM_IDENTIFIED) &&
+                        gheedQuotes.Find(offer->dwUnitId) >= 0)
+                        D2COMMON_SetItemFlag(offer, ITEM_IDENTIFIED, FALSE);
+                }
+            }
             static constexpr const wchar_t* captions[][4] = {
                 {L"Wands", L"Staves", L"Daggers", L"Supplies"},
                 {L"Armor", L"Weapons", L"Knives", L"Quivers"},
                 {L"Jewelry", L"Charms", L"Circlets", L"Class Gear"},
                 {L"Wpn Bases", L"Arm Bases", L"Gem/Jewel", L"Runes"},
                 {L"Crafting", L"Weapons", L"Armor", L"Jewelry"},
-                {L"Armor", L"Weapons", nullptr, nullptr},
+                {L"Gamble", nullptr, nullptr, nullptr},
             };
             if (const wchar_t* label = captions[static_cast<unsigned>(role)][offset / 0x12])
                 return label;
@@ -1656,6 +1764,29 @@ bool InstallChoiceNames(std::string& error) {
         error = "unrecognized pinned S14 transaction price routine";
         return false;
     }
+    const BYTE factory[] = {0x55,0x8b,0xec,0x81,0xec,0xb8,0,0,0};
+    const BYTE factoryEnd[] = {0x8b,0xe5,0x5d,0xc2,0x14,0};
+    const BYTE duplicate[] = {0x6a,1,0x89,0x44,0x24,0x2c,0x8b,0x44,0x24,0x44,
+        0x56,0xe8,0xd0,0x1c,0xf5,0xff,0x8b,0xf8,0x85,0xff};
+    const BYTE placed[] = {0x0f,0xb7,0x44,0x24,0x50,0x50,0x8b,0x44,0x24,0x4c,
+        0x55,0x50,0x8b,0x44,0x24,0x1c,0x8b,0xce};
+    const BYTE discard[] = {0x53,0x57,0x8b,0xf8,0x56,0xbb};
+    const auto matchesGheed = [](const BYTE* address, const auto& bytes) {
+        return Readable(address, sizeof(bytes)) && !memcmp(address, bytes, sizeof(bytes));
+    };
+    if (!matchesGheed(pricing + 0x384240, factory) ||
+        !matchesGheed(pricing + 0x384439, factoryEnd) ||
+        !matchesGheed(gameImage + 0xBEB00, duplicate) ||
+        !matchesGheed(gameImage + 0xBEC6D, placed) ||
+        !matchesGheed(gameImage + 0xEE70, discard)) {
+        error = "unrecognized pinned S14 Gheed purchase path";
+        return false;
+    }
+    createGheedUnique = reinterpret_cast<GheedUnique>(pricing + 0x384240);
+    originalGheedCopy = gameImage + 0xBEB06;
+    gheedCopyNext = gameImage + 0xBEB10;
+    originalGheedCommit = gameImage + 0xBEC6D;
+    destroyGheedItem = gameImage + 0xEE70;
     const BYTE portalEntry[] = {0x55,0x8b,0xec,0x83,0xec,0x24};
     const BYTE tristramCall[] = {0x6a,0x3c,0x6a,0x6d,0x8b,0x4a,0x2c,0x0f,
         0xb7,0x41,0x06,0x50,0x0f,0xb7,0x41,0x02,0x8b,0x0f,0x50,0xe8,0x12,0x2b,0x01,0x00};
@@ -1850,6 +1981,8 @@ bool InstallChoiceNames(std::string& error) {
         !AttachImbueAltarOperator(gameImage) ||
         !AttachMalusOperator(gameImage) ||
         !AttachTreasureTowerCasts(gameImage, client) ||
+        DetourAttach(&originalGheedCopy, reinterpret_cast<void*>(GheedCopyHook)) != NO_ERROR ||
+        DetourAttach(&originalGheedCommit, reinterpret_cast<void*>(GheedCommitHook)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalMarketPrice), reinterpret_cast<void*>(MarketPriceHook)) != NO_ERROR ||
         DetourAttach(&originalMarketSaleClamp, reinterpret_cast<void*>(MarketSaleClampHook)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalMarketStorePage),
@@ -2606,6 +2739,66 @@ bool StockMarketEssence(void* game, UnitAny* npc, int itemLevel, int playerLevel
     ++marketEquipmentDiagnostic.totalPlaced;
     return true;
 }
+bool FillGheedStock(void* game, UnitAny* npc, int playerClass) {
+    gheedQuotes.Clear();
+    const int area = runStage.load(std::memory_order_acquire);
+    const auto& zone = zoneSlots[area];
+    if (zone.gheedSold == RoguelikeGheed::kSoldOut) {
+        marketEquipmentDiagnostic.status = "sold_out";
+        return true;
+    }
+    if (!GheedUniqueTable(stockMarketTypes)) return MarketEquipmentFailure("invalid_gheed_uniques");
+    const int count = stockMarketBases->nWeaponsTxtRecordCount + stockMarketBases->nArmorTxtRecordCount;
+    std::bitset<32768> named;
+    const auto indexOf = [count](DWORD code) {
+        int id = -1;
+        const auto* base = D2COMMON_GetItemTextFromItemCode(code, &id);
+        return id >= 0 && id < count && base == stockMarketBases->pItemsTxt + id &&
+            base->dwcode == code && !base->bquest && !base->bstackable ? id : -1;
+    };
+    for (unsigned i = 0; i < stockMarketTypes->dwUniqItemsRecs; ++i) {
+        const auto& row = stockMarketTypes->pUniqueItemsTxt[i];
+        if (!RoguelikeGheed::Eligible(row)) continue;
+        const int id = indexOf(row.dwCode);
+        if (id >= 0) named.set(id);
+    }
+    // Reservoir-sample distinct full families. Replay the same five draws
+    // on a native inventory reset or checkpoint restore, skipping sold slots.
+    auto random = RoguelikeEssences::Random(runCharacterName, area, zone.absoluteDepth,
+        RoguelikeGheed::kVendor);
+    std::array<DWORD, RoguelikeGheed::kChoices> codes{};
+    unsigned eligible = 0;
+    for (int id = 0; id < count; ++id) {
+        const auto& base = stockMarketBases->pItemsTxt[id];
+        if (!named[id] || base.dwcode != base.dwnormcode) continue;
+        const int exceptional = indexOf(base.dwubercode), elite = indexOf(base.dwultracode);
+        if (exceptional < 0 || elite < 0 || exceptional == id || elite == id || exceptional == elite ||
+            !named[exceptional] || !named[elite] ||
+            stockMarketBases->pItemsTxt[exceptional].dwnormcode != base.dwcode ||
+            stockMarketBases->pItemsTxt[elite].dwnormcode != base.dwcode) continue;
+        MarketRoleCandidate candidate{};
+        if (!MarketRoleCandidateForBase(stockMarketBases, stockMarketTypes, id,
+                99, 99, playerClass, MerchantQuality::Merchant::Gheed, candidate)) continue;
+        const unsigned slot = eligible < codes.size() ? eligible : random() % (eligible + 1);
+        if (slot < codes.size()) codes[slot] = base.dwcode;
+        ++eligible;
+    }
+    marketEquipmentDiagnostic.eligible = eligible;
+    if (eligible < codes.size()) return MarketEquipmentFailure("insufficient_gheed_families");
+    for (unsigned i = 0; i < codes.size(); ++i) {
+        if (zone.gheedSold & (1u << i)) continue;
+        // BEE88 uses the last parameter only for native base upgrading.
+        // Suppress that roll: the actual tier is selected at purchase.
+        UnitAny* stock = CreateMarketStockItem(game, npc, codes[i], 4, 99, 1);
+        if (!stock) return MarketEquipmentFailure("gheed_placement_failed");
+        if (!stock->pItemData || stock->pItemData->pOwnerInventory != npc->pInventory)
+            return MarketEquipmentFailure("gheed_owner_mismatch");
+        gheedQuotes.ids[i].store(stock->dwUnitId, std::memory_order_release);
+        ++marketEquipmentDiagnostic.totalPlaced;
+    }
+    marketEquipmentDiagnostic.status = "completed";
+    return true;
+}
 bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
     const unsigned attempts = marketEquipmentDiagnostic.attempts + 1;
     marketEquipmentDiagnostic = {};
@@ -2637,6 +2830,8 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
     DWORD* seed = MarketStoreSeed(game);
     if (!seed) return MarketEquipmentFailure("invalid_market_seed");
     const int itemLevel = (std::min)(99, playerLevel + 5);
+    if (role == MerchantQuality::Merchant::Gheed)
+        return FillGheedStock(game, npc, playerClass);
     if (!StockMarketEssence(game, npc, itemLevel, playerLevel)) return false;
     std::array<MarketRoleCandidate, 2048> candidates;
     std::array<std::array<unsigned, 2048>, 4> pageIndices;
@@ -6470,6 +6665,7 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request) {
     slot.merchantRoleClasses = zone.merchantRoleClasses;
     slot.essenceOffer = {};
     slot.essenceOffer.stocked = zone.essenceStocked;
+    slot.gheedSold = zone.gheedSold;
     slot.bossEssence = nullptr;
     slot.affixes = zone.resumeCleared ? zone.affixes : mapAffixes;
     slot.kind = zone.kind;
@@ -9135,6 +9331,8 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
             return Failure(runError);
         }
         essenceQuoteId.store(0, std::memory_order_release);
+        gheedQuotes.Clear();
+        const unsigned essenceActor = classes[0] == RoguelikeGheed::kVendor ? 2 : 1;
         // Kashya remains the fixed fourth, hireling-only actor.
         unsigned actorIndex = 0;
         for (int classId : classes) {
@@ -9147,7 +9345,7 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
                 event["status"] = "partial_market_event";
                 break;
             }
-            if (actorIndex == 1 && !zone.essenceOffer.stocked &&
+            if (actorIndex == essenceActor && !zone.essenceOffer.stocked &&
                 zone.absoluteDepth >= RoguelikeBosses::ActBossMinimum(156)) {
                 auto random = RoguelikeEssences::Random(runCharacterName, level, zone.absoluteDepth, 0);
                 if (random() % 100 < 10) {
@@ -9437,6 +9635,7 @@ void CancelTownArm() {
         return;
     }
     essenceQuoteId.store(0, std::memory_order_release);
+    gheedQuotes.Clear();
     marketSaleLimit.store(0, std::memory_order_release);
     runGame.store(nullptr, std::memory_order_release);
     runStarterSettled.store(false, std::memory_order_release);
@@ -10319,6 +10518,7 @@ int __fastcall ClickHook(void* game, UnitAny* player, BYTE* packet, int size) {
                         // can arrive before the player has changed rooms.
                         runClearRetry.store(zoneSlots[destination].kind == Pending::ZoneKind::Monster,
                             std::memory_order_release);
+                        gheedQuotes.Clear();
                         runStage.store(destination, std::memory_order_release);
                         RetireEncounter(game, player, source);
                         if (choice->townEntry)
@@ -10906,6 +11106,7 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
     if (zone.kind == Pending::ZoneKind::Merchant) {
         result["market_act"] = zone.marketAct;
         result["essence_stocked"] = zone.essenceStocked;
+        result["gheed_sold"] = zone.gheedSold;
         if (zone.merchantRoleOverride) result["merchant_roles"] = zone.merchantRoleClasses;
     }
     if (zone.kind == Pending::ZoneKind::Imbue) result["imbue_spent"] = zone.imbueSpent;
@@ -11114,6 +11315,11 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel, int legacyDepth,
         if (value.contains("essence_stocked")) {
             if (!value["essence_stocked"].is_boolean()) return false;
             zone.essenceStocked = value["essence_stocked"].get<bool>();
+        }
+        if (value.contains("gheed_sold")) {
+            int sold = 0;
+            if (!SnapshotInteger(value, "gheed_sold", 0, RoguelikeGheed::kSoldOut, sold)) return false;
+            zone.gheedSold = static_cast<unsigned>(sold);
         }
         if (value.contains("merchant_roles")) {
             std::string error;
@@ -11524,6 +11730,7 @@ bool SaveRunSnapshot(void* game, UnitAny* player, std::string& error) {
             zone.merchantRoleOverride = slot.merchantRoleOverride;
             zone.merchantRoleClasses = slot.merchantRoleClasses;
             zone.essenceStocked = slot.essenceOffer.stocked;
+            zone.gheedSold = slot.gheedSold;
         }
         zone.reward = slot.reward;
         zone.bossSuperuniqueId = slot.bossSuperuniqueId;
@@ -14608,6 +14815,7 @@ void RestoreRoguelikeZones(bool saveSnapshot) {
     }
     depthSnapshot.store({}, std::memory_order_release);
     essenceQuoteId.store(0, std::memory_order_release);
+    gheedQuotes.Clear();
     marketSaleLimit.store(0, std::memory_order_release);
     runGame.store(nullptr, std::memory_order_release);
     remainingMonstersChat.store(0, std::memory_order_release);
@@ -16204,6 +16412,13 @@ json Result(const json& args) {
     auto portal = portalReceipts.find(id);
     if (portal != portalReceipts.end()) return portal->second.second;
     return {{"ok", false}, {"code", "unknown_request"}, {"error", "unknown server spawn request"}};
+}
+
+bool GheedOffer(UnitAny* npc, UnitAny* item) {
+    return Readable(npc, sizeof(UnitAny)) && npc->dwType == UNIT_MONSTER &&
+        npc->dwTxtFileNo == RoguelikeGheed::kVendor &&
+        Readable(item, sizeof(UnitAny)) && item->dwType == UNIT_ITEM &&
+        gheedQuotes.Find(item->dwUnitId) >= 0;
 }
 
 int MerchantStorePage(UnitAny* player, UnitAny* npc, UnitAny* item) {

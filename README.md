@@ -124,9 +124,11 @@ Some rings, amulets and boots grant 1% Magic Find or monster XP per zone entered
 | Anya | Jewelry, charms, circlets and gear for your class |
 | Larzuk | Socketable bases, runes, gems and jewels |
 | Alkor | Craft Infusions and bases for crafting |
-| Gheed | Magic and rare weapons and armor |
+| Gheed | Five unidentified items, 1,000,000 gold each. Every purchase rolls a unique in the chosen base family. |
 
-Anya and Alkor display rings on the left and amulets on the right. Markets have no stash or waypoint. Merchants don’t sell sets or uniques.
+Gheed rolls the base tier when you buy. Normal is always possible. Exceptional unlocks at character level 35 and Elite at 65. Reopening his shop won’t refresh the choices.
+
+Anya and Alkor display rings on the left and amulets on the right. Markets have no stash or waypoint.
 
 Every Market vendor pays up to the same amount per item. The limit rises from 5,000 gold at depth 1 to 25,000 at 40 and 35,000 at 80.
 

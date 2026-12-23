@@ -9,6 +9,7 @@ namespace ServerSpawns {
     nlohmann::json Request(const nlohmann::json& args);
     nlohmann::json Result(const nlohmann::json& args);
     nlohmann::json ConfigureRoguelikeZone(const nlohmann::json& args);
+    bool GheedOffer(UnitAny* npc, UnitAny* item);
     int MerchantStorePage(UnitAny* player, UnitAny* npc, UnitAny* item);
     nlohmann::json GetRoguelikeLevels(const nlohmann::json& args);
     void RestoreRoguelikeZones();

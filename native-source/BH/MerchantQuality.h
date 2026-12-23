@@ -413,10 +413,10 @@ constexpr int StoreTab(Merchant merchant, Category category) {
         if (category == Category::Supply) return 3;
         break;
     case Merchant::Gheed:
+        return category == Category::Armor || category == Category::GeneralWeapon ? 0 : -1;
     case Merchant::Charsi:
         if (category == Category::Armor) return 0;
         if (category == Category::GeneralWeapon) return 1;
-        if (merchant == Merchant::Gheed) break;
         if (category == Category::ThrowingKnife) return 2;
         if (category == Category::Quiver) return 3;
         break;

@@ -193,6 +193,18 @@ json Stock(Context ctx, unsigned bound, DWORD wanted = UINT32_MAX,
                 return failure;
             }
             row["buy_price"] = price;
+            if (ServerSpawns::GheedOffer(ctx.npc, item)) {
+                const auto* base = D2COMMON_GetItemText(item->dwTxtFileNo);
+                auto& classes = row["unique_base_classes"] = json::array({item->dwTxtFileNo});
+                const DWORD level = D2COMMON_GetUnitStat(ctx.player, STAT_LEVEL, 0);
+                auto include = [&](DWORD code) {
+                    int id = -1;
+                    if (code && code != base->dwcode && D2COMMON_GetItemTextFromItemCode(code, &id) && id >= 0)
+                        classes.push_back(id);
+                };
+                if (level >= 35) include(base->dwubercode);
+                if (level >= 65) include(base->dwultracode);
+            }
             row["store_page"] = storePage == 0xff ?
                 json(nullptr) : json(storePage);
             row["store_excluded"] = storePage == 0xff;
