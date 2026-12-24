@@ -241,6 +241,7 @@ struct ZoneSlot {
     int depth = 0;
     int densityBaseline = 0;
     DWORD regionDensity = 0;
+    int originalRegionLevel = 0, originalRegionBaseLevel = 0;
     bool testOnly = false;
     bool legacySummit = false;
     int townAct = 0;
@@ -6788,6 +6789,8 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
     }
     if (reuse) {
         const auto original = slot.original;
+        const int firstLevel = slot.originalRegionLevel;
+        const int firstBaseLevel = slot.originalRegionBaseLevel;
         if (!slot.retiredPresetRooms.empty()) {
             TargetStatus existing;
             TargetUnused(runPlayer, zone.level, &existing);
@@ -6797,9 +6800,14 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
         slot = {};
         slot.retiredPresetRooms = std::move(retiredRooms);
         slot.original = original;
+        slot.originalRegionLevel = firstLevel;
+        slot.originalRegionBaseLevel = firstBaseLevel;
         slot.reusable = true; // Consumed only when the transfer commits.
         slot.recycledCombat = ordinary && !zone.resumeCleared;
         slot.replayUberPresets = UberArena(zone.level) && !zone.resumeCleared;
+    } else {
+        slot.originalRegionLevel = originalLevel;
+        slot.originalRegionBaseLevel = originalBaseLevel;
     }
     if (preset && !reuse) {
         townBindings.push_back(town);
@@ -12915,7 +12923,7 @@ void SettleChestRewards(void* game, UnitAny* player, int level) {
             std::minstd_rand shardRandom(shardSeed);
             shardRandom.discard(1);
             const int shardCount = RoguelikeLoot::DepthReward(
-                std::uniform_int_distribution<int>(1, 5)(shardRandom), zoneSlots[level].absoluteDepth, 5);
+                std::uniform_int_distribution<int>(1, 2)(shardRandom), zoneSlots[level].absoluteDepth, 3);
             RecordChestBonus(game, player, level, index,
                 DropShardStack(game, player, nullptr, itemLevel, shardSeed, shardCount));
             if (!runError.empty()) return;
@@ -15503,6 +15511,22 @@ void SettleRunFrame() {
     // can require a later server frame.
     RequestServerSettlement();
 }
+// Softcore restarts reuse this game and its cached regions; normal exits do not.
+void RestoreDeathRegions(void* game) {
+    if (!game || game != zoneGame || zoneEpoch != runEpoch) return;
+    auto* regions = reinterpret_cast<BYTE* const*>(static_cast<BYTE*>(game) + 0xF0);
+    for (int level = 13; level <= 254; ++level) {
+        const auto& slot = zoneSlots[level];
+        if (!slot.configured || !Readable(regions + level, sizeof(void*))) continue;
+        BYTE* region = regions[level];
+        if (!Readable(region, 0x2E4) ||
+            *reinterpret_cast<DWORD*>(region + 0x2C0) != static_cast<DWORD>(level) ||
+            *reinterpret_cast<DWORD*>(region + 0x2B8) != slot.regionDensity) continue;
+        *reinterpret_cast<DWORD*>(region + 0x2B8) = slot.original.dwMonDen[0];
+        *reinterpret_cast<int*>(region + 0x2dc) = slot.originalRegionLevel;
+        *reinterpret_cast<int*>(region + 0x2e0) = slot.originalRegionBaseLevel;
+    }
+}
 void RestoreRoguelikeZones(bool saveSnapshot) {
     RoguelikeImbuePanel::Invalidate();
     showBuffTimers.store(false);
@@ -15516,6 +15540,7 @@ void RestoreRoguelikeZones(bool saveSnapshot) {
     }
     void* previousGame = runGame.load(std::memory_order_acquire);
     UnitAny* previousPlayer = runPlayer;
+    if (!saveSnapshot) RestoreDeathRegions(previousGame);
     if (!ClearRunAuraSkill(previousGame, previousPlayer)) {
         OutputDebugStringA("Roguelike game teardown could not verify temporary aura skill cleanup\n");
         // Keep the static Skill storage quarantined; UseAuraItem rejects reuse while it may still be linked to the old player.
@@ -15777,15 +15802,22 @@ bool InspectOwnedDeathItems(UnitAny* owner, UnitAny* player,
         plan.items.push_back({owner,current});
         return true;
     };
-    unsigned chainCount = 0;
+    // PD2's cached count can drift after item transfers. Validate the complete
+    // chain in both directions before removing anything, including on corpses.
+    UnitAny* previous = nullptr;
     for (UnitAny* current = D2COMMON_GetItemFromInventory(inventory); current;
          current = D2COMMON_GetNextItemFromInventory(current)) {
-        ++chainCount;
         if (plan.items.size() + plan.stash.size() >= 4096 ||
             !item(current, false)) return false;
+        if (current->pItemData->pPrevInvItem != previous ||
+            (!previous && inventory->pFirstItem != current)) {
+            error = "inconsistent death inventory link";
+            return false;
+        }
+        previous = current;
     }
-    if (chainCount != inventory->dwItemCount) {
-        error = "death inventory item count does not match linked items";
+    if (previous != inventory->pLastItem || (!previous && inventory->pFirstItem)) {
+        error = "incomplete death inventory traversal";
         return false;
     }
     // The native cursor slot is separate from the linked-item count. Its

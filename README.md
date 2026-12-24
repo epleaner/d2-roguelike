@@ -148,7 +148,7 @@ Every Market vendor pays up to the same amount per item. The limit rises from 5,
 
 **Sanctuary:** Five shrines surround a well in Upper Kurast: experience, stamina, skill and two random shrines. Shrine buffs keep their remaining time when you take a portal. The chest holds 4–10 rejuvenations, all full from character level 65.
 
-**Treasure:** Each of the five palace chests drops 1–3 pieces of gear and 1–3 piles of gold, with a separate chance at a Talisman or Edict. The first chest you open also drops 1–5 Worldstone Shards. Chests don’t drop runes. Try Socketables or Treasure Fallen instead.
+**Treasure:** Each of the five palace chests drops 1–3 pieces of gear and 1–3 piles of gold, with a separate chance at a Talisman or Edict. The first chest you open also drops 1–2 Worldstone Shards, up to 3 at higher depths. Chests don’t drop runes. Try Socketables or Treasure Fallen instead.
 
 **Respec:** Combine one essence from each row in the Horadric Cube to make a Token of Absolution. The final act boss has a 15% chance to drop its essence through depth 99 and 30% at 199. From depth 12, 10% of Markets offer one essence for **1,000,000 gold**, favoring a type you’re missing.
 
@@ -165,7 +165,7 @@ These portals can appear from depth 5. You can leave any of them right away.
 
 | Encounter | How to get the reward |
 | --- | --- |
-| Armory | Two weapon racks and two armor stands each drop two identified rares. Each affix rolls the best value in its tier. From depth 50, bases are exceptional or elite. At 70 each item gets six affixes, at 90 only elite bases drop, at 110 at least two affixes are top tier, and at 130 every item is corrupted. |
+| Armory | Two weapon racks and two armor stands each drop two identified rares. The first item is specific to your class if the rack has an eligible base. Neither item can be locked to another class. Each affix rolls the best value in its tier. From depth 50, bases are exceptional or elite. At 70 each item gets six affixes, at 90 only elite bases drop, at 110 at least two affixes are top tier, and at 130 every item is corrupted. |
 | Evil Urns | Each of the five urns releases six champions or a unique with five minions, with equal odds. Gear and potion tiers scale with depth. Kill the whole pack for a Craft Infusion. You can open several urns at once. |
 | Horadric Malus | Kill The Smith in the Barracks, then click his stand for 3–5 Puzzlepieces. Each can become a Puzzlebox: 0% at depth 5, 50% at 52 and 100% from 99. By depth 199 you get five boxes. |
 | Treasure Fallen | Chase two or three runners past the towers. Each drops one item at half life and three on death. A one-shot drops all four. Look for runes, jewels, Puzzlepieces, Demonic Cubes and Craft Infusions. |
@@ -178,6 +178,8 @@ Place the item in the altar slot and click the check mark. Pick up the result **
 ### Uber encounters
 
 Ubers no longer appear in random portals or ordinary boss rerolls. Starting at depth 60, collect ingredients and transmute them in the Cube. Right-click the result and click an existing portal to replace that choice. There's no additional character-level requirement.
+
+Use the portal even if the stock PD2 tooltip mentions the Harrogath fountain. Level 80 is a recommendation, not a requirement. [See the items, portal labels and arenas](https://abyss.elipleaner.com/gallery#encounters).
 
 | Encounter | What to cube |
 | --- | --- |

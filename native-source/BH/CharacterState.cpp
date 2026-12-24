@@ -336,43 +336,21 @@ bool ResetBaseAttributes(void* game, UnitAny* player, const CharStatsTxt& cls,
     }
     return true;
 }
-struct ProgressionVitals {
-    uint32_t level, vitality, energy;
-    uint32_t maxLife, maxMana, maxStamina;
-};
 bool ResetProgressionVitals(void* game, UnitAny* player, const CharStatsTxt& cls,
-    const ProgressionVitals& previous, HMODULE server, HMODULE common) {
+    HMODULE server, HMODULE common) {
     using Setter = void (__stdcall*)(UnitAny*, DWORD, int, WORD);
     auto setStat = reinterpret_cast<Setter>(GetProcAddress(common, MAKEINTRESOURCEA(10887)));
-    if (!setStat || previous.level < 1 || previous.level > 99) return false;
-    struct Resource {
-        DWORD current, maximum, attribute;
-        int baseResource, baseAttribute, levelGrowth, attributeGrowth;
-        uint32_t previousAttribute, previousMaximum;
-    };
-    // CharStatsTxt growth is quarter-point; unit life/mana/stamina use 1/256.
+    if (!setStat) return false;
+    // A new Abyss run starts at class defaults. Old effective vitals can
+    // include buffs or imported stats unrelated to the old attribute totals.
+    struct Resource { DWORD current, maximum; int base; };
     const Resource resources[] = {
-        {STAT_HP, STAT_MAXHP, STAT_VITALITY, cls.bHpAdd + cls.bVita, cls.bVita,
-            cls.bLifePerLevel, cls.bLifePerVitality, previous.vitality, previous.maxLife},
-        {STAT_MANA, STAT_MAXMANA, STAT_ENERGY, cls.bEne, cls.bEne,
-            cls.bManaPerLevel, cls.bManaPerMagic, previous.energy, previous.maxMana},
-        {STAT_STAMINA, STAT_MAXSTAMINA, STAT_VITALITY, cls.bStamina, cls.bVita,
-            cls.bStaminaPerLevel, cls.bStaminaPerVitality,
-            previous.vitality, previous.maxStamina}};
+        {STAT_HP, STAT_MAXHP, cls.bHpAdd + cls.bVita},
+        {STAT_MANA, STAT_MAXMANA, cls.bEne},
+        {STAT_STAMINA, STAT_MAXSTAMINA, cls.bStamina}};
     for (const Resource& resource : resources) {
-        const int64_t baseAttribute = resource.baseAttribute;
-        const int64_t oldAttribute = resource.previousAttribute;
-        if (oldAttribute < baseAttribute) return false;
-        const int64_t oldNatural =
-            int64_t(resource.baseResource) * 256 +
-            int64_t(previous.level - 1) * resource.levelGrowth * 64 +
-            (oldAttribute - baseAttribute) * resource.attributeGrowth * 64;
-        const int64_t bonus = int64_t(resource.previousMaximum) - oldNatural;
-        const int64_t newAttribute = D2COMMON_GetUnitStat(player, resource.attribute, 0);
-        if (newAttribute < baseAttribute) return false;
-        const int64_t target = int64_t(resource.baseResource) * 256 +
-            (newAttribute - baseAttribute) * resource.attributeGrowth * 64 + bonus;
-        if (target <= 0 || target > INT32_MAX) return false;
+        const int target = resource.base * 256;
+        if (target <= 0) return false;
         setStat(player, resource.maximum, static_cast<int>(target), 0);
         if (D2COMMON_GetBaseStatSigned(player, resource.maximum, 0) != target) return false;
         NotifyStatUpdate(game, player, resource.maximum, server);
@@ -544,7 +522,7 @@ bool ResolveProgressionResetContext(unsigned classId,
     return true;
 }
 bool ResetProgressionState(void* game, UnitAny* player,
-    const ProgressionResetContext& context, const ProgressionVitals& previous,
+    const ProgressionResetContext& context,
     std::string& error) {
     const unsigned classId = player->dwTxtFileNo;
     if (!SkillChainValid(player) || !Valid(player->pPlayerData) ||
@@ -571,7 +549,7 @@ bool ResetProgressionState(void* game, UnitAny* player,
         error = "unspent point reset did not verify";
         return false;
     }
-    if (!ResetProgressionVitals(game, player, *context.classStats, previous,
+    if (!ResetProgressionVitals(game, player, *context.classStats,
         context.server, context.common)) {
         error = "level-one resource stats did not verify";
         return false;
@@ -599,18 +577,12 @@ bool ResetToLevelOne(void* game, UnitAny* player, std::string& error) {
     ProgressionResetContext context;
     if (!ResolveProgressionResetContext(player->dwTxtFileNo, context, error))
         return false;
-    const ProgressionVitals previous{
-        D2COMMON_GetUnitStat(player, STAT_LEVEL, 0),
-        D2COMMON_GetUnitStat(player, STAT_VITALITY, 0),
-        D2COMMON_GetUnitStat(player, STAT_ENERGY, 0),
-        D2COMMON_GetUnitStat(player, STAT_MAXHP, 0),
-        D2COMMON_GetUnitStat(player, STAT_MAXMANA, 0),
-        D2COMMON_GetUnitStat(player, STAT_MAXSTAMINA, 0)};
-    if (previous.level < 1 || previous.level > 99) {
+    const auto level = D2COMMON_GetUnitStat(player, STAT_LEVEL, 0);
+    if (level < 1 || level > 99) {
         error = "invalid pre-death progression snapshot";
         return false;
     }
-    if (!ResetProgressionState(game, player, context, previous, error))
+    if (!ResetProgressionState(game, player, context, error))
         return false;
     error.clear();
     return true;

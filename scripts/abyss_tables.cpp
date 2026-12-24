@@ -170,13 +170,13 @@ void lootTables() {
                 BossUniqueChance(mf) / 100.);
     });
     std::cout << ',';
-    table("Worldstone Shards", "The first chest pays once per Treasure room. The main Boss drop is independent of corrupted rewards and rerolls.",
+    table("Worldstone Shards", "The first chest pays once per Treasure room. Depth scaling can raise its stack to three. The main Boss drop is independent of corrupted rewards and rerolls.",
         {"Source", "Chance %", "Minimum on hit", "Maximum on hit"}, [](auto row) {
-        row(std::quoted("Treasure room"), 100, 1, 5);
+        row(std::quoted("Treasure room"), 100, 1, 2);
         row(std::quoted("Main boss"), 100, kBossShardMinimum, kBossShardMaximum);
     });
     std::cout << ',';
-    table("Treasure chest slots", "One to three regular slots per chest. An unavailable named request retries as rare. The first chest opened pays the room's one to five Worldstone Shards.",
+    table("Treasure chest slots", "One to three regular slots per chest. An unavailable named request retries as rare. The first chest opened pays the room’s Worldstone Shards.",
         {"Maximum slots", "Unique %", "Set %", "Rare %", "Magic %"}, [](auto row) {
         auto chance = [](ChestReward kind) { return percent([=](auto r) { return ChestRewardForRoll(r) == kind; }); };
         row(kChestMaximumRewards, chance(ChestReward::Unique), chance(ChestReward::Set),
