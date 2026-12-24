@@ -177,11 +177,13 @@ Place the item in the altar slot and click the check mark. Pick up the result **
 
 ### Uber encounters
 
-Ubers no longer appear in random portals or ordinary boss rerolls. Starting at depth 60, collect ingredients and transmute them in the Cube. Right-click the result and click an existing portal to replace that choice. There's no additional character-level requirement.
+Uber ingredients start dropping at depth 60. There’s no additional level requirement. Ubers don’t appear at random.
 
-Transmute a key on its own. It keeps its name, turns orange and shows which boss it opens. Transmuted keys stack up to 50 per type, separately from untransmuted keys. Tickets saved before v0.8.101 still work individually. For Diablo Clone, Lucion and Rathma, you can cycle the difficulty in the Cube before using the item. [See the item tooltips](https://abyss.elipleaner.com/gallery/#items).
+**Keys work directly.** Right-click a Key of Terror, Hate or Destruction, then click an open portal. No Cube required. One key is spent when the portal changes. Keys and tickets from older saves still work.
 
-| Encounter | What to cube |
+For the other five encounters, cube the three listed ingredients and use the result like a key. Vision of Terror, Shadow of Hatred and Voidstone can be cubed alone to cycle difficulty. [Recipes and sources](https://abyss.elipleaner.com/docs/#uber-encounters) · [Item tooltips](https://abyss.elipleaner.com/gallery/#ingredients)
+
+| Encounter | Key or ingredients |
 | --- | --- |
 | Lilith | Key of Terror from an Evil Urns clear |
 | Uber Izual | Key of Hate from a Treasure Fallen clear |

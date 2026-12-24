@@ -10226,7 +10226,7 @@ UnitAny* OwnedUseItem(void* game, UnitAny* player, DWORD id, const char code[4],
     const auto* ticket = RoguelikeUber::TicketForCode(text->szCode);
     if (ticket) {
         if (text->dwpSpell != 12 || RoguelikeUber::TicketForCode(code) != ticket ||
-            bool(text->bstackable) != (memcmp(code, "usk", 3) == 0)) return nullptr;
+            bool(text->bstackable) != (!memcmp(code, "usk", 3) || !memcmp(code, "pk", 2))) return nullptr;
     } else if (memcmp(text->szCode, code, 3) ||
         (text->szCode[3] != ' ' && text->szCode[3] != '\0') || text->dwpSpell != 9)
         return nullptr;

@@ -567,9 +567,11 @@ def _validated_row_templates(operations, baseline):
                                     multiline=bool(split_inscription))
             for entry in operation["updates"]:
                 key = entry["key"]
-                if (not _ITEM_CODE.fullmatch(key) or not entry.get("localizations") or
-                        entry["cells"] != {"spelldesc": "1", "spelldescstr": f"d2lab_misc_{key}_desc"}):
-                    raise ValueError("Stock misc updates may only localize the spell description")
+                expected = {"spelldesc": "1", "spelldescstr": f"d2lab_misc_{key}_desc"}
+                if key in ("pk1", "pk2", "pk3") and "useable" in entry["cells"]:
+                    expected.update(useable="1", pSpell="12", namestr=f"d2lab_misc_usk{key[-1]}_name")
+                if not _ITEM_CODE.fullmatch(key) or not entry.get("localizations") or entry["cells"] != expected:
+                    raise ValueError("Stock misc updates may only localize the spell description or enable portal keys")
             for entry in (*operation["additions"], *operation["updates"]):
                 key, cells = entry["key"], entry["cells"]
                 localizations = entry.get("localizations")
