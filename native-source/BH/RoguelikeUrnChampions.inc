@@ -98,7 +98,9 @@ void AwardUrnChampionInfusion(void* game, UnitAny* player, UnitAny* defender, in
         Category::CraftHitpower, Category::CraftSafety, Category::CraftVampiric,
         Category::CraftBountiful, Category::CraftPrismatic}};
     static thread_local std::minstd_rand random(GetTickCount() ^ defender->dwUnitId);
-    const auto& zone = zoneSlots[level];
+    auto& zone = zoneSlots[level];
+    const bool cleared = RoguelikeUberSources::ClaimLast(zone.urnClearedMask,
+        static_cast<unsigned>(pack - urnChampionPacks.data()), urnChampionPacks.size());
     const unsigned index = UrnInfusionIndex(level, zone.absoluteDepth, infusions.size(), random);
     const auto code = MerchantQuality::CraftInfusionCode(infusions[index]);
     const int itemLevel = RoguelikeLoot::RewardItemLevel(zone.configuredRow.wMonLvl[0],
@@ -112,4 +114,5 @@ void AwardUrnChampionInfusion(void* game, UnitAny* player, UnitAny* defender, in
         runDropError = drop.value("error", "Evil Urn infusion placement failed");
         if (drop.value("cleanup_uncertain", false)) runDropError += "; cleanup uncertain";
     } else pack->infusionBit = 1u << index;
+    if (cleared) RollUberSource(game, player, defender, zone, RoguelikeUberSources::Urns);
 }

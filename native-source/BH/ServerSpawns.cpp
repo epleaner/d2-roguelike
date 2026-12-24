@@ -11,14 +11,17 @@
 #include "RoguelikePortalLabels.h"
 #include "RoguelikeProgression.h"
 #include "RoguelikeMonsterScaling.h"
+#include "RoguelikeUber.h"
 #include "AbyssTelemetry.h"
 #include "RoguelikeInvaders.h"
 #include "RoguelikeAura.h"
+#include "RoguelikeUberTickets.h"
 #include "RoguelikeBosses.h"
 #include "RoguelikeEssences.h"
 #include "RoguelikeGheed.h"
 #include "MerchantQuality.h"
 #include "RoguelikeLoot.h"
+#include "RoguelikeUberSources.h"
 #include "RoguelikeSummitGeometry.h"
 #include "RoguelikeResistance.h"
 #include "RoguelikeDepthMagic.h"
@@ -134,6 +137,7 @@ struct Pending {
         bool merchantRoleOverride = false;
         std::array<int, 3> merchantRoleClasses{};
         bool essenceStocked = false;
+        bool uberSold = false;
         unsigned gheedSold = 0;
         bool resumeCleared = false;
         bool replayCombat = false;
@@ -151,6 +155,7 @@ struct Pending {
         bool malusGuardDead = false, malusClaimed = false;
         unsigned fallenCount = 0, fallenHalfMask = 0, fallenKilledMask = 0;
         std::array<bool, 5> urnOpened{};
+        unsigned urnClearedMask = 0;
         RoguelikeBosses::Formation bossFormation{};
         bool bossDeathLootPaid = false;
         bool bossRewardsPaid = false;
@@ -158,6 +163,7 @@ struct Pending {
         bool legacySummit = false; // Only an existing optional-event route may retain the old Summit.
         int absoluteDepth = 0;
         json encounter;
+        int uberTier = 0;
     };
     std::optional<Zone> zoneJob;
     int offerIndex = -1;
@@ -225,6 +231,7 @@ RoguelikeLoot::SetDiscoveries runSetPieces;
 std::mutex runResumeContinuationMutex;
 json lastRunSnapshotStatus = {{"attempted", false}, {"reason", "no_exit_observed"}};
 // Loaded TXT is process-wide. Preserve each original across visits until teardown.
+#include "RoguelikeUberMarket.inc"
 struct ZoneSlot {
     LevelsTxt original{};
     LevelsTxt configuredRow{};
@@ -241,6 +248,7 @@ struct ZoneSlot {
     bool merchantRoleOverride = false;
     std::array<int, 3> merchantRoleClasses{};
     RoguelikeEssences::MarketOffer essenceOffer{};
+    UberMarket::Offer uberOffer{};
     unsigned gheedSold = 0;
     json bossEssence;
     RoguelikeAffixes::Roll affixes{};
@@ -276,6 +284,7 @@ struct ZoneSlot {
     std::array<json, kArmoryRackCount> armoryRackDrops{};
     std::array<DWORD, 5> urnIds{};
     std::array<bool, 5> urnOpened{};
+    unsigned urnClearedMask = 0;
     RoguelikeBosses::Formation bossFormation{};
     bool bossDeathLootPaid = false;
     bool bossRewardsPaid = false;
@@ -284,6 +293,11 @@ struct ZoneSlot {
     json encounter;
     bool replayCombat = false, killedHostile = false;
     json invaders;
+    RoguelikeUberSources::Invaders sourceInvaders;
+    int uberTier = 0;
+    bool suppressUberPresets = false;
+    bool replayUberPresets = false;
+    std::vector<Room2*> retiredPresetRooms;
     json bossRewards;
     // Forge UnitAny records retain native room pointers until tome retirement.
     struct SummitLease {
@@ -810,6 +824,11 @@ DWORD __stdcall MarketPriceHook(UnitAny* player, UnitAny* item, DWORD difficulty
     if (transaction == 0 && quote && item && item->dwType == UNIT_ITEM &&
         quote == RoguelikeEssences::QuoteId(vendor, item->dwUnitId))
         return RoguelikeEssences::kPrice;
+    if (!transaction && item && item->dwType == UNIT_ITEM && UberMarket::Matches(vendor, item->dwUnitId)) {
+        const auto* base = D2COMMON_GetItemText(item->dwTxtFileNo);
+        const unsigned price = base ? UberMarket::Price(base->dwcode) : 0;
+        if (price) return price;
+    }
     return originalMarketPrice(player, item, difficulty, quest, vendor, transaction);
 }
 // The client and offline server share this ceiling, never a ZoneSlot pointer.
@@ -902,6 +921,7 @@ BYTE MarketPlacementPage(UnitAny* item, BYTE nativePage) {
     if (!stockMarketNpc || !MarketMerchantRole(stockMarketNpc->dwTxtFileNo, role) ||
         !IsCustomMarketRole(role))
         return MarketRejectsResale(item) ? 0xff : nativePage;
+    if (UberMarket::constructing) return static_cast<BYTE>(RoguelikeEssences::MarketPage(role));
     const int tab = MarketTabForStockItem(item, role);
     return tab >= 0 && tab <= 3 ? static_cast<BYTE>(tab) : 0xff;
 }
@@ -933,6 +953,22 @@ BYTE __stdcall MarketStorePageHook(UnitAny* item) {
         const ItemsTxt* base = D2COMMON_GetItemText(item->dwTxtFileNo);
         if (Readable(base, sizeof(ItemsTxt))) {
             if (MerchantQuality::ForbiddenCode(base->dwcode)) return 0xff;
+            if (UberMarket::Price(base->dwcode) && MarketActive(runStage.load(std::memory_order_acquire))) {
+                MerchantQuality::Merchant role{};
+                if (UberMarket::constructing == base->dwcode && stockMarketNpc &&
+                    stockMarketPlayer == runPlayer && MarketMerchantRole(stockMarketNpc->dwTxtFileNo, role)) {
+                    if (base->bstackable && D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0) != 1) {
+                        setNativeItemStat(item, STAT_AMMOQUANTITY, 1, 0);
+                        if (D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0) != 1) return 0xff;
+                    }
+                    return static_cast<BYTE>(RoguelikeEssences::MarketPage(role));
+                }
+                const auto published = UberMarket::quote.load(std::memory_order_acquire);
+                if (published && item->dwUnitId == static_cast<DWORD>(published) &&
+                    MarketMerchantRole(static_cast<DWORD>(published >> 32), role))
+                    return static_cast<BYTE>(RoguelikeEssences::MarketPage(role));
+                return 0xff;
+            }
             if (RoguelikeEssences::Mask(base->dwcode) &&
                 MarketActive(runStage.load(std::memory_order_acquire))) {
                 MerchantQuality::Merchant role{};
@@ -1131,6 +1167,14 @@ bool GheedUniqueTable(const sgptDataTable* records) {
 }
 UnitAny* __stdcall GheedPurchase(void* game, UnitAny* player, UnitAny* npc,
     UnitAny* stock, DWORD price, WORD transaction) {
+    if (npc && stock && npc->dwTxtFileNo != RoguelikeGheed::kVendor && MarketStockCall(game, npc)) {
+        const auto* base = D2COMMON_GetItemText(stock->dwTxtFileNo);
+        const unsigned expected = base ? UberMarket::Price(base->dwcode) : 0;
+        if (expected && (player != runPlayer || transaction || price != expected ||
+            !UberMarket::Matches(npc->dwTxtFileNo, stock->dwUnitId) || !stock->pItemData ||
+            stock->pItemData->pOwnerInventory != npc->pInventory ||
+            (base->bstackable && D2COMMON_GetUnitStat(stock, STAT_AMMOQUANTITY, 0) != 1))) return nullptr;
+    }
     if (!npc || npc->dwTxtFileNo != RoguelikeGheed::kVendor ||
         !MarketStockCall(game, npc))
         return reinterpret_cast<UnitAny*>(-1); // ordinary native duplication
@@ -1183,12 +1227,11 @@ __declspec(naked) void GheedCopyHook() {
 }
 void __stdcall CommitGheedPurchase(UnitAny* stock) {
     const int area = runStage.load(std::memory_order_acquire);
-    if (MarketActive(area)) {
-        const int slot = gheedQuotes.Find(stock->dwUnitId);
-        // Successful placement, not a quote or an attempted transaction.
-        AbyssTelemetry::Outcome(AbyssTelemetry::MarketBuy, slot + 1);
-        gheedQuotes.Consume(stock->dwUnitId, zoneSlots[area].gheedSold);
-    }
+    if (!MarketActive(area)) return;
+    const int slot = gheedQuotes.Find(stock->dwUnitId);
+    AbyssTelemetry::Outcome(AbyssTelemetry::MarketBuy, slot + 1);
+    gheedQuotes.Consume(stock->dwUnitId, zoneSlots[area].gheedSold);
+    UberMarket::Commit(zoneSlots[area].uberOffer, stock->dwUnitId);
 }
 // BEC6D is reached only after placement succeeds. [esp+10h] is the
 // original offer, still alive before PD2's +385220 removal callback.
@@ -1269,13 +1312,19 @@ bool ActiveUberTristram(void* game) {
     return game && game == runGame.load(std::memory_order_acquire) &&
         UberTristramArena(runStage.load(std::memory_order_acquire));
 }
-// S14 ProjectDiablo's trio death handler calls its own portal builder after
-// updating kill counters. Skip only that call, not the run's unlinked exits.
+// S14 uses a gold Harrogath exit for Uber victories and a regular portal
+// for Tristram. Our three unlinked choices never target Harrogath.
 using EventPortal = UnitAny* (__fastcall*)(void*, UnitAny*, int, int, int, int);
 EventPortal originalEventPortal = nullptr;
 const BYTE* tristramPortalReturn = nullptr;
 UnitAny* __fastcall EventPortalHook(void* game, UnitAny* source, int x, int y,
     int destination, int objectClass) {
+    if (destination == 109 && objectClass == 586 && game &&
+        game == runGame.load(std::memory_order_acquire)) {
+        const int level = runStage.load(std::memory_order_acquire);
+        if (level >= 13 && level < 255 && BossZone(zoneSlots[level].kind) &&
+            RoguelikeBosses::IsUberEncounterRoot(zoneSlots[level].selectedClassId)) return nullptr;
+    }
     if (_ReturnAddress() == tristramPortalReturn && destination == 109 &&
         objectClass == 60 && ActiveUberTristram(game)) return nullptr;
     return originalEventPortal(game, source, x, y, destination, objectClass);
@@ -2050,6 +2099,7 @@ Chat originalClick = nullptr;
 Chat originalUseItem = nullptr;
 Chat originalUseBeltItem = nullptr;
 std::atomic<bool> hookPairReady{false};
+#include "RoguelikeUberTickets.inc"
 struct ArmedReroll {
     void* game = nullptr;
     DWORD playerId = 0;
@@ -2057,6 +2107,7 @@ struct ArmedReroll {
     int source = 0;
     std::string epoch;
     RoguelikeLoot::RerollEffect effect = RoguelikeLoot::RerollEffect::None;
+    RoguelikeUber::Reservation uber{};
 };
 ArmedReroll armedReroll; // Server-thread only. No client-supplied destination or object ID.
 unsigned runItemUsePackets = 0;
@@ -2064,8 +2115,7 @@ int runItemUseStatus = 0; // 1 seen, 2 item, 3 table, 4 profile, 5 owner, 6 area
 } // namespace
 namespace ServerSpawns {
 bool RerollOfferedChoice(void* game, UnitAny* player,
-    const std::shared_ptr<Pending>& choice, DWORD objectId, DWORD itemId,
-    RoguelikeLoot::RerollEffect effect);
+    const std::shared_ptr<Pending>& choice, DWORD objectId, const ArmedReroll& armed);
 struct ArenaLayouts {
     std::array<int, 255> ids{};
     std::array<bool, 255> summit{}, tinyEncounter{}, fortress{}, eventPreset{};
@@ -2851,6 +2901,13 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
     if (role == MerchantQuality::Merchant::Gheed)
         return FillGheedStock(game, npc, playerClass);
     const int itemLevel = MerchantQuality::StockItemLevel(depth);
+    const auto& uber = zoneSlots[runStage.load(std::memory_order_acquire)].uberOffer;
+    if (!UberMarket::Stock(uber, npc->dwUnitId, npc->dwTxtFileNo, [&](DWORD code) -> DWORD {
+        UnitAny* stock = CreateMarketStockItem(game, npc, code, 2, itemLevel, depth);
+        if (!stock) return 0;
+        ++marketEquipmentDiagnostic.totalPlaced;
+        return stock->dwUnitId;
+    })) return MarketEquipmentFailure("uber_placement_failed");
     if (!StockMarketEssence(game, npc, itemLevel, depth)) return false;
     std::array<MarketRoleCandidate, 2048> candidates;
     std::array<std::array<unsigned, 2048>, 4> pageIndices;
@@ -3353,6 +3410,7 @@ bool SuppressRunBossEventDrop(void* game, const Drop& drop, const ItemsTxt& base
     const std::string_view code(base.szCode, length);
     if (SuppressNativeExclusive(drop, code)) return true;
     if (RoguelikeEssences::Mask(base.dwcode)) return true; // Only the primary's settled roll.
+    if (RoguelikeUberSources::EarnedOnly(code)) return true;
     const int level = runStage.load(std::memory_order_acquire);
     if (level < 13 || level > 254 || !BossZone(zoneSlots[level].kind)) return false;
     return RoguelikeBosses::SuppressNativeEventReward(
@@ -3895,6 +3953,7 @@ void ReportCorruptionTest(void* game, UnitAny* player) {
 int GemTier(const char* code) {
     if (code[0] != 'g') return -1;
     switch (code[1]) {
+    case 's': return 2;
     case 'l': return 3;
     case 'p': return 4;
     default: return -1;
@@ -4297,6 +4356,7 @@ struct TargetStatus {
     Level* target = nullptr;
 };
 using RoguelikeProgression::IsRunArenaLevel;
+using RoguelikeProgression::UberArena;
 bool ArenaBaseline(const LevelsTxt& row, int level, DWORD monsterCount);
 bool TargetUnused(UnitAny* player, int target, TargetStatus* status = nullptr) {
     sgptDataTable* table = Tables();
@@ -4516,7 +4576,7 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
     ServerSpawns::ArenaLayouts layouts{};
     const bool layoutsVerified = ServerSpawns::ReadArenaLayouts(*table, layouts);
     for (int cave = 13; cave <= 254; ++cave) {
-        if (cave == 17) cave = 138;
+        if (cave == 17) cave = 133;
         if (!IsRunArenaLevel(cave)) continue;
         TargetStatus status;
         const bool fresh = TargetUnused(player, cave, &status) && !zoneSlots[cave].configured &&
@@ -4529,7 +4589,8 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
         const bool contextCurrent = zoneEpoch == request.expectedEpoch &&
             zoneGame == game;
         const bool rolled = contextCurrent && zoneSlots[cave].configured;
-        const DWORD expectedDensity = rolled ? zoneSlots[cave].regionDensity : 600;
+        const DWORD expectedDensity = rolled ? zoneSlots[cave].regionDensity :
+            table->pLevelsTxt[cave].dwMonDen[0];
         if (!candidateRegion && (status.targetFound || status.generated))
             return Failure("server arena MonsterRegion absent for allocated area " +
                 std::to_string(cave));
@@ -4541,7 +4602,8 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
             return Failure(ArenaRegionMismatchDetail(cave, candidateRegion,
                 expectedDensity, contextCurrent, zoneSlots[cave]));
         json entry = {{"level", cave}, {"allocated", status.targetFound},
-            {"room2_generated", status.generated}, {"fresh", fresh},
+            {"room2_generated", status.generated}, {"fresh", fresh && !UberArena(cave)},
+            {"uber_arena", UberArena(cave)},
             {"monster_region_allocated", candidateRegion != nullptr}};
         entry["authored_map_tiles"] = layoutsVerified ? layouts.tiles[cave] : AuthoredMapTiles(*table, cave);
         entry["tiny_encounter_map"] = layoutsVerified && layouts.tinyEncounter[cave];
@@ -4884,6 +4946,7 @@ static_assert(offsetof(LevelsTxt, wMonLvl) == 0x10 &&
     offsetof(LevelsTxt, wNMon) == 0x68 &&
     offsetof(LevelsTxt, wUMon) == 0x9A, "S13 loaded level columns");
 bool ArenaBaseline(const LevelsTxt& row, int level, DWORD monsterCount) {
+    if (UberArena(level)) return row.wLevelNo == level && row.nAct == 0;
     constexpr WORD sourceLevels[] = {2, 4, 5, 7};
     const WORD expected = level <= 16 ? sourceLevels[level - 13] : 2;
     if (row.wLevelNo != level || row.nAct != 0 ||
@@ -4905,7 +4968,7 @@ using ActLookup = DWORD (__stdcall*)(DWORD);
 ActLookup originalActLookup = nullptr;
 bool actLookupInstalled = false;
 DWORD __stdcall ScopedArenaAct(DWORD level) {
-    if (level >= 138 && level <= 254) {
+    if ((level >= 138 && level <= 254) || UberArena(level)) {
         sgptDataTable* table = Tables();
         if (table && table->pLevelsTxt && table->dwLevelsRecs > level &&
             table->pMonStatsTxt && table->dwMonStatsRecs &&
@@ -4923,12 +4986,31 @@ DWORD __stdcall ScopedArenaAct(DWORD level) {
 // units. Keep that side effect, but never hand town presets to the server.
 using RoomPresets = PresetUnit* (__stdcall*)(Room1*);
 RoomPresets originalRoomPresets = nullptr;
+// Forgotten Sands is the one outdoor Uber. The stock Act V outdoor pass
+// normally fills its rectangle. In the Act I run both client and server can
+// reach the grid constructor with a blank rectangle instead.
+using InitArenaLevel = void (__stdcall*)(Level*);
+InitArenaLevel originalInitArenaLevel = nullptr;
+void __stdcall InitArenaLevelHook(Level* area) {
+    if (area->dwLevelNo == 134 && !area->pRoom2First &&
+        !area->dwSizeX && !area->dwSizeY) {
+        const auto* table = Tables();
+        if (table && table->dwLevelsRecs > 134 && table->pLevelsTxt[134].nAct == 0) {
+            const auto* definition = reinterpret_cast<const DWORD*>(table->pLvlDefs + 134 * 0x9C);
+            area->dwSizeX = definition[3];
+            area->dwSizeY = definition[6];
+            area->dwPosX = definition[9];
+            area->dwPosY = definition[10];
+        }
+    }
+    originalInitArenaLevel(area);
+}
 PresetUnit* __stdcall ArenaRoomPresets(Room1* room) {
     PresetUnit* units = originalRoomPresets(room);
     if (!units) return nullptr;
     const DWORD level = room->pRoom2->pLevel->dwLevelNo;
     if (level < zoneSlots.size() && zoneSlots[level].configured &&
-        zoneSlots[level].townAct) return nullptr;
+        (zoneSlots[level].townAct || zoneSlots[level].suppressUberPresets)) return nullptr;
     return units;
 }
 // Vaught's two visible stair tiles request the campaign warp overlay even
@@ -5010,6 +5092,14 @@ bool InstallArenaActLookup(std::string& error) {
     if (!Readable(overlay, sizeof(warpCode)) || memcmp(overlay, warpCode, sizeof(warpCode))) {
         error = "unexpected warp overlay loader"; return false;
     }
+    BYTE* initialize = reinterpret_cast<BYTE*>(common) + 0x2e360;
+    const BYTE initCode[] = {0x56, 0x8b, 0x74, 0x24, 0x08, 0x8b, 0x86, 0xb4, 0x01, 0x00, 0x00};
+    const auto* sands = reinterpret_cast<const DWORD*>(table->pLvlDefs + 134 * 0x9C);
+    if (!Readable(initialize, sizeof(initCode)) || memcmp(initialize, initCode, sizeof(initCode)) ||
+        sands[3] != 80 || sands[6] != 80 || sands[9] != 4000 || sands[10] != 1900) {
+        error = "unrecognized Forgotten Sands level initializer or rectangle"; return false;
+    }
+    originalInitArenaLevel = reinterpret_cast<InitArenaLevel>(initialize);
     originalWarpOverlay = overlay;
     originalRoomPresets = reinterpret_cast<RoomPresets>(presets);
     originalActLookup = reinterpret_cast<ActLookup>(const_cast<BYTE*>(entry));
@@ -5043,6 +5133,8 @@ bool InstallArenaActLookup(std::string& error) {
     const DWORD endError = GetLastError();
     CloseHandle(snapshot);
     if (!ok || endError != ERROR_NO_MORE_FILES ||
+        DetourAttach(reinterpret_cast<void**>(&originalInitArenaLevel),
+            reinterpret_cast<void*>(InitArenaLevelHook)) != NO_ERROR ||
         DetourAttach(&originalWarpOverlay, reinterpret_cast<void*>(ArenaWarpOverlay)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalRoomPresets),
             reinterpret_cast<void*>(ArenaRoomPresets)) != NO_ERROR ||
@@ -6511,13 +6603,18 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
     if (SummitEvent(zone.kind) &&
         !ServerSpawns::EventMapBound(zone.level, zone.kind, zone.legacySummit))
         return Failure("event destination does not match its authenticated preset and dimensions");
-    if (zone.level >= 138) {
+    if (UberArena(zone.level) && (!BossZone(zone.kind) ||
+        !RoguelikeUber::Destination(zone.level, zone.classId) ||
+        !RoguelikeUber::ValidTier(zone.classId, zone.uberTier) || zone.bossFormation.Extras()))
+        return Failure("invalid stock Uber destination");
+    if (zone.level >= 138 || UberArena(zone.level)) {
         std::string error;
         if (!InstallArenaActLookup(error))
             return Failure("scoped arena act lookup unavailable: " + error);
     }
     std::string imageError;
-    if (!VerifiedPortalEntry(imageError)) return Failure(imageError);
+    if (!VerifiedPortalEntry(imageError) ||
+        (UberArena(zone.level) && !LabProfile::VerifyMod(imageError))) return Failure(imageError);
     sgptDataTable* table = Tables();
     if (!table || !table->pLevelsTxt || table->dwLevelsRecs < 255 ||
         table->dwLevelsRecs > 1024 ||
@@ -6691,10 +6788,18 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
     }
     if (reuse) {
         const auto original = slot.original;
+        if (!slot.retiredPresetRooms.empty()) {
+            TargetStatus existing;
+            TargetUnused(runPlayer, zone.level, &existing);
+            if (!existing.generated) slot.retiredPresetRooms.clear();
+        }
+        auto retiredRooms = std::move(slot.retiredPresetRooms);
         slot = {};
+        slot.retiredPresetRooms = std::move(retiredRooms);
         slot.original = original;
         slot.reusable = true; // Consumed only when the transfer commits.
         slot.recycledCombat = ordinary && !zone.resumeCleared;
+        slot.replayUberPresets = UberArena(zone.level) && !zone.resumeCleared;
     }
     if (preset && !reuse) {
         townBindings.push_back(town);
@@ -6715,6 +6820,7 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
     slot.merchantRoleClasses = zone.merchantRoleClasses;
     slot.essenceOffer = {};
     slot.essenceOffer.stocked = zone.essenceStocked;
+    slot.uberOffer = {0, 0, zone.uberSold};
     slot.gheedSold = zone.gheedSold;
     slot.bossEssence = nullptr;
     slot.affixes = zone.resumeCleared ? zone.affixes : mapAffixes;
@@ -6733,11 +6839,14 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
     slot.fallenHalfMask = zone.fallenHalfMask;
     slot.fallenKilledMask = zone.fallenKilledMask;
     slot.urnOpened = zone.urnOpened;
+    slot.urnClearedMask = zone.urnClearedMask;
     slot.regionDensity = *reinterpret_cast<const DWORD*>(region + 0x2B8);
     slot.otherShrine = zone.otherShrine;
     slot.secondOtherShrine = zone.secondOtherShrine;
     slot.bossSuperuniqueId = zone.bossSuperuniqueId;
     slot.bossFormation = zone.bossFormation;
+    slot.uberTier = zone.uberTier;
+    slot.suppressUberPresets = UberArena(zone.level) && zone.resumeCleared;
     slot.selectedClassId = zone.classId;
     slot.bossDeathLootPaid = zone.bossDeathLootPaid;
     slot.bossRewardsPaid = zone.bossRewardsPaid;
@@ -7177,7 +7286,7 @@ Room2* SummitRoomForTile(Level* level, int x, int y, std::string& error) {
     Room2* found = nullptr;
     unsigned count = 0;
     for (Room2* room = level->pRoom2First; room; room = room->pRoom2Next) {
-        if (++count > 256 || !Readable(room, sizeof(Room2)) ||
+        if (++count > 512 || !Readable(room, sizeof(Room2)) ||
             room->pLevel != level || !room->dwSizeX || !room->dwSizeY) {
             error = "Summit room catalog is invalid";
             return nullptr;
@@ -7536,8 +7645,8 @@ struct ChoiceFloor {
 };
 
 bool BuildChoiceFloor(Level* level, const RunTile& entry, ChoiceFloor& floor) {
-    constexpr unsigned roomLimit = 256;
-    constexpr uint64_t cellLimit = 262144;
+    constexpr unsigned roomLimit = 512;
+    constexpr uint64_t cellLimit = 750 * 750;
     int x0 = UINT16_MAX, y0 = UINT16_MAX, x1 = 0, y1 = 0;
     unsigned visited = 0;
     for (Room2* metadata = level->pRoom2First; metadata; metadata = metadata->pRoom2Next) {
@@ -7972,9 +8081,15 @@ bool FormatChoiceName(wchar_t (&text)[2048], const wchar_t* monsterName,
         displayName = L"Uber Tristram";
     } else if (BossZone(zone.kind) && zone.classId == RoguelikeBosses::kRathmaAndMendeln) {
         displayName = L"Rathma and Mendeln";
+    } else if (BossZone(zone.kind) && zone.classId == 989) {
+        displayName = L"Uber Ancients";
     } else if (BossZone(zone.kind) && zone.bossSuperuniqueId >= 0) {
         displayName = PortalBossName(zone);
         if (!displayName) return false;
+    }
+    if (zone.uberTier && displayName) {
+        swprintf_s(groupName, L"%ls (Tier %d)", displayName, zone.uberTier);
+        displayName = groupName;
     }
     const bool showAffixName = !townEntry &&
         zone.kind == Pending::ZoneKind::Monster &&
@@ -8033,6 +8148,7 @@ bool FormatChoiceName(wchar_t (&text)[2048], const wchar_t* monsterName,
         request.kind = RoguelikePortalLabels::Kind::Forge;
     } else if (BossZone(zone.kind)) {
         request.kind = RoguelikePortalLabels::Kind::Boss;
+        request.uber = UberOffer(zone);
     } else {
         request.kind = RoguelikePortalLabels::Kind::Monster;
         if (runPlayer) {
@@ -8681,13 +8797,16 @@ json RetireSourceChoices(void* game, UnitAny* player, int source,
     return RemoveRunOwnedObjects(game, player, source);
 }
 #include "RoguelikeRecycle.inc"
+void SetUberEvent(void* game, int level, int tier);
 
 void RetireEncounter(void* game, UnitAny* player, int source) {
     if (!IsRunArenaLevel(source)) return;
     ZoneSlot& zone = zoneSlots[source];
     if (zone.kind == Pending::ZoneKind::Merchant)
         marketSaleLimit.store(0, std::memory_order_release);
-    if (!zone.configured || !CleanRetiredArena(game, player, source, zone.recycleError)) return;
+    if (!zone.configured) return;
+    zone.recycleError.clear();
+    if (!CleanRetiredArena(game, player, source, zone.recycleError)) return;
     ServerMonsters::RetireNaturalZone(game, source);
     runCleared[source] = false;
     runPopulationReady[source] = false;
@@ -8746,7 +8865,7 @@ json WarpToFreshLevel(void* game, UnitAny* player, int level) {
     std::string error;
     if (!LabProfile::VerifyCommon(error) || !LabProfile::VerifyServer(error))
         return Failure(error);
-    if (level >= 138 && !InstallArenaActLookup(error))
+    if ((level >= 138 || UberArena(level)) && !InstallArenaActLookup(error))
         return Failure("scoped arena act lookup unavailable: " + error);
     auto* common = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2Common.dll"));
     auto* server = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2Game.dll"));
@@ -8794,6 +8913,22 @@ json WarpToFreshLevel(void* game, UnitAny* player, int level) {
         destination->pRoom2->pLevel->dwLevelNo != static_cast<DWORD>(level) ||
         x <= 0 || x > UINT16_MAX || y <= 0 || y > UINT16_MAX)
         return Failure("game could not generate a valid destination room");
+    if (level == 163) {
+        // Stock final gate in Necropolis Void. The level's ordinary spawn
+        // point is in the approach, hundreds of subtiles from the fight.
+        constexpr RunTile gate{20120, 5145};
+        RunTile landing{};
+        Room1* room = nullptr;
+        if (!AcquireSummitRoom(misc->pAct, level, destination->pRoom2->pLevel,
+                gate.x / 5, gate.y / 5, zoneSlots[level], room, error) ||
+            !FindSummitLanding(room, gate, landing)) {
+            AppendForgeLeaseReleaseError(zoneSlots[level], error);
+            return Failure("Void gate unavailable: " + error);
+        }
+        destination = room;
+        x = landing.x;
+        y = landing.y;
+    }
     const bool summitForge = !installed && level >= 13 && level <= 254 &&
         zoneSlots[level].configured &&
         SummitEvent(zoneSlots[level].kind);
@@ -8826,7 +8961,7 @@ json WarpToFreshLevel(void* game, UnitAny* player, int level) {
         call transfer
         mov accepted, eax
     }
-    if (!accepted && (summitForge || installed)) {
+    if (!accepted && (summitForge || installed || level == 163)) {
         std::string error;
         if (!ReleaseSummitRoomLeases(zoneSlots[level], error))
             return Failure("Summit transfer rejected and room lease cleanup is uncertain: " +
@@ -9066,6 +9201,7 @@ const char* RegisterBossDamageSources(void* game, const json& result, int encoun
     runBossDamageCount = count;
     return nullptr;
 }
+#include "RoguelikeUberArena.inc"
 json SpawnBossEncounter(void* game, UnitAny* player, int level, const ZoneSlot& zone) {
     ServerMonsters::Request inspect;
     inspect.operation = ServerMonsters::Operation::Area;
@@ -9245,6 +9381,7 @@ bool RefreshMarketInventory(void* game, const std::array<int, 4>& classes) {
     return true;
 }
 
+#include "RoguelikeUberSources.inc"
 #include "RoguelikeUrnChampions.inc"
 #include "RoguelikeArmoryLoot.inc"
 #include "RoguelikeArmoryRacks.inc"
@@ -9415,6 +9552,7 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
             return Failure(runError);
         }
         essenceQuoteId.store(0, std::memory_order_release);
+        UberMarket::Clear();
         gheedQuotes.Clear();
         const unsigned essenceActor = classes[0] == RoguelikeGheed::kVendor ? 2 : 1;
         // Kashya remains the fixed fourth, hireling-only actor.
@@ -9428,6 +9566,10 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
                 event["ok"] = false;
                 event["status"] = "partial_market_event";
                 break;
+            }
+            if (actorIndex == essenceActor && !zone.uberOffer.sold) {
+                zone.uberOffer.npcId = merchant["unit_id"].get<DWORD>();
+                zone.uberOffer.code = UberMarket::Choice(runCharacterName, level, zone.absoluteDepth);
             }
             if (actorIndex == essenceActor && !zone.essenceOffer.stocked &&
                 zone.absoluteDepth >= RoguelikeBosses::ActBossMinimum(156)) {
@@ -9866,6 +10008,7 @@ void SpawnInvaders(void* game, UnitAny* player, int level, ZoneSlot& zone) {
         {"mercenaries", plan.mercenaries}, {"replay", zone.replayCombat},
         {"units", json::array()}, {"status", "not_rolled"}};
     if (!plan.hunters && !plan.mercenaries) return;
+    zone.sourceInvaders.remaining = plan.mercenaries;
     runEncounters[level] = kEncounterBuilding;
     report["status"] = "incomplete";
     const auto* tables = Tables();
@@ -9903,6 +10046,7 @@ void SpawnInvaders(void* game, UnitAny* player, int level, ZoneSlot& zone) {
                 {"hostile", hostile}});
             complete = complete && hostile;
             if (!hostile) continue;
+            if (!zone.sourceInvaders.Register(id, actor)) complete = false;
             auto& observed = report["units"].back();
             const auto* skills = SkillsFor(actor);
             if (skills && !RankCompanySkills(unit, *skills, zone.absoluteDepth, observed))
@@ -9952,6 +10096,11 @@ json CompleteArenaEncounter(void* game, UnitAny* player, int level) {
         return CompleteNonCombatZone(game, player, level, zone);
     if (BossZone(zone.kind)) {
         runEncounters[level] = kEncounterBuilding;
+        if (UberArena(level)) {
+            StartUberArena(game, player, level, zone);
+            runEncounters[level] = 2;
+            return {{"ok", true}, {"status", "stock_uber_arena"}};
+        }
         json boss = SpawnBossEncounter(game, player, level, zone);
         if (!runPopulationReady[level]) return boss;
         if (!boss.value("ok", false)) {
@@ -10018,6 +10167,7 @@ void CancelTownArm() {
         return;
     }
     essenceQuoteId.store(0, std::memory_order_release);
+    UberMarket::Clear();
     gheedQuotes.Clear();
     marketSaleLimit.store(0, std::memory_order_release);
     runGame.store(nullptr, std::memory_order_release);
@@ -10032,6 +10182,7 @@ void CancelTownArm() {
     abyssEntryVoice.store(0, std::memory_order_release);
     pendingPortalSound.store(0);
     lastPortalSound.store(0);
+    armedReroll = {};
     runItemUsePackets = 0;
     runItemUseStatus = 0;
 }
@@ -10062,10 +10213,14 @@ UnitAny* OwnedUseItem(void* game, UnitAny* player, DWORD id, const char code[4],
         player->pInventory->pCursorItem ||
         player->pPath->pTargetUnit == item) return nullptr;
     const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
-    if (!Readable(text, sizeof(ItemsTxt)) ||
-        memcmp(text->szCode, code, 3) ||
-        (text->szCode[3] != ' ' && text->szCode[3] != '\0') || !text->buseable ||
-        text->dwpSpell != 9 || (text->wstate != 0 && text->wstate != 0xffff)) return nullptr;
+    if (!Readable(text, sizeof(ItemsTxt)) || !text->buseable ||
+        (text->wstate != 0 && text->wstate != 0xffff)) return nullptr;
+    if (const auto* ticket = RoguelikeUber::TicketForCode(text->szCode))
+        return !text->bstackable && text->dwpSpell == 12 &&
+            RoguelikeUber::TicketForCode(code) == ticket ? item : nullptr;
+    if (memcmp(text->szCode, code, 3) ||
+        (text->szCode[3] != ' ' && text->szCode[3] != '\0') || text->dwpSpell != 9)
+        return nullptr;
     if (text->bstackable) {
         if (RoguelikeLoot::RerollEffectForCode(text->szCode) == RoguelikeLoot::RerollEffect::None)
             return nullptr;
@@ -10219,7 +10374,7 @@ bool NearbyAuraStatePresent(UnitAny* player, WORD auraState) {
     unsigned rooms = 0, units = 0;
     for (Room2* metadata = area->pRoom2First; metadata;
          metadata = metadata->pRoom2Next) {
-        if (++rooms > 256 || !Readable(metadata, sizeof(Room2)) ||
+        if (++rooms > 512 || !Readable(metadata, sizeof(Room2)) ||
             metadata->pLevel != area)
             return false;
         Room1* room = metadata->pRoom1;
@@ -10271,7 +10426,7 @@ bool FindRunAuraTarget(UnitAny* player, DWORD& targetId, DWORD& targetType) {
     unsigned rooms = 0, units = 0;
     for (Room2* metadata = area->pRoom2First; metadata;
          metadata = metadata->pRoom2Next) {
-        if (++rooms > 256 || !Readable(metadata, sizeof(Room2)) ||
+        if (++rooms > 512 || !Readable(metadata, sizeof(Room2)) ||
             metadata->pLevel != area)
             return false;
         Room1* room = metadata->pRoom1;
@@ -10528,7 +10683,9 @@ int RunItemUseHook(void* game, UnitAny* player, BYTE* packet, int size,
         RoguelikeLoot::RerollEffectForCode(text->szCode);
     const bool reroll = rerollEffect != RoguelikeLoot::RerollEffect::None;
     const RoguelikeAura::Config* aura = RoguelikeAura::FindByCode(text->szCode);
-    if (!reroll && !aura) return original(game, player, packet, size);
+    const auto* ticket = RoguelikeUber::TicketForCode(text->szCode);
+    if (!reroll && !aura && !ticket) return original(game, player, packet, size);
+    if (reroll || ticket) armedReroll = {};
     if (!OwnedUseItem(game, player, itemId,
             aura ? aura->itemCode : text->szCode, aura != nullptr)) {
         runItemUseStatus = 5; return 3;
@@ -10549,7 +10706,15 @@ int RunItemUseHook(void* game, UnitAny* player, BYTE* packet, int size,
     if (source < 13 || source > 254 || !runCleared[source]) {
         runItemUseStatus = 9; return 3;
     }
-    armedReroll = {game, player->dwUnitId, itemId, source, runEpoch, rerollEffect};
+    RoguelikeUber::Reservation reservation{};
+    if (ticket) {
+        const int tier = UberTicketTier(item);
+        if (!runActiveSerial || !RoguelikeUber::ValidTier(ticket->classId, tier)) {
+            runItemUseStatus = 4; return 3;
+        }
+        reservation = {ticket, tier, runActiveSerial};
+    }
+    armedReroll = {game, player->dwUnitId, itemId, source, runEpoch, rerollEffect, reservation};
     runItemUseStatus = 10;
     return 0;
 }
@@ -10644,6 +10809,7 @@ int CompleteForgeChoice(void* game, UnitAny* player, int level,
     forge.forgeTokenDropped = true;
     AbyssTelemetry::Outcome(AbyssTelemetry::Tome, effect + 1);
     forge.forgeTokenId = token["item_id"].get<DWORD>();
+    RollUberSource(game, player, nullptr, forge, RoguelikeUberSources::Forge);
     for (unsigned index = 0; index < forge.forgeCount; ++index) {
         const DWORD id = forge.forgeObjectIds[index];
         UnitAny* alternative = FindServerObject(game, id, 193);
@@ -10803,10 +10969,9 @@ int __fastcall ClickHook(void* game, UnitAny* player, BYTE* packet, int size) {
         if (armed.game != game || armed.playerId != choice->playerId ||
             armed.epoch != choice->expectedEpoch ||
             armed.source != choice->triggerSource || choice->townEntry ||
-            armed.effect == RoguelikeLoot::RerollEffect::None)
+            (!armed.uber.ticket && armed.effect == RoguelikeLoot::RerollEffect::None))
             return 3;
-        return ServerSpawns::RerollOfferedChoice(game, player, choice, objectId,
-            armed.itemId, armed.effect) ? 0 : 3;
+        return ServerSpawns::RerollOfferedChoice(game, player, choice, objectId, armed) ? 0 : 3;
     }
     const bool hadSelectedTarget = player->pPath->pTargetUnit == trigger;
     // No portal or destination has changed. A failed target release must
@@ -10913,7 +11078,9 @@ int __fastcall ClickHook(void* game, UnitAny* player, BYTE* packet, int size) {
                         runClearRetry.store(zoneSlots[destination].kind == Pending::ZoneKind::Monster,
                             std::memory_order_release);
                         gheedQuotes.Clear();
+                        UberMarket::Clear();
                         runStage.store(destination, std::memory_order_release);
+                        if (UberArena(source)) SetUberEvent(game, 0, 0);
                         RetireEncounter(game, player, source);
                         if (choice->townEntry)
                             abyssEntryVoice.store(kAbyssVoicePending, std::memory_order_release);
@@ -11506,6 +11673,7 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
         {"second_other_shrine", zone.secondOtherShrine},
         {"boss_superunique_id", zone.bossSuperuniqueId},
         {"boss_formation", zone.bossFormation.Extras()},
+        {"uber_tier", zone.uberTier},
         {"boss_death_loot_paid", zone.bossDeathLootPaid},
         {"boss_rewards_paid", zone.bossRewardsPaid},
         {"loot_scale_bp", zone.lootScaleBP},
@@ -11527,6 +11695,7 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
     if (zone.kind == Pending::ZoneKind::Merchant) {
         result["market_act"] = zone.marketAct;
         result["essence_stocked"] = zone.essenceStocked;
+        result["uber_sold"] = zone.uberSold;
         result["gheed_sold"] = zone.gheedSold;
         if (zone.merchantRoleOverride) result["merchant_roles"] = zone.merchantRoleClasses;
     }
@@ -11545,6 +11714,7 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
         result["armory_remaining"] = zone.armoryRemaining;
     if (zone.kind == Pending::ZoneKind::EvilUrns)
         result["urn_opened"] = zone.urnOpened;
+    if (zone.urnClearedMask) result["urn_cleared_mask"] = zone.urnClearedMask;
     return result;
 }
 bool ReadArmoryRacks(const json& racks, std::array<int, kArmoryRackCount>& remaining) {
@@ -11637,12 +11807,17 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel, int legacyDepth,
     }
     if (kind == static_cast<int>(Pending::ZoneKind::EvilUrns)) {
         const auto opened = value.find("urn_opened");
+        int mask = 0;
+        if (value.contains("urn_cleared_mask") &&
+            !SnapshotInteger(value, "urn_cleared_mask", 0, (1 << zone.urnOpened.size()) - 1, mask)) return false;
+        zone.urnClearedMask = mask;
         if (opened == value.end() || !opened->is_array() ||
             opened->size() != zone.urnOpened.size() || classId != 5 ||
             density || magicFind) return false;
         for (unsigned i = 0; i < zone.urnOpened.size(); ++i) {
             if (!(*opened)[i].is_boolean()) return false;
             zone.urnOpened[i] = (*opened)[i].get<bool>();
+            if (!zone.urnOpened[i] && (zone.urnClearedMask & (1u << i))) return false;
         }
     }
     zone.forgeEffects.fill(0);
@@ -11733,6 +11908,10 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel, int legacyDepth,
     zone.reward = static_cast<Pending::RewardFocus>(reward);
     zone.testOnly = value["test_only"].get<bool>();
     if (zone.kind == Pending::ZoneKind::Merchant) {
+        if (value.contains("uber_sold")) {
+            if (!value["uber_sold"].is_boolean()) return false;
+            zone.uberSold = value["uber_sold"].get<bool>();
+        }
         if (value.contains("essence_stocked")) {
             if (!value["essence_stocked"].is_boolean()) return false;
             zone.essenceStocked = value["essence_stocked"].get<bool>();
@@ -11829,6 +12008,11 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel, int legacyDepth,
             !ValidLabEncounter(value["lab_encounter"], zone.absoluteDepth)) return false;
         zone.encounter = value["lab_encounter"];
     }
+    if (value.contains("uber_tier") &&
+        !SnapshotInteger(value, "uber_tier", 0, 2, zone.uberTier)) return false;
+    if (zone.uberTier && (!BossZone(zone.kind) ||
+        !RoguelikeUber::Destination(zone.level, classId) ||
+        !RoguelikeUber::ValidTier(classId, zone.uberTier))) return false;
     if (!ReadBossPayouts(value, zone)) return false;
     if (value.contains("replay_combat")) {
         if (!value["replay_combat"].is_boolean()) return false;
@@ -12042,7 +12226,9 @@ bool ParseRunSnapshot(const json& snapshot, UnitAny* player,
     // steal a valid portal from later in the saved offer list.
     std::optional<ServerSpawns::ArenaLayouts> layouts;
     auto relocate = [&](Pending::Zone& zone) {
-        if (IsRunArenaLevel(zone.level) && (zone.level >= 138 || !NeedsExtendedSlot(zone.kind)))
+        if (UberArena(zone.level) ? (BossZone(zone.kind) &&
+            RoguelikeUber::Destination(zone.level, zone.classId)) :
+            IsRunArenaLevel(zone.level) && (zone.level >= 138 || !NeedsExtendedSlot(zone.kind)))
             return true;
         if (!layouts) {
             const auto* table = Tables();
@@ -12161,11 +12347,13 @@ bool SaveRunSnapshot(void* game, UnitAny* player, std::string& error) {
             zone.merchantRoleOverride = slot.merchantRoleOverride;
             zone.merchantRoleClasses = slot.merchantRoleClasses;
             zone.essenceStocked = slot.essenceOffer.stocked;
+            zone.uberSold = slot.uberOffer.sold;
             zone.gheedSold = slot.gheedSold;
         }
         zone.reward = slot.reward;
         zone.bossSuperuniqueId = slot.bossSuperuniqueId;
         zone.bossFormation = slot.bossFormation;
+        zone.uberTier = slot.uberTier;
         zone.bossDeathLootPaid = slot.bossDeathLootPaid;
         zone.bossRewardsPaid = slot.bossRewardsPaid;
         zone.lootScaleBP = slot.lootScaleBP;
@@ -12187,6 +12375,7 @@ bool SaveRunSnapshot(void* game, UnitAny* player, std::string& error) {
         zone.fallenHalfMask = slot.fallenHalfMask;
         zone.fallenKilledMask = slot.fallenKilledMask;
         zone.urnOpened = slot.urnOpened;
+        zone.urnClearedMask = slot.urnClearedMask;
         if (slot.selectedMonsterClassCount > slot.selectedMonsterClasses.size() ||
             (slot.kind == Pending::ZoneKind::Monster &&
                 (!slot.selectedMonsterClassCount ||
@@ -12643,18 +12832,7 @@ json DropTreasureItem(void* game, UnitAny* player, int itemLevel,
 }
 json DropShardStack(void* game, UnitAny* player, UnitAny* dropper,
     int itemLevel, DWORD seed, int quantity) {
-    if (!setNativeItemStat) return Failure("native shard quantity setter unavailable");
-    UnitAny* shards = nullptr;
-    json result = DropRunMisc(game, player, dropper, itemLevel, seed, "wss ",
-        nullptr, &shards);
-    if (!result.value("ok", false)) return result;
-    if (D2COMMON_GetUnitStat(shards, STAT_AMMOQUANTITY, 0) != quantity)
-        setNativeItemStat(shards, STAT_AMMOQUANTITY, quantity, 0);
-    if (D2COMMON_GetUnitStat(shards, STAT_AMMOQUANTITY, 0) == quantity)
-        return result;
-    result = Failure("shard stack did not retain its rolled quantity");
-    result["cleanup_uncertain"] = !RemoveRolledItem(game, player, shards);
-    return result;
+    return DropRunStack(game, player, dropper, itemLevel, seed, "wss ", quantity);
 }
 void RecordChestBonus(void* game, UnitAny* player, int level, unsigned index,
     const json& reward) {
@@ -12709,6 +12887,8 @@ void SettleChestRewards(void* game, UnitAny* player, int level) {
         auto& claims = runChestSettled[level];
         const bool firstClaim = std::find(claims.begin(), claims.end(), true) == claims.end();
         claims[index] = true; // Never replay an uncertain drop.
+        RollUberSource(game, player, nullptr, zoneSlots[level], RoguelikeUberSources::Chest);
+        if (!runError.empty()) return;
         const DWORD entropy = GetTickCount() ^ id ^ (level * 2654435761u);
         const int itemLevel = RoguelikeLoot::RewardItemLevel(
             zoneSlots[level].configuredRow.wMonLvl[0],
@@ -13265,6 +13445,11 @@ int CombatRunDepth(void* game, int area) {
     if (!zone.configured || zone.depth < 1 || zone.depth > 99 || !CombatZone(zone.kind)) return 0;
     return zone.absoluteDepth > 99 ? zone.absoluteDepth : zone.depth;
 }
+int UberRoot(void* game, int area) {
+    if (game != zoneGame || area < 13 || area > 254) return -1;
+    const auto& zone = zoneSlots[area];
+    return zone.configured && BossZone(zone.kind) ? zone.selectedClassId : -1;
+}
 bool PlayerOwnedMonster(const UnitAny* unit) {
     return unit->dwOwnerType == UNIT_PLAYER && ((unit->dwFlags2 & UNITFLAGEX_OWNED) ||
         (unit->dwOwnerId && unit->dwOwnerId != UINT32_MAX));
@@ -13366,6 +13551,10 @@ void OnWorldPopulationCompleted() {
         }
         runWholePopulationReady[active].store(true, std::memory_order_release);
     }
+    if (!runArrivalLevel && UberArena(active) && game && runPlayer &&
+        runEncounters[active] == 2 && !runCleared[active] &&
+        !zoneSlots[active].retiredPresetRooms.empty() && PortalArea(runPlayer, active))
+        ReplayUberRooms(game, zoneSlots[active]);
     const int arrival = runArrivalLevel;
     if (arrival == 20 ||
         (arrival >= 13 && arrival <= 254 && zoneSlots[arrival].configured))
@@ -13782,7 +13971,7 @@ bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts) {
     for (DWORD i = 0; i < table.dwLvlPrestRecs; ++i) {
         const BYTE* row = presets + size * i;
         const DWORD level = *reinterpret_cast<const DWORD*>(row + 4);
-        if (!RoguelikeProgression::IsArenaRow(level)) continue;
+        if (!RoguelikeProgression::IsArenaRow(level) || UberArena(level)) continue;
         if (layouts.ids[level] >= 0 || *reinterpret_cast<const DWORD*>(row + 0x40) != 1)
             return false;
         const char* path = reinterpret_cast<const char*>(row + 0x44);
@@ -13808,7 +13997,7 @@ bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts) {
         if (match == files.begin() + count) files[count++] = file;
         ++populated;
     }
-    return populated == 121;
+    return populated == 117;
 }
 
 bool EventLayoutMatches(const ArenaLayouts& layouts, int level, Pending::ZoneKind kind, bool legacySummit) {
@@ -14196,18 +14385,23 @@ bool IsSiblingMarketOffer(const std::string& id,
         candidate->zoneJob->kind == Pending::ZoneKind::Merchant;
 }
 bool RerollOfferedChoice(void* game, UnitAny* player,
-    const std::shared_ptr<Pending>& choice, DWORD objectId, DWORD itemId,
-    RoguelikeLoot::RerollEffect effect) {
+    const std::shared_ptr<Pending>& choice, DWORD objectId, const ArmedReroll& armed) {
+    const DWORD itemId = armed.itemId;
+    const auto effect = armed.effect;
+    const auto* ticket = armed.uber.ticket;
     UnitAny* item = FindRolledItem(game, itemId);
     const ItemsTxt* itemText = item ?
         D2COMMON_GetItemText(item->dwTxtFileNo) : nullptr;
     UnitAny* object = FindServerObject(game, objectId);
-    if (effect == RoguelikeLoot::RerollEffect::None || !player || !choice ||
+    if (!player || !choice ||
         !item || !Readable(item->pItemData, sizeof(ItemData)) ||
         !Readable(itemText, sizeof(ItemsTxt)) ||
         RoguelikeLoot::RerollEffectForCode(itemText->szCode) != effect ||
         !OwnedUseItem(game, player, itemId, itemText->szCode) ||
         !object || !choice->zoneJob || !choice->triggerJob ||
+        UberOffer(*choice->zoneJob) ||
+        (ticket && !armed.uber.Matches(RoguelikeUber::TicketForCode(itemText->szCode),
+            UberTicketTier(item), runActiveSerial)) ||
         choice->triggerSource < 0 || choice->triggerSource >= 255 ||
         !Readable(object->pObjectPath, sizeof(ObjectPath)) ||
         !Readable(object->pObjectPath->pRoom1, sizeof(Room1)) ||
@@ -14221,6 +14415,7 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
         runStage.load(std::memory_order_acquire) != choice->triggerSource ||
         !runCleared[choice->triggerSource] || !runError.empty() ||
         !TargetAvailable(player, *choice->triggerJob)) return false;
+    bool uberAlreadyOffered = false;
     bool marketAlreadyOffered = false;
     std::array<bool, 255> offered{};
     {
@@ -14243,6 +14438,7 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
                 *job->triggerJob < 0 || *job->triggerJob >= 255)
                 continue;
             marketAlreadyOffered |= IsSiblingMarketOffer(id, job, *choice);
+            uberAlreadyOffered |= job->zoneJob && UberOffer(*job->zoneJob);
             offered[*job->triggerJob] = true;
         }
     }
@@ -14255,7 +14451,26 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
     Pending::ZoneKind zoneKind{};
     Pending::RewardFocus rewardFocus{};
     const bool randomZone = effect == RoguelikeLoot::RerollEffect::Random;
-    if (randomZone || RerollZoneKind(effect, zoneKind)) {
+    if (ticket) {
+        if (!PrepareUberOffer(armed.uber, *choice, offered, newZone)) return false;
+        TargetStatus status;
+        if (!TargetAvailable(player, newZone.level, &status)) {
+            // A companion can still have a target while leaving the previous
+            // event. Try the full certified retirement again before spending.
+            auto& prior = zoneSlots[newZone.level];
+            if (!status.listVerified || !status.sourceFound || !status.target ||
+                runRetiredDestinations[newZone.level] || !runUsedAreas[newZone.level] ||
+                !prior.configured || prior.recycleError.empty() || !runCleared[newZone.level] ||
+                !PortalArea(player, choice->triggerSource)) return false;
+            if (!status.generated) {
+                prior.retiredPresetRooms.clear();
+                D2COMMON_InitLevel(status.target);
+            }
+            RetireEncounter(game, player, newZone.level);
+            if (!TargetAvailable(player, newZone.level)) return false;
+        }
+        newTarget = newZone.level;
+    } else if (randomZone || RerollZoneKind(effect, zoneKind)) {
         const auto* themeTable = Tables();
         if (!themeTable || !themeTable->pLevelsTxt) return false;
         const bool themed = HasCampaignThemes(*themeTable);
@@ -14309,18 +14524,21 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
         choice->expectedEpoch, {}};
     if (!FormatChoiceName(replacement.text, monsterName, newZone, false, *tables, newTarget))
         return false;
-    if (boss && !RemoveRunOwnedObjects(game, player, choice->triggerSource,
-            false, object).value("ok", false))
-        return false;
+    // Ticket conversion changes only the targeted exit. An ordinary boss
+    // reroll must not retire a sibling the player already paid for.
+    const bool retireSiblings = boss && !ticket;
+    if (retireSiblings && (uberAlreadyOffered || !RemoveRunOwnedObjects(game, player,
+            choice->triggerSource, false, object).value("ok", false))) return false;
     if (!ConsumeRunItem(game, player, item, itemText->szCode)) return false;
-    if (boss && !RemoveRunOwnedObjects(game, player, choice->triggerSource,
+    if (ticket && FindRolledItem(game, itemId)) return false;
+    if (retireSiblings && !RemoveRunOwnedObjects(game, player, choice->triggerSource,
             true, object).value("ok", false)) {
         runError = "boss portal sibling retirement uncertain";
         return false;
     }
     {
         std::lock_guard<std::mutex> lock(mutex);
-        if (boss) {
+        if (retireSiblings) {
             for (auto it = ownedJobs.begin(); it != ownedJobs.end();) {
                 const auto& sibling = it->second;
                 if (sibling != choice && sibling->triggerJob && !sibling->townEntry &&
@@ -14352,7 +14570,11 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
         receipt["monster_level"] = newZone.monsterLevel;
         receipt["density"] = newZone.density;
         receipt["magic_find"] = newZone.magicFind;
-        receipt["reroll"] = {{"effect", RerollEffectName(effect)},
+        if (ticket) {
+            receipt["uber_tier"] = newZone.uberTier;
+            receipt["uber_class_id"] = newZone.classId;
+        }
+        receipt["reroll"] = {{"effect", ticket ? "uber_ticket" : RerollEffectName(effect)},
             {"destination_changed", newTarget != oldTarget}, {"item_id", itemId},
             {"status", "native_item_consumed"}};
         choice->result = receipt;
@@ -14361,7 +14583,8 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
         r.Show(AbyssTelemetry::Reroll, AbyssTelemetry::Describe(newZone, choice->offerIndex),
             static_cast<unsigned>(effect));
     });
-    pendingPortalSound.store(RoguelikeLoot::PortalSound(effect));
+    pendingPortalSound.store(RoguelikeLoot::PortalSound(
+        ticket ? RoguelikeLoot::RerollEffect::BossZone : effect));
     return true;
 }
 bool IsRunHostile(UnitAny* defender);
@@ -14410,7 +14633,8 @@ void ScaleRoguelikeDamage(void* game, UnitAny* attacker, UnitAny* defender,
         nativeLevel = source.nativeLevel;
         break;
     }
-    if (!nativeLevel && depth <= 99) return;
+    const auto uber = RoguelikeUber::ForMonster(UberRoot(game, level), owner->dwTxtFileNo);
+    if (!nativeLevel && depth <= 99 && !uber.damageBP) return;
     // Physical, fire, lightning, magic, cold, poison rate and burn rate.
     // Duration, drain, stun and other fields are not damage components.
     constexpr size_t components[] = {8, 0x10, 0x1c, 0x20, 0x24, 0x28, 0x14};
@@ -14422,7 +14646,7 @@ void ScaleRoguelikeDamage(void* game, UnitAny* attacker, UnitAny* defender,
             (int64_t(original) * zoneSlots[level].configuredRow.wMonLvl[0] +
                 nativeLevel / 2) / nativeLevel : original;
         if (value > INT_MAX) return;
-        scaled[i] = RoguelikeMonsterScaling::ScaleHit(static_cast<int>(value), depth);
+        scaled[i] = RoguelikeUber::ScaleHit(static_cast<int>(value), depth, uber);
         if (value > 0 && depth > 99) {
             hitBefore[i] = static_cast<int>(value);
             hitAfter[i] = scaled[i];
@@ -14607,8 +14831,16 @@ bool RecordBossDefeat(void* game, UnitAny* defender, int level) {
         while (i < runBossDamageCount && runBossDamageSources[i].id != defender->dwUnitId) ++i;
         if (i == runBossDamageCount || runBossDamageSources[i].unit != defender) return false;
     }
+    const unsigned previous = defeats.defeated;
     defeats.Record(defender->dwUnitId);
-    if (defeats.Complete(zoneSlots[level].bossFormation) && !zoneSlots[level].replayCombat)
+    auto& sourceZone = zoneSlots[level];
+    if (previous != defeats.defeated && !sourceZone.replayCombat && runEncounters[level] == 2) {
+        sourceZone.killedHostile = true; // Includes recovered native death sweeps.
+        RollUberSource(game, runPlayer, defender, sourceZone,
+            RoguelikeUberSources::BossKill(defender->dwTxtFileNo));
+        if (!runError.empty()) return false;
+    }
+    if (previous != defeats.defeated && defeats.Complete(sourceZone.bossFormation) && !sourceZone.replayCombat)
         AbyssTelemetry::Outcome(AbyssTelemetry::BossDefeat);
     runBossKillWitness.store(true, std::memory_order_release);
     auto& zone = zoneSlots[level];
@@ -14674,6 +14906,10 @@ void OnNaturalKill(void* game, UnitAny* defender) {
         return;
     }
     if (ExtraBossCount(zoneSlots[level].affixes) && !runBossUnit[level]) return;
+    if (UberArena(level) && !RegisterUberDeath(level, defender)) {
+        TryCompleteClear(game, level);
+        return;
+    }
     if (!AllowKillLoot(game, defender, level)) return;
     const int monsterLevel = level == 20 ? 1 :
         zoneSlots[level].configured ?
@@ -14718,6 +14954,12 @@ void OnNaturalKill(void* game, UnitAny* defender) {
     if (zoneSlots[level].replayCombat) {
         TryCompleteClear(game, level);
         return;
+    }
+    auto& combat = zoneSlots[level];
+    if (combat.kind == Pending::ZoneKind::Monster && combat.sourceInvaders.count) {
+        const auto reward = combat.sourceInvaders.Claim(defender->dwUnitId, defender->dwTxtFileNo);
+        if (reward.code) RollUberSource(game, runPlayer, defender, combat, reward);
+        if (!runError.empty()) return;
     }
     // Defer the one premium roll to the last witnessed member, in either kill order.
     const auto& defeats = runBossDefeats[level];
@@ -14889,6 +15131,9 @@ void TryCompleteClear(void* game, int level, UnitAny* starter) {
     if (!degraded) AbyssTelemetry::Outcome(AbyssTelemetry::Clear);
     runBossKillWitness.store(false, std::memory_order_release);
     runClearRetry.store(false, std::memory_order_release);
+    // A resumed unfinished fight still earns the first certified clear, never replayed kills.
+    if (!degraded && level != 20) RollUberClearSources(game, runPlayer, zoneSlots[level]);
+    if (!runError.empty()) return;
     // A level award may already have mutated XP. Don't replay it or strand
     // a certified clear if its read-back fails.
     if (!CharacterState::AwardClearLevel(game, runPlayer))
@@ -15312,6 +15557,7 @@ void RestoreRoguelikeZones(bool saveSnapshot) {
     }
     depthSnapshot.store({}, std::memory_order_release);
     essenceQuoteId.store(0, std::memory_order_release);
+    UberMarket::Clear();
     gheedQuotes.Clear();
     marketSaleLimit.store(0, std::memory_order_release);
     // Only EndSession ends native ownership. Softcore death can rearm in
@@ -16434,8 +16680,7 @@ json InteractRoguelikePortal(const json& args) {
     int64_t from, objectId;
     if (!args.contains("from_level") || !args.contains("object_id") ||
         !Integer(args["from_level"], 1, 254, from) ||
-        (from != 1 && from != 20 &&
-         !((from >= 13 && from <= 16) || (from >= 138 && from <= 254))) ||
+        (from != 1 && from != 20 && !IsRunArenaLevel(static_cast<int>(from))) ||
         !Integer(args["object_id"], 0, UINT32_MAX, objectId))
         return Failure("invalid source level or portal object ID");
     const std::string fingerprint = "roguelike-interact:" + args.dump();
@@ -16517,6 +16762,7 @@ json UseRunItem(const json& args, const char code[4], bool allowBelt,
                  (text->szCode[3] == ' ' || text->szCode[3] == '\0')) :
                 (allowBelt ?
                     RoguelikeAura::FindByCode(text->szCode) != nullptr :
+                    RoguelikeUber::TicketForCode(text->szCode) ||
                     RoguelikeLoot::RerollEffectForCode(text->szCode) !=
                         RoguelikeLoot::RerollEffect::None));
     if (!codeMatches) return Failure(std::string("item is not a ") + label);
@@ -16558,6 +16804,7 @@ json InteractOwnedContainer(const json& args, Pending::ZoneKind kind) {
         !Integer(args["object_id"], 1, UINT32_MAX, objectId))
         return Failure("invalid run area or container ID");
     const char* prefix = kind == Pending::ZoneKind::Armory ? "armory-rack:" :
+        kind == Pending::ZoneKind::Boss ? "ancients-altar:" :
         kind == Pending::ZoneKind::Imbue ? "imbue-altar:" :
         kind == Pending::ZoneKind::Malus ? "malus:" :
         kind == Pending::ZoneKind::EvilUrns ? "evil-urn:" : "roguelike-open-chest:";
@@ -16575,11 +16822,18 @@ json InteractOwnedContainer(const json& args, Pending::ZoneKind kind) {
         !Readable(runPlayer, sizeof(UnitAny)) ||
         runPlayer->dwUnitId != player->dwUnitId || runEpoch != epoch ||
         runStage.load(std::memory_order_acquire) != from ||
-        !runCleared[from] || !runError.empty())
+        runCleared[from] == (kind == Pending::ZoneKind::Boss) || !runError.empty())
         return Failure("inactive run container");
     const auto& zone = zoneSlots[from];
     DWORD expectedClass = 397;
-    if (kind == Pending::ZoneKind::Armory) {
+    if (kind == Pending::ZoneKind::Boss) {
+        if (from != 168 || zone.kind != kind || zone.selectedClassId != 989 || runEncounters[from] != 2)
+            return Failure("not an active Uber Ancients encounter");
+        UnitAny* altar = D2CLIENT_FindServerSideUnit(static_cast<DWORD>(objectId), UNIT_OBJECT);
+        if (!Readable(altar, sizeof(UnitAny)) || altar->dwTxtFileNo < 589 || altar->dwTxtFileNo > 592)
+            return Failure("target is not an Ancient statue or the Altar of the Damned");
+        expectedClass = altar->dwTxtFileNo;
+    } else if (kind == Pending::ZoneKind::Armory) {
         const auto& ids = zone.armoryRackIds;
         auto found = std::find(ids.begin(), ids.end(), static_cast<DWORD>(objectId));
         if (zone.kind != Pending::ZoneKind::Armory || found == ids.end())
@@ -16636,6 +16890,9 @@ json InteractRoguelikeChest(const json& args) {
 }
 json InteractImbueAltar(const json& args) {
     return InteractOwnedContainer(args, Pending::ZoneKind::Imbue);
+}
+json InteractAncientsAltar(const json& args) {
+    return InteractOwnedContainer(args, Pending::ZoneKind::Boss);
 }
 json InteractMalus(const json& args) {
     return InteractOwnedContainer(args, Pending::ZoneKind::Malus);
@@ -16721,8 +16978,7 @@ json SelectRoguelikeTrigger(const json& args) {
     int64_t from, objectId;
     if (!args.contains("from_level") || !args.contains("object_id") ||
         !Integer(args["from_level"], 1, 254, from) ||
-        (from != 1 && from != 20 &&
-         !((from >= 13 && from <= 16) || (from >= 138 && from <= 254))) ||
+        (from != 1 && from != 20 && !IsRunArenaLevel(static_cast<int>(from))) ||
         !Integer(args["object_id"], 0, UINT32_MAX, objectId))
         return Failure("invalid arena or object ID");
     const std::string fingerprint = "roguelike-select:" + args.dump();
@@ -16874,8 +17130,7 @@ json RetireRoguelikePortals(const json& args) {
         return Failure("request_id, expected_epoch, source and boolean commit required");
     int64_t from;
     if (!Integer(args["from_level"], 1, 254, from) ||
-        (from != 1 && from != 20 &&
-         !((from >= 13 && from <= 16) || (from >= 138 && from <= 254))))
+        (from != 1 && from != 20 && !IsRunArenaLevel(static_cast<int>(from))))
         return Failure("retirement source is not an approved arena or town entrance");
     const std::string fingerprint = "roguelike-retire:" + args.dump();
     json cached = Cached(id, fingerprint);

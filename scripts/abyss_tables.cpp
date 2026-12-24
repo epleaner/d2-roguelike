@@ -72,6 +72,20 @@ void table(const char* title, const char* description,
 
 void lootTables() {
     using namespace RoguelikeLoot;
+    table("Beyond depth 99", "Life and damage relative to depth 99. Odds before Magic Find and portal modifiers. Other loot tables show base values through 99 unless noted.",
+        {"Depth", "Life ×", "Damage ×", "Rare gear %", "Unique clear %", "Boss unique %", "Boss Talisman %", "Chest unique %"}, [](auto row) {
+        using namespace RoguelikeMonsterScaling;
+        for (int d : {99, 100, 120, 149, 199, 299, 500}) {
+            row(d, (10000. + LifeBonusBP(d)) / (10000 + LifeBonusBP(99)),
+                ScaleHit(10000, d) / 10000.,
+                percent([=](auto r) { return EquipmentDropQuality(d, r) == 6; }),
+                FocusChance(RewardFocus::Unique, 0, 0, 0, d) / 100.,
+                DepthReward(BossUniqueChance(0), d, kBasisPoints) / 100.,
+                percent([=](auto r) { return BossDropsTalisman(r, d); }),
+                percent([=](auto r) { return ChestRewardForRoll(r, d) == ChestReward::Unique; }));
+        }
+    });
+    std::cout << ',';
     table("Ordinary equipment quality", "Per Equipment roll at zero Magic Find. No sets, uniques or runes. Rare maps add 50 effective Magic Find to this roll. Magic Find increases rare odds by up to half, at the expense of magic.",
         {"Run depth", "Normal %", "Magic %", "Rare %"}, [](auto row) {
         for (int d = 1; d <= 99; ++d) {
@@ -173,7 +187,7 @@ void lootTables() {
         {"Source", "Talisman %", "Any Edict %", "No scroll %"}, [](auto row) {
         auto chest = [](ChestReroll kind) { return percent([=](auto r) { return ChestRerollForRoll(r) == kind; }); };
         row(std::quoted("Treasure chest"), chest(ChestReroll::Talisman), chest(ChestReroll::Edict), chest(ChestReroll::None));
-        auto boss = percent(BossDropsTalisman);
+        auto boss = percent([](auto r) { return BossDropsTalisman(r); });
         row(std::quoted("Designated boss"), boss, 0, 100 - boss);
     });
     std::cout << ',';
@@ -212,10 +226,10 @@ void lootTables() {
     });
     std::cout << ',';
     table("Socketables gem grade", "Per Socketables-focus gem selection, not per kill or per socketable. Only eligible gem bases of the selected grade can drop; a missing grade is not replaced by a nearby one.",
-        {"Run depth", "Flawless %", "Perfect %"}, [](auto row) {
+        {"Run depth", "Regular %", "Flawless %", "Perfect %"}, [](auto row) {
         for (int d = 1; d <= 99; ++d) {
             auto grade = [d](unsigned g) { return percent([=](auto r) { return SocketablesGemTier(d, r) == g; }); };
-            row(d, grade(3), grade(4));
+            row(d, grade(2), grade(3), grade(4));
         }
     });
 }

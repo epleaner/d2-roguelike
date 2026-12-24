@@ -33,7 +33,7 @@ struct Rooms {
     Act* act;
     Level* level;
     int source;
-    std::array<Room, 256> rooms{};
+    std::array<Room, 512> rooms{};
     size_t count = 0;
     size_t pinned = 0;
 
@@ -113,6 +113,7 @@ enum class Action { Keep, Remove, Reject };
 Action ObjectAction(int source, UnitAny* unit) {
     const Kind kind = zoneSlots[source].kind;
     const DWORD id = unit->dwUnitId, klass = unit->dwTxtFileNo;
+    if (source == 168 && klass >= 589 && klass <= 592) return Action::Remove;
     const auto& chests = runChestIds[source];
     const auto& shrines = runShrineIds[source];
     if (klass == 397 && (kind == Kind::Chest || kind == Kind::Shrine))
@@ -305,8 +306,16 @@ bool CleanRetiredArena(void* game, UnitAny* player, int source, std::string& err
         return false;
     }
     std::vector<Removal> plan;
-    bool clean = catalog.Restore(game, error) && Collect(catalog, game, player, server, &plan, error) &&
-        ActiveRoomsSafe(catalog, plan);
+    bool clean = catalog.Restore(game, error);
+    if (!clean && error.empty()) error = "retired room restoration incomplete";
+    if (clean) {
+        clean = Collect(catalog, game, player, server, &plan, error);
+        if (!clean && error.empty()) error = "retired room census changed";
+    }
+    if (clean && !ActiveRoomsSafe(catalog, plan)) {
+        error = "retired room references still active";
+        clean = false;
+    }
     if (clean) {
         for (const auto& entry : plan) {
             if (!Remove(server, game, player, source, entry)) {
@@ -317,11 +326,25 @@ bool CleanRetiredArena(void* game, UnitAny* player, int source, std::string& err
         }
     }
     if (clean) clean = Collect(catalog, game, player, server, nullptr, error);
+    if (clean && UberArena(source)) {
+        auto& pending = zoneSlots[source].retiredPresetRooms;
+        for (size_t i = 0; i < catalog.count; ++i) {
+            Room2* room = catalog.rooms[i].metadata;
+            if (!room->pRoom1 || std::find(pending.begin(), pending.end(), room) != pending.end()) continue;
+            for (auto* p = room->pPreset; p; p = p->pPresetNext) {
+                if (p->dwType == UNIT_MONSTER || (source == 168 && p->dwType == UNIT_OBJECT &&
+                    p->dwTxtFileNo >= 589 && p->dwTxtFileNo <= 592)) {
+                    pending.push_back(room);
+                    break;
+                }
+            }
+        }
+    }
     if (!catalog.Release()) {
         error = "retired arena room lease release unconfirmed";
         return false;
     }
     if (clean && catalog.CheckStored(game, false)) return true;
-    if (error.empty()) error = "retired arena restoration, unit census or companion target unconfirmed";
+    if (error.empty()) error = "retired arena still has stored units";
     return false;
 }

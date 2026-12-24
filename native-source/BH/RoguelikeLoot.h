@@ -93,13 +93,14 @@ constexpr unsigned ScaledTier(int level, unsigned tierCount,
     const unsigned sample = roll < kBasisPoints ? roll : kBasisPoints - 1;
     return lower + (lower + 1 < tierCount && sample < upperWeight ? 1u : 0u);
 }
-// Keep the Perfect drop curve, upgrading all lower rewards to Flawless.
-constexpr unsigned GemRewardTier(int level, std::uint32_t roll) noexcept {
+// Gate Flawless on actual depth, before accelerating the Perfect curve.
+constexpr unsigned GemRewardTier(int depth, std::uint32_t roll, bool socketables = false) noexcept {
+    if (depth < 15) return 2;
+    const int level = socketables ? (depth >= 35 ? 99 : 1 + 98 * (depth - 1) / 34) : depth;
     return ScaledTier(level, 5, roll) == 4 ? 4u : 3u;
 }
 constexpr unsigned SocketablesGemTier(int depth, std::uint32_t roll) noexcept {
-    const int progress = depth <= 1 ? 0 : depth >= 35 ? 34 : depth - 1;
-    return GemRewardTier(1 + 98 * progress / 34, roll);
+    return GemRewardTier(depth, roll, true);
 }
 // Full-pool basis points. Six tickets per basis point split even Pul–Mal
 // and Ber–Jah exactly. A partially unlocked band contributes only its share.

@@ -32,9 +32,14 @@ constexpr unsigned ActBit(unsigned act) noexcept {
     return act < 5 ? 1u << act : 0u;
 }
 
+constexpr bool UberArena(int level) noexcept {
+    return (level >= 133 && level <= 135) || level == 137 || level == 163 ||
+        level == 168 || level == 185 || level == 188;
+}
+
 // Keep the physical rows for table validation and pre-fix saved routes.
 constexpr bool IsArenaRow(int level) noexcept {
-    return (level >= 13 && level <= 16) || (level >= 138 && level <= 254);
+    return (level >= 13 && level <= 16) || (level >= 138 && level <= 254) || UberArena(level);
 }
 
 constexpr bool IsRunArenaLevel(int level) noexcept {
@@ -48,7 +53,7 @@ inline int ReplacementArena(int original, const std::array<bool, 255>& occupied,
     const std::array<int, 255>& layouts, const std::array<bool, 255>& summit) {
     int fallback = 0;
     for (int level = 254; level >= 138; --level) {
-        if (!IsRunArenaLevel(level) || occupied[level] || summit[level]) continue;
+        if (!IsRunArenaLevel(level) || UberArena(level) || occupied[level] || summit[level]) continue;
         if (layouts[level] == layouts[original]) return level;
         if (!fallback) fallback = level;
     }
@@ -83,7 +88,7 @@ struct ArenaSlot {
 class OfferArenas {
 public:
     void Add(ArenaSlot arena, bool available = true) {
-        if (!IsRunArenaLevel(arena.level)) return;
+        if (!IsRunArenaLevel(arena.level) || UberArena(arena.level)) return;
         if (arena.layout < 0) arena.layout = static_cast<int>(count_);
         // Even an occupied preset owns its role; don't bind a second copy.
         if (!available) arena.level = 0;
@@ -449,7 +454,7 @@ constexpr int SelectFreshRunRoot(bool towerFresh,
     if (towerFresh) return 20;
     for (unsigned level = 13; level <= 254; ++level) {
         if (level == 17) level = 138;
-        if (arenaFresh[level] && IsRunArenaLevel(level)) return static_cast<int>(level);
+        if (arenaFresh[level] && IsRunArenaLevel(level) && !UberArena(level)) return static_cast<int>(level);
     }
     return 0;
 }

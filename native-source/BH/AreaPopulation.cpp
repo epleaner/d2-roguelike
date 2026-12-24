@@ -104,7 +104,8 @@ bool Bind(std::string& error) {
 }
 
 struct RoomOrigin { int32_t x, y; Room2* metadata; };
-constexpr size_t kRoomLimit = 256, kListLimit = 2048, kMonsterLimit = 8192, kEnemyLimit = 1024;
+// Necropolis Void spans 19 by 19 rooms, including its inactive approach.
+constexpr size_t kRoomLimit = 512, kListLimit = 2048, kMonsterLimit = 8192, kEnemyLimit = 1024;
 template <typename T, size_t N> bool InsertSeen(std::array<const T*, N>& slots, const T* pointer) {
     static_assert((N & (N - 1)) == 0, "visited table must be a power of two");
     size_t index = ((reinterpret_cast<uintptr_t>(pointer) >> 4) * 2654435761u) & (N - 1);

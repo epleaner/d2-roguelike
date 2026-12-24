@@ -6,7 +6,6 @@
 
 namespace RoguelikeBosses {
 constexpr unsigned kCampaignBossStartDepth = 5;
-constexpr unsigned kUberStartDepth = 85;
 constexpr unsigned kMapBossStartDepth = 80;
 
 // S14 Patch #2 endgame map bosses, minibosses and class invaders.
@@ -105,6 +104,7 @@ constexpr std::array<int, 3> Roster(int root, Formation formation) noexcept {
 struct BossDefeats {
     std::array<std::uint32_t, 3> ids{};
     unsigned defeated = 0;
+    unsigned expected = 0;
 
     bool Contains(std::uint32_t id) const noexcept {
         return id && (id == ids[0] || id == ids[1] || id == ids[2]);
@@ -123,7 +123,8 @@ struct BossDefeats {
         return true;
     }
     bool Complete(Formation formation = {}) const noexcept {
-        const unsigned required = formation.Extras() ? formation.Extras() + 1 : Spawned();
+        const unsigned required = formation.Extras() ? formation.Extras() + 1 :
+            expected ? expected : Spawned();
         return required && Spawned() == required && defeated == (1u << required) - 1;
     }
 };
@@ -134,6 +135,9 @@ struct EncounterReward {
 };
 constexpr std::array<EncounterReward, 2> ScriptedRewards(int classId) noexcept {
     switch (classId) {
+    case 707: return {{{"dhn "}}};
+    case 706: return {{{"mbr "}}};
+    case 708: return {{{"bey "}}};
     case kUberTristram: return {{{"cm2 ", "Hellfire Torch"}, {"dcho"}}};
     case kDiabloClone: return {{{"cm1 ", "Annihilus"}}};
     case kRathmaAndMendeln: return {{{"cwss"}}};
@@ -189,7 +193,7 @@ constexpr bool SuppressNativeEventReward(int classId, std::string_view code,
     case kDiabloClone: return code == "cm1" && quality == 7;
     case kRathmaAndMendeln: return code == "cwss";
     case 706: case 707: case 708: return code == "dhn" || code == "bey" || code == "mbr";
-    case 989: case 990: case 991: return code == "std";
+    case 989: case 990: case 991: return code == "std" || code == "scrb";
     default: return false;
     }
 }
@@ -210,7 +214,7 @@ constexpr bool IsUberName(std::string_view name) noexcept {
 constexpr bool IsUberClass(int classId) noexcept {
     // S14 Patch #2 MonStats hcIdx values retain the S13 Id/NameStr pairs
     // for Diablo Clone, Ubers, Uber Diablo, and Uber Ancients.
-    return classId == 333 || classId == kDiabloClone ||
+    return classId == 333 || classId == kDiabloClone || classId == kLucion ||
         (classId >= 704 && classId <= 709) ||
         (classId >= 933 && classId <= 936) ||
         (classId >= 989 && classId <= 991);
@@ -219,7 +223,7 @@ constexpr bool IsUberClass(int classId) noexcept {
 constexpr bool EligibleAtDepth(int nativeNormalLevel, unsigned zoneDepth,
     bool uber, bool campaign) noexcept {
     if (nativeNormalLevel < 1 || zoneDepth < 1 || zoneDepth > 99) return false;
-    return uber ? zoneDepth >= kUberStartDepth :
+    return !uber &&
         zoneDepth >= (campaign ? kCampaignBossStartDepth : kMapBossStartDepth) &&
         nativeNormalLevel <= static_cast<int>(zoneDepth);
 }

@@ -87,6 +87,8 @@ void RecordMalusKill(UnitAny* defender, int level) {
         defender->dwTxtFileNo != kSmithClass) return;
     zone.malusGuardDead = true;
     zone.malusGuard = nullptr;
+    RollUberSource(runGame.load(std::memory_order_acquire), runPlayer, defender, zone,
+        RoguelikeUberSources::Smith);
 }
 
 // Exactly (depth-5)/94 boxes, not a truncated integer percentage. Use a new
@@ -137,6 +139,7 @@ int __fastcall OperateMalusStand(ContainerOperation* op, int operation) {
     zone.malusClaimed = true; // Before native calls, including reentrant interactions.
     const bool paid = DropMalusRewards(op, zone);
     if (zone.malusClaimed) SetContainerSpent(op->object);
+    if (paid) RollUberSource(op->game, op->player, nullptr, zone, RoguelikeUberSources::Malus);
     return paid ? 1 : 0;
 }
 

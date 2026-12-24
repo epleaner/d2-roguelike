@@ -219,7 +219,7 @@ std::string ScreenState(bool hasControls) {
 bool OfflineButton(const std::string& label) {
     static const char* const labels[] = {
         "Single Player", "SINGLE PLAYER", "Back", "BACK", "Cancel", "CANCEL",
-        "OK", "Normal", "Nightmare", "Hell", "Play", "PLAY",
+        "OK", "Normal", "Nightmare", "Hell", "NORMAL", "NIGHTMARE", "HELL", "Play", "PLAY",
         "Exit Diablo II", "EXIT DIABLO II", "Quit", "QUIT"
     };
     return std::find_if(std::begin(labels), std::end(labels),
@@ -276,6 +276,7 @@ GameplayCall GameplayHandler(const std::string& name) {
         {"imbue_panel_action", ServerSpawns::ImbuePanelAction},
         {"interact_armory_rack", ServerSpawns::InteractArmoryRack},
         {"interact_imbue_altar", ServerSpawns::InteractImbueAltar},
+        {"interact_ancients_altar", ServerSpawns::InteractAncientsAltar},
         {"interact_malus", ServerSpawns::InteractMalus},
         {"interact_evil_urn", ServerSpawns::InteractEvilUrn},
         {"interact_roguelike_forge", ServerSpawns::InteractRoguelikeForge},
@@ -466,6 +467,9 @@ json ToolsList() {
         {{"request_id", text}, {"expected_epoch", text}, {"from_level", integer}, {"object_id", integer}},
         json::array({"request_id", "expected_epoch", "from_level", "object_id"}));
     add("interact_imbue_altar", "Open the unspent, owned Imbue Altar within reach; no item is changed.",
+        {{"request_id", text}, {"expected_epoch", text}, {"from_level", integer}, {"object_id", integer}},
+        json::array({"request_id", "expected_epoch", "from_level", "object_id"}));
+    add("interact_ancients_altar", "Select an inactive Ancient statue or activate the Altar of the Damned within reach.",
         {{"request_id", text}, {"expected_epoch", text}, {"from_level", integer}, {"object_id", integer}},
         json::array({"request_id", "expected_epoch", "from_level", "object_id"}));
     add("interact_malus", "Click the observed Horadric Malus stand within reach; the living Smith guards its reward.",

@@ -22,6 +22,7 @@ namespace ServerSpawns {
     void ApplyStockMapMonster(void* game, UnitAny* monster, int area);
     bool ReplayingCombat(void* game, int area);
     int CombatRunDepth(void* game, int area);
+    int UberRoot(void* game, int area);
     int LateMonsterLevel(void* game, int area, int depth, UnitAny* unit, unsigned id);
     bool PreserveNativeMonsterClass(void* game, int area, int monsterClass);
     void OnPopulationCompleted(int level);
@@ -40,6 +41,7 @@ namespace ServerSpawns {
     nlohmann::json InteractRoguelikeChest(const nlohmann::json& args);
     nlohmann::json InteractArmoryRack(const nlohmann::json& args);
     nlohmann::json InteractImbueAltar(const nlohmann::json& args);
+    nlohmann::json InteractAncientsAltar(const nlohmann::json& args);
     nlohmann::json InteractMalus(const nlohmann::json& args);
     nlohmann::json InteractEvilUrn(const nlohmann::json& args);
     nlohmann::json InteractRoguelikeForge(const nlohmann::json& args);

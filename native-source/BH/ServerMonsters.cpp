@@ -8,8 +8,10 @@
 #include "AreaPopulation.h"
 #include "ServerSpawns.h"
 #include "RoguelikeMonsterScaling.h"
+#include "RoguelikeUber.h"
 #include "RoguelikeInvaders.h"
 #include "RoguelikeResistance.h"
+#include "RoguelikeProgression.h"
 #include <wincrypt.h>
 #include <detours.h>
 #include <tlhelp32.h>
@@ -465,7 +467,7 @@ bool CollectAreaMonsters(Level* area, std::vector<UnitAny*>& units, std::string&
     if (!Valid(area)) { error = "spawn census level unavailable"; return false; }
     unsigned rooms = 0, visited = 0;
     for (Room2* metadata = area->pRoom2First; metadata; metadata = metadata->pRoom2Next) {
-        if (++rooms > 256 || !Valid(metadata) || metadata->pLevel != area) {
+        if (++rooms > 512 || !Valid(metadata) || metadata->pLevel != area) {
             error = "spawn census room chain invalid or exceeds bound"; return false;
         }
         Room1* active = metadata->pRoom1;
@@ -590,7 +592,7 @@ void QueueLateMonster(void* game, UnitAny* unit, int area) {
     gLateMonsters.push_back({unit, unit->dwUnitId, area, depth});
     gLatePending.store(true, std::memory_order_release);
 }
-bool ScaleMonsterLevel(UnitAny* unit, int level, int runDepth) {
+bool ScaleMonsterLevel(UnitAny* unit, int level, int runDepth, int lifeBP) {
     const int nativeLevel = static_cast<int>(gGetter(unit, 12, 0));
     const int nativeMax = static_cast<int>(gGetter(unit, 7, 0));
     const int nativeHp = static_cast<int>(gGetter(unit, 6, 0));
@@ -605,6 +607,10 @@ bool ScaleMonsterLevel(UnitAny* unit, int level, int runDepth) {
     const int bonus = RoguelikeMonsterScaling::LifeBonusBP(runDepth);
     scaled.maximumRaw = RoguelikeMonsterScaling::BoostRaw(scaled.maximumRaw, bonus);
     scaled.currentRaw = RoguelikeMonsterScaling::BoostRaw(scaled.currentRaw, bonus);
+    if (lifeBP) {
+        scaled.maximumRaw = RoguelikeMonsterScaling::BoostRaw(scaled.maximumRaw, lifeBP);
+        scaled.currentRaw = RoguelikeMonsterScaling::BoostRaw(scaled.currentRaw, lifeBP);
+    }
     if (!SetEffective(unit, 12, level) ||
         !SetEffective(unit, 7, scaled.maximumRaw) ||
         !SetEffective(unit, 6, scaled.currentRaw)) return false;
@@ -700,35 +706,36 @@ bool ScaleMonsterRegeneration(UnitAny* unit, int runDepth) {
         static_cast<int>(gGetter(unit, hpRegen, 0)) <= 0) return true;
     return SetEffective(unit, hpRegen, 0) && !gGetter(unit, hpRegen, 0);
 }
-bool ScaleMonsterForZone(UnitAny* unit, int level, int runDepth) {
-    return ScaleMonsterLevel(unit, level, runDepth) &&
+bool ScaleMonsterForZone(UnitAny* unit, int level, int runDepth, int lifeBP) {
+    return ScaleMonsterLevel(unit, level, runDepth, lifeBP) &&
         ScaleMonsterResistances(unit, runDepth) &&
         ScalePhysicalAttacks(unit, runDepth) &&
         ScaleMonsterRegeneration(unit, runDepth);
 }
-bool ScaleEncounterStat(UnitAny* unit, int stat, int level, int nativeLevel, int minimum) {
+bool ScaleEncounterStat(UnitAny* unit, int stat, int level, int nativeLevel, int minimum, int bonusBP) {
     const int original = static_cast<int>(gGetter(unit, stat, 0));
     if (original < 0) return false;
     const int64_t scaled = (std::max<int64_t>)(minimum,
         (int64_t(original) * level + nativeLevel / 2) / nativeLevel);
-    return scaled <= INT_MAX &&
-        SetEffective(unit, stat, static_cast<int>(scaled)) &&
-        static_cast<int>(gGetter(unit, stat, 0)) == scaled;
+    if (scaled > INT_MAX) return false;
+    const int value = RoguelikeMonsterScaling::BoostRaw(static_cast<int>(scaled), bonusBP);
+    return SetEffective(unit, stat, value) && static_cast<int>(gGetter(unit, stat, 0)) == value;
 }
 bool ScaleEncounterMonster(UnitAny* unit, int level, int runDepth,
-    int& nativeLevel) {
+    int& nativeLevel, int root) {
     if (!unit || !Valid(unit) || !Valid(unit->pStats)) return false;
+    const auto uber = RoguelikeUber::ForMonster(root, unit->dwTxtFileNo);
     nativeLevel = static_cast<int>(gGetter(unit, 12, 0));
     if (nativeLevel < 1 || nativeLevel > 65535 ||
-        !ScaleMonsterForZone(unit, level, runDepth))
+        !ScaleMonsterForZone(unit, level, runDepth, uber.lifeBP))
         return false;
     const auto hire = RoguelikeMonsterScaling::HireMinimums(
         RoguelikeInvaders::CompanyFor(unit->dwTxtFileNo) ? runDepth : 0);
     const int ratingFloor = gGetter(unit, STAT_ATTACKRATING, 0) ?
         25 * RoguelikeMonsterScaling::Ramp(runDepth) : 0;
     return ScaleEncounterStat(unit, STAT_ATTACKRATING, level, nativeLevel,
-        (std::max)(ratingFloor, hire.attackRating)) &&
-        ScaleEncounterStat(unit, STAT_DEFENSE, level, nativeLevel, hire.defense);
+        (std::max)(ratingFloor, hire.attackRating), uber.ratingDefenseBP) &&
+        ScaleEncounterStat(unit, STAT_DEFENSE, level, nativeLevel, hire.defense, uber.ratingDefenseBP);
 }
 bool PalaceCombatMap(const Level* level) {
     if (level->dwLevelNo < 138 || level->dwLevelNo > 254 || level->dwSizeX != 16 ||
@@ -840,7 +847,7 @@ UnitAny* __fastcall NaturalHook(ConstructorRecord* record) {
         Valid(record->room) && Valid(record->room->pRoom2) &&
         Valid(record->room->pRoom2->pLevel)) {
         const DWORD area = record->room->pRoom2->pLevel->dwLevelNo;
-        if ((area >= 13 && area <= 16) || (area >= 138 && area <= 254)) {
+        if (RoguelikeProgression::IsArenaRow(area)) {
             configuredArea = area;
             for (unsigned index = 0; index < configuredRoster.size(); ++index)
                 configuredRoster[index] =
@@ -883,7 +890,7 @@ UnitAny* __fastcall NaturalHook(ConstructorRecord* record) {
         !Valid(unit->pStats)) return unit;
     gNaturalCounters[1].fetch_add(1, std::memory_order_relaxed);
     const DWORD cave = record->room->pRoom2->pLevel->dwLevelNo;
-    if (!((cave >= 13 && cave <= 16) || (cave >= 138 && cave <= 254))) return unit;
+    if (!RoguelikeProgression::IsArenaRow(cave)) return unit;
     if (gPopulationDepth && configured && !gPopulationArea) gPopulationArea = cave;
     gNaturalCounters[2].fetch_add(1, std::memory_order_relaxed);
     if (originalClass >= 0 && originalClass <= 32767 &&
@@ -910,7 +917,8 @@ UnitAny* __fastcall NaturalHook(ConstructorRecord* record) {
     const int level = selected & 0xffff;
     const int depth = ServerSpawns::CombatRunDepth(record->game, cave);
     int nativeLevel = 0;
-    if (!ScaleEncounterMonster(unit, level, depth, nativeLevel)) return unit;
+    if (!ScaleEncounterMonster(unit, level, depth, nativeLevel,
+            ServerSpawns::UberRoot(record->game, cave))) return unit;
     ServerSpawns::ApplyStockMapMonster(record->game, unit, cave);
     gNaturalCounters[4].fetch_add(1, std::memory_order_relaxed);
     return unit;
@@ -1195,7 +1203,8 @@ void FlushLateMonsters(void* game) {
         const MonStatsTxt* row = nullptr;
         if (!level || !ResistanceRow(unit, spawn.depth, row)) continue;
         int nativeLevel = 0;
-        if (ScaleEncounterMonster(unit, level, spawn.depth, nativeLevel))
+        if (ScaleEncounterMonster(unit, level, spawn.depth, nativeLevel,
+                ServerSpawns::UberRoot(game, spawn.area)))
             ServerSpawns::ApplyStockMapMonster(game, unit, spawn.area);
     }
 }
@@ -1366,7 +1375,7 @@ json NaturalCounters() {
 bool EnableNaturalZone(void* game, const std::string& epoch, int level,
     const std::array<int, 4>& monsterClasses, unsigned monsterClassCount,
     int monsterLevel, std::string& error) {
-    if (!game || !((level >= 13 && level <= 16) || (level >= 138 && level <= 254)) ||
+    if (!game || !RoguelikeProgression::IsArenaRow(level) ||
         monsterClassCount > monsterClasses.size() ||
         monsterLevel < 1 || monsterLevel > 99 || !InstallNaturalHook(error))
         return false;
@@ -1766,7 +1775,7 @@ RoomClearState QueryRoomClear(void* game, UnitAny* player, DWORD expectedLevel, 
     if (area->dwLevelNo != expectedLevel) return RoomClearState::Unavailable;
     unsigned rooms = 0, units = 0;
     for (Room2* metadata = area->pRoom2First; metadata; metadata = metadata->pRoom2Next) {
-        if (++rooms > 256) return RoomClearState::Unavailable;
+        if (++rooms > 512) return RoomClearState::Unavailable;
         Room1* const active = metadata->pRoom1;
         if (!active) continue;
         for (UnitAny* unit = active->pUnitFirst; unit; unit = unit->pRoomNext) {
@@ -1844,7 +1853,7 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
             selectedSkill(serverPlayer->pInfo->pLeftSkill) : json(nullptr);
         unsigned roomCount = 0, unitCount = 0;
         for (Room2* metadata = area->pRoom2First; metadata; metadata = metadata->pRoom2Next) {
-            if (++roomCount > 256 || !Valid(metadata) || metadata->pLevel != area)
+            if (++roomCount > 512 || !Valid(metadata) || metadata->pLevel != area)
                 return Failure("server level room metadata invalid or exceeds census bound");
             Room1* active = metadata->pRoom1;
             const bool loaded = active != nullptr;
@@ -1987,7 +1996,7 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
                  !Valid(unit->pPath) || !Valid(unit->pStats) ||
                  !ObservedRoom(serverPlayer, unit->pPath->pRoom1, level) ||
                  !ScaleEncounterMonster(unit, request.encounterLevel, combatRunDepth,
-                     nativeLevel))) {
+                     nativeLevel, ServerSpawns::UberRoot(game, level)))) {
                 result["group_observation_error"] = "additional monster combat stat scaling could not be certified";
                 return false;
             }
@@ -2045,7 +2054,7 @@ json Execute(void* game, UnitAny* serverPlayer, const Request& request) {
         int nativeLevel = 0;
         if (request.encounterLevel &&
             !ScaleEncounterMonster(unit, request.encounterLevel, combatRunDepth,
-                nativeLevel))
+                nativeLevel, ServerSpawns::UberRoot(game, level)))
             return partial("empty-room encounter combat stats could not be scaled");
         if (request.encounterLevel)
             ServerSpawns::ApplyStockMapMonster(game, unit, level);

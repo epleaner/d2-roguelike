@@ -106,7 +106,7 @@ Monster zones have at least four enemies at depth 100. The minimum rises by one 
 | Portal | Drops |
 | --- | --- |
 | Equipment | Normal, magic and rare gear. Base rare chance rises from 38% to 60% by depth 46. |
-| Socketables | Socketed bases, runes, Flawless or Perfect gems and jewels. All gems here are Perfect from depth 35. |
+| Socketables | Socketed bases, runes, gems and jewels. Gems are regular through depth 14. Flawless starts at 15, and all gems here are Perfect from 35. |
 | Unique or Set | Only items of the listed quality. Set portals give missing pieces of a started set double weight and won't repeat a piece until every currently eligible piece of that set has dropped this run. |
 | Jewelry | Rings and amulets |
 | Charm | Charms |
@@ -174,6 +174,27 @@ These portals can appear from depth 5. You can leave any of them right away.
 **Imbuing replaces every modifier**, including unique, set, crafted and corruption bonuses. The item keeps its base, ethereal status and original item level. The new affixes roll like Armory rares. You can’t imbue runewords, quest items or items with filled sockets.
 
 Place the item in the altar slot and click the check mark. Pick up the result **on the ground beside the altar**. Canceling keeps both the item and your chance to imbue.
+
+### Uber encounters
+
+Ubers no longer appear in random portals or ordinary boss rerolls. Starting at depth 60, collect ingredients and transmute them in the Cube. Right-click the result and click an existing portal to replace that choice. There's no additional character-level requirement.
+
+| Encounter | What to cube |
+| --- | --- |
+| Lilith | Key of Terror from an Evil Urns clear |
+| Uber Izual | Key of Hate from a Treasure Fallen clear |
+| Uber Duriel | Key of Destruction from the Smith |
+| Uber Tristram | Diablo’s Horn, Mephisto’s Brain and Baal’s Eye from the three mini-Ubers |
+| Uber Ancients | Three different sigils: one from Socketables or Charms, one from Equipment or Unique, one from Set or Jewelry |
+| Diablo Clone | Blood from a map boss, a soul from an act boss and a Black Soulstone from Uber Tristram or a triple-boss clear |
+| Lucion | One ingredient each from a Twin, an evil mercenary squad and a multi-boss clear |
+| Rathma and Mendeln | A splinter from the Malus stand, a jawbone from Treasure chests and a Torch fragment from the Forge or a cubed Torch |
+
+Markets offer one random ingredient from depth 60. Keys and sigils cost 3 million gold, Clone and Lucion ingredients cost 4 million, and Rathma ingredients cost 5 million. Organs and Black Soulstones aren't for sale.
+
+Select the Ancient statues you want to fight, then activate the altar. Each clear has one 5% chance to drop a random ingredient for a different Uber instead of a Horadric Scarab.
+
+**To reroll a Hellfire Torch**, cube it with one Demonic Cube from Treasure Fallen. Both its class and stats reroll. Cubing a Torch alone turns it into a fragment.
 
 ### Boss drops
 

@@ -25,6 +25,7 @@ struct Request {
     RoguelikeLoot::RewardFocus focus = RoguelikeLoot::RewardFocus::Equipment;
     unsigned rewardBonusBP = 0;
     const wchar_t* forgeOutcome = nullptr;
+    bool uber = false;
     bool twin = false;
     const wchar_t* company = nullptr;
     const wchar_t* reinforcement = nullptr;
@@ -317,7 +318,7 @@ inline bool Format(const Request& request, wchar_t* output,
         return fail();
     }
 
-    const wchar_t monsterColor = request.kind == Kind::Boss ? L'4' :
+    const wchar_t monsterColor = request.uber ? L';' : request.kind == Kind::Boss ? L'4' :
         QualityColor(request.quality);
     if (!monsterColor) return fail();
 
