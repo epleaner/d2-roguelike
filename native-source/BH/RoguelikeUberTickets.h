@@ -13,6 +13,7 @@ struct Ticket {
 
 inline constexpr Ticket tickets[] = {
     {"uml1", 707, 133}, {"uml2", 706, 135}, {"uml3", 708, 134},
+    {"usk1", 707, 133}, {"usk2", 706, 135}, {"usk3", 708, 134},
     {"uba ", 989, 168}, {"ubtm", 704, 185}, {"dcma", 789, 137},
     {"luca", 1112, 188}, {"rtma", 933, 163},
 };

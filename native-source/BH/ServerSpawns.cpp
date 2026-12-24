@@ -10223,14 +10223,15 @@ UnitAny* OwnedUseItem(void* game, UnitAny* player, DWORD id, const char code[4],
     const ItemsTxt* text = D2COMMON_GetItemText(item->dwTxtFileNo);
     if (!Readable(text, sizeof(ItemsTxt)) || !text->buseable ||
         (text->wstate != 0 && text->wstate != 0xffff)) return nullptr;
-    if (const auto* ticket = RoguelikeUber::TicketForCode(text->szCode))
-        return !text->bstackable && text->dwpSpell == 12 &&
-            RoguelikeUber::TicketForCode(code) == ticket ? item : nullptr;
-    if (memcmp(text->szCode, code, 3) ||
+    const auto* ticket = RoguelikeUber::TicketForCode(text->szCode);
+    if (ticket) {
+        if (text->dwpSpell != 12 || RoguelikeUber::TicketForCode(code) != ticket ||
+            bool(text->bstackable) != (memcmp(code, "usk", 3) == 0)) return nullptr;
+    } else if (memcmp(text->szCode, code, 3) ||
         (text->szCode[3] != ' ' && text->szCode[3] != '\0') || text->dwpSpell != 9)
         return nullptr;
     if (text->bstackable) {
-        if (RoguelikeLoot::RerollEffectForCode(text->szCode) == RoguelikeLoot::RerollEffect::None)
+        if (!ticket && RoguelikeLoot::RerollEffectForCode(text->szCode) == RoguelikeLoot::RerollEffect::None)
             return nullptr;
         const DWORD count = D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0);
         if (!count || count > text->dwmaxstack) return nullptr;
@@ -10298,7 +10299,8 @@ bool ConsumeRunItem(void* game, UnitAny* player, UnitAny* item,
         return false;
     const BYTE* server = reinterpret_cast<const BYTE*>(GetModuleHandleA("D2GAME.dll"));
     if (!server) return false;
-    if (RoguelikeLoot::RerollEffectForCode(code) != RoguelikeLoot::RerollEffect::None) {
+    if (RoguelikeLoot::RerollEffectForCode(code) != RoguelikeLoot::RerollEffect::None ||
+        RoguelikeUber::TicketForCode(code)) {
         const DWORD count = D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0);
         if (count > 1) return SpendPortalCharge(server, player, item, count - 1);
     }
@@ -14538,7 +14540,7 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
     if (retireSiblings && (uberAlreadyOffered || !RemoveRunOwnedObjects(game, player,
             choice->triggerSource, false, object).value("ok", false))) return false;
     if (!ConsumeRunItem(game, player, item, itemText->szCode)) return false;
-    if (ticket && FindRolledItem(game, itemId)) return false;
+    if (ticket && !itemText->bstackable && FindRolledItem(game, itemId)) return false;
     if (retireSiblings && !RemoveRunOwnedObjects(game, player, choice->triggerSource,
             true, object).value("ok", false)) {
         runError = "boss portal sibling retirement uncertain";

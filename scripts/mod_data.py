@@ -557,7 +557,9 @@ def _validated_row_templates(operations, baseline):
                     split_inscription = (
                         is_inscription and separator and heading == "Forgotton Inscription" and
                         display_name == f"\u00ffc4{heading}\n\u00ffc3{effect}\u00ffc0")
-                    if not split_inscription and (
+                    is_uber_key = (re.fullmatch(r"(?:uml|usk)[123]", key) and cells.get("type") == "ubr"
+                                   and display_name == "\u00ffc8" + cells["*name"])
+                    if not split_inscription and not is_uber_key and (
                             display_name != "\u00ffc4" + cells["*name"] or
                             not (is_tome or is_inscription)):
                         raise ValueError("Colored misc name requires the dedicated Tome or inscription type")
