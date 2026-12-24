@@ -456,7 +456,9 @@ def _template_rows(data, operation):
             for column, value in cells.items():
                 _cell(column)
                 _cell(value)
-            source = templates.get(entry.get("template_key", operation["template_key"]))
+            # A stock misc description must keep its own identity and save layout.
+            source = (templates[key] if exists and operation["table"] == "data/global/excel/misc.txt"
+                      else templates.get(entry.get("template_key", operation["template_key"])))
             if source is None:
                 raise ValueError("Template source row missing")
             values = source.copy()
@@ -509,8 +511,10 @@ def _validated_row_templates(operations, baseline):
                 allowed = {"key", "cells"}
                 if path == _MONSTATS:
                     allowed.add("display_name")
-                if mode == "additions" and path == "data/global/excel/misc.txt":
-                    allowed.update(("localizations", "display_name", "template_key"))
+                if path == "data/global/excel/misc.txt":
+                    allowed.add("localizations")
+                    if mode == "additions":
+                        allowed.update(("display_name", "template_key"))
                 if (not isinstance(entry, dict) or
                         not {"key", "cells"}.issubset(entry) or
                         set(entry) - allowed):
@@ -559,6 +563,13 @@ def _validated_row_templates(operations, baseline):
                         raise ValueError("Colored misc name requires the dedicated Tome or inscription type")
                     _localized_text(display_name, "misc display name", 63,
                                     multiline=bool(split_inscription))
+            for entry in operation["updates"]:
+                key = entry["key"]
+                if (not _ITEM_CODE.fullmatch(key) or not entry.get("localizations") or
+                        entry["cells"] != {"spelldesc": "1", "spelldescstr": f"d2lab_misc_{key}_desc"}):
+                    raise ValueError("Stock misc updates may only localize the spell description")
+            for entry in (*operation["additions"], *operation["updates"]):
+                key, cells = entry["key"], entry["cells"]
                 localizations = entry.get("localizations")
                 if localizations is not None:
                     description_key = f"d2lab_misc_{key}_desc"
@@ -576,8 +587,6 @@ def _validated_row_templates(operations, baseline):
                         isinstance(helper_copy, str) and "\n" in helper_copy)
                     _localized_text(helper_copy, "misc item helper copy", 256,
                                     multiline=multiline)
-            if operation["updates"]:
-                raise ValueError("Misc templates cannot replace stock items")
     if paths != sorted(set(paths)):
         raise ValueError("Duplicate or unsorted row-template tables")
     return operations
@@ -1943,20 +1952,15 @@ class Store:
             for operation in row_templates
             if operation["table"] == "data/global/excel/misc.txt"
             for entry in operation["additions"])
-        entries.extend(
-            (localized["key"], localized["value"])
-            for operation in row_templates
-            if operation["table"] == "data/global/excel/misc.txt"
-            for entry in operation["additions"]
-            for localized in entry.get("localizations", []))
-        multiline_keys = {
-            localized["key"]
-            for operation in row_templates
-            if operation["table"] == "data/global/excel/misc.txt"
-            for entry in operation["additions"]
-            for localized in entry.get("localizations", [])
-            if "\n" in localized["value"]
-        }
+        multiline_keys = set()
+        for operation in row_templates:
+            if operation["table"] != "data/global/excel/misc.txt":
+                continue
+            for entry in (*operation["additions"], *operation["updates"]):
+                for localized in entry.get("localizations", []):
+                    entries.append((localized["key"], localized["value"]))
+                    if "\n" in localized["value"]:
+                        multiline_keys.add(localized["key"])
         multiline_keys.update(
             entry["cells"]["namestr"]
             for operation in row_templates if operation["table"] == "data/global/excel/misc.txt"

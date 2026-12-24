@@ -179,7 +179,7 @@ Place the item in the altar slot and click the check mark. Pick up the result **
 
 Ubers no longer appear in random portals or ordinary boss rerolls. Starting at depth 60, collect ingredients and transmute them in the Cube. Right-click the result and click an existing portal to replace that choice. There's no additional character-level requirement.
 
-Use the portal even if the stock PD2 tooltip mentions the Harrogath fountain. Level 80 is a recommendation, not a requirement. [See the items, portal labels and arenas](https://abyss.elipleaner.com/gallery#encounters).
+Each item names its destination. For Diablo Clone, Lucion and Rathma, you can cycle the difficulty in the Cube before using the item. [See the items, portal labels and arenas](https://abyss.elipleaner.com/gallery#encounters).
 
 | Encounter | What to cube |
 | --- | --- |
