@@ -6165,7 +6165,7 @@ bool OwnedDepthCoefficients(UnitAny* player, DepthCoefficients& coefficients,
                     error = "duplicate depth affix on one equipped item";
                     return false;
                 }
-                coefficients[i] += matches[i];
+                coefficients.gear[i] += matches[i];
             }
         } else {
             const ItemsTxt* text = nullptr;
@@ -6175,13 +6175,13 @@ bool OwnedDepthCoefficients(UnitAny* player, DepthCoefficients& coefficients,
                     return D2COMMON_GetUnitStat(item, stat, 0);
                 });
                 for (size_t i = 0; i < learned.size(); ++i)
-                    coefficients[i] += learned[i];
+                    coefficients.inscriptions[i] += learned[i];
             } else if (RoguelikeDepthMagic::LegacyCharmCode(text->szCode)) {
                 const unsigned mask = RoguelikeDepthMagic::LegacyCharmMask(
                     D2COMMON_GetUnitStat(item, RoguelikeDepthMagic::kLegacyCharmStatId, 0));
                 using RoguelikeProgression::ForgeEffect;
-                coefficients[static_cast<unsigned>(ForgeEffect::MagicFind)] += (mask & 1u) != 0;
-                coefficients[static_cast<unsigned>(ForgeEffect::Experience)] += (mask & 2u) != 0;
+                coefficients.gear[static_cast<unsigned>(ForgeEffect::MagicFind)] += (mask & 1u) != 0;
+                coefficients.gear[static_cast<unsigned>(ForgeEffect::Experience)] += (mask & 2u) != 0;
             }
         }
     }
@@ -6202,9 +6202,7 @@ bool SetDepthDeltas(StatList* state, const DepthValues& previous,
         for (size_t index = 0; index < stats.size(); ++index) {
             const unsigned stat = stats[index];
             if (index && !stat) continue;
-            const unsigned part = index ? 1 : 0;
-            const int delta = target[i][part] - previous[i][part];
-            if (!delta) continue;
+            const int delta = target[i] - previous[i];
             const int original = D2COMMON_GetStatValueFromStatList(state, stat, 0);
             changes[count++] = {stat, original, original + delta};
         }

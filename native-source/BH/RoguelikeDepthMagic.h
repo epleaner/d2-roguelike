@@ -20,7 +20,6 @@ struct Effect {
     unsigned charmStatId;
     std::array<unsigned, 3> extraStats{};
     unsigned base = 0;
-    unsigned extraDivisor = divisor;
 };
 
 // Slot numbers match the engine's BodyLocation values. Affix-capable effects
@@ -30,12 +29,12 @@ constexpr unsigned kJewelryAndBoots =
 // One entry per ForgeEffect, in saved choice/token order. Each inscription
 // has one marker even if several stats scale from it.
 inline constexpr std::array<Effect, 20> kEffects{{
-    {AffixSide::Suffix, 748, 80, 1, 1, kJewelryAndBoots,
+    {AffixSide::Suffix, 748, 80, 2, 1, kJewelryAndBoots,
         L"Magic Find", 1u, 324u},
-    {AffixSide::Prefix, 1713, 85, 1, 1, kJewelryAndBoots,
+    {AffixSide::Prefix, 1713, 85, 1, 5, kJewelryAndBoots,
         L"Experience Gained", 2u, 251u},
     {AffixSide::Suffix, 0, 0, 2, 5, 0,
-        L"All Attributes", 2u, 324u, {1, 2, 3}},
+        L"All Attributes", 2u, 324u, {1, 2, 3}, 5},
     {AffixSide::Suffix, 0, 76, 1, 4, 0,
         L"Maximum Life", 4u, 324u},
     {AffixSide::Suffix, 0, 77, 1, 4, 0,
@@ -46,7 +45,7 @@ inline constexpr std::array<Effect, 20> kEffects{{
         L"Increased Attack Speed", 4u, 251u},
     {AffixSide::Suffix, 0, 96, 1, 4, 0,
         L"Faster Run/Walk", 1u, 482u},
-    {AffixSide::Suffix, 0, 99, 1, 2, 0,
+    {AffixSide::Suffix, 0, 99, 1, 3, 0,
         L"Faster Hit Recovery", 2u, 482u},
     {AffixSide::Suffix, 0, 36, 1, 5, 0,
         L"Physical Damage Reduced", 4u, 482u, {}, 1},
@@ -59,14 +58,14 @@ inline constexpr std::array<Effect, 20> kEffects{{
     {AffixSide::Suffix, 0, 39, 1, 2, 0,
         L"All Resistances", 1u, 140u, {41, 43, 45}},
     {AffixSide::Suffix, 0, 86, 1, 10, 0,
-        L"Life and Mana After Each Kill", 2u, 140u, {138}, 1, 20},
+        L"Life and Mana After Each Kill", 2u, 140u, {138}, 1},
     {AffixSide::Suffix, 0, 127, 1, 33, 0,
         L"All Skills", 4u, 140u, {}, 1},
     // S14 Rainbow Facets grant positive passive_*_pierce, not negative player resists.
-    {AffixSide::Suffix, 0, 333, 1, 5, 0, L"Fire Pierce", 1u, 255u, {}, 1},
-    {AffixSide::Suffix, 0, 334, 1, 5, 0, L"Lightning Pierce", 2u, 255u, {}, 1},
-    {AffixSide::Suffix, 0, 335, 1, 5, 0, L"Cold Pierce", 4u, 255u, {}, 1},
-    {AffixSide::Suffix, 0, 336, 1, 5, 0, L"Poison Pierce", 8u, 255u, {}, 1},
+    {AffixSide::Suffix, 0, 333, 1, 4, 0, L"Fire Pierce", 1u, 255u, {}, 1},
+    {AffixSide::Suffix, 0, 334, 1, 4, 0, L"Lightning Pierce", 2u, 255u, {}, 1},
+    {AffixSide::Suffix, 0, 335, 1, 4, 0, L"Cold Pierce", 4u, 255u, {}, 1},
+    {AffixSide::Suffix, 0, 336, 1, 4, 0, L"Poison Pierce", 8u, 255u, {}, 1},
 }};
 
 // Marker signatures are independent per stat bank.
@@ -168,7 +167,6 @@ constexpr bool CharmCode(const char* code) {
 constexpr bool ValidEffect(const Effect& effect) {
     if (!effect.perInterval || effect.perInterval > 1024 || effect.base > 1024 ||
         !effect.divisor || effect.divisor > 1024 ||
-        !effect.extraDivisor || effect.extraDivisor > 1024 ||
         !effect.tooltip || !*effect.tooltip) return false;
     if (effect.affixId > 65535 || (effect.equipmentSlots & ~0x1ffeu) ||
         bool(effect.affixId) != bool(effect.equipmentSlots)) return false;
@@ -228,18 +226,22 @@ constexpr std::array<int, N> Counts(const std::array<Effect, N>& effects,
     return counts;
 }
 
-constexpr unsigned Bonus(const Effect& effect, unsigned count, unsigned depth,
-    bool extra = false) {
+constexpr unsigned Bonus(const Effect& effect, unsigned count, unsigned depth) {
     if (!depth || depth > 99) return 0;
-    const unsigned divisor = extra ? effect.extraDivisor : effect.divisor;
-    const unsigned amount = effect.base + effect.perInterval * (depth / divisor);
+    const unsigned amount = effect.base + effect.perInterval * (depth / effect.divisor);
     return count * (amount ? amount : 1);
 }
 
-// Keep both values in the server snapshot: one marker can grant life and
-// mana at different rates, and each delta must be reversible independently.
-using DepthCoefficients = std::array<int, kEffects.size()>;
-using DepthValues = std::array<std::array<int, 2>, kEffects.size()>;
+// Equipment and legacy charms still grant one point per depth, independently
+// of the Tome inscriptions that share their stat IDs.
+constexpr unsigned GearBonus(unsigned depth) {
+    return depth <= 99 ? depth : 0;
+}
+using DepthValues = std::array<int, kEffects.size()>;
+struct DepthCoefficients {
+    DepthValues inscriptions{};
+    DepthValues gear{};
+};
 
 // GameState ends sessions on the client. Only the server can discard its
 // borrowed stat-list identity, before arming the first run of the next game.
@@ -284,16 +286,12 @@ struct DepthSnapshot {
     SheetValues sheet;
 };
 
-constexpr std::array<int, 2> Bonuses(const Effect& effect, unsigned count, unsigned depth) {
-    const auto primary = static_cast<int>(Bonus(effect, count, depth));
-    const auto extra = effect.extraDivisor == effect.divisor ? primary :
-        static_cast<int>(Bonus(effect, count, depth, true));
-    return {primary, extra};
-}
 constexpr DepthValues ScaleBonuses(const DepthCoefficients& counts, unsigned depth) {
     DepthValues target{};
-    for (std::size_t i = 0; i < target.size(); ++i)
-        if (counts[i]) target[i] = Bonuses(kEffects[i], counts[i], depth);
+    for (std::size_t i = 0; i < target.size(); ++i) {
+        if (counts.inscriptions[i]) target[i] = Bonus(kEffects[i], counts.inscriptions[i], depth);
+        if (counts.gear[i]) target[i] += counts.gear[i] * GearBonus(depth);
+    }
     return target;
 }
 
@@ -323,9 +321,9 @@ inline bool FormatInscriptionValues(wchar_t* out, std::size_t capacity, unsigned
     for (std::size_t i = 0; i < active.size(); ++i) {
         if (!active[i]) continue;
         // Outside a run, preview the starting value without granting it.
-        const auto values = Bonuses(kEffects[i], 1, depth ? depth : 1);
+        const auto value = Bonus(kEffects[i], 1, depth ? depth : 1);
         const int n = std::swprintf(out + used, capacity - used, labels[i],
-            static_cast<unsigned>(values[0]), static_cast<unsigned>(values[1]));
+            value, value);
         if (n < 0 || static_cast<std::size_t>(n) + 2 > capacity - used) {
             *out = 0;
             return false;

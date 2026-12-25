@@ -238,22 +238,23 @@ Each effect can be learned once. Its strength depends on your current depth, no 
 
 | Inscription | Depth 20 | Depth 60 | Depth 99 |
 | --- | ---: | ---: | ---: |
-| Magic Find / Experience (each) | 20% | 60% | 99% |
-| All Attributes | 8 | 24 | 38 |
+| Magic Find | 40% | 120% | 198% |
+| Experience | 4% | 12% | 19% |
+| All Attributes | 13 | 29 | 43 |
 | Maximum Life / Maximum Mana (each) | 5% | 15% | 24% |
 | Faster Cast Rate / Increased Attack Speed / Faster Run Walk (each) | 5% | 15% | 24% |
-| Faster Hit Recovery | 10% | 30% | 49% |
+| Faster Hit Recovery | 6% | 20% | 33% |
 | Physical Damage Reduction | 5% | 13% | 20% |
 | Bonus Attack Rating | 10% | 30% | 49% |
 | Life Stolen / Mana Stolen (each) | 5% | 13% | 20% |
 | All Resistances | 10 | 30 | 49 |
-| Life and Mana After Each Kill | 3 / 2 | 7 / 4 | 10 / 5 |
+| Life and Mana After Each Kill | 3 / 3 | 7 / 7 | 10 / 10 |
 | All Skills | 1 | 2 | 4 |
-| Fire, Lightning, Cold or Poison Pierce (each) | +5% | +13% | +20% |
+| Fire, Lightning, Cold or Poison Pierce (each) | +6% | +16% | +25% |
 
-Every learned inscription gives at least +1 or +1% from depth 1. Life Steal, Mana Steal, Physical Damage Reduction and each elemental Pierce start at +1% and gain +1% every 5 depths. All Skills starts at +1 and gains +1 every 33 depths. The pool has 20 effects, but only 13 summit maps are available in one run.
+Every learned inscription gives at least +1 or +1% from depth 1. All Attributes starts at +5 and gains +2 every 5 depths. Life Steal, Mana Steal and Physical Damage Reduction start at +1% and gain +1% every 5 depths. Each elemental Pierce starts at +1% and gains +1% every 4 depths. All Skills starts at +1 and gains +1 every 33 depths. The pool has 20 effects, but only 13 summit maps are available in one run.
 
-[<img src="https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp" alt="Tome of Rememberance with elemental Pierce at depth 99, including 99% Magic Find and 99% experience" width="380">](https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp)
+[<img src="https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp" alt="Tome of Rememberance with elemental Pierce at depth 99, including 198% Magic Find and 19% experience" width="380">](https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp)
 
 ## Roguelike items
 

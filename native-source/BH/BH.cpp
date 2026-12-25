@@ -253,7 +253,7 @@ void AppendDepthAffixes(UnitAny* item, wchar_t* out) {
             wchar_t line[128];
             const wchar_t* format = L"\u00ffc3+%u%% to %ls (based on run depth)";
             const int lineLength = _snwprintf_s(line, _countof(line), _TRUNCATE,
-                format, RoguelikeDepthMagic::Bonus(effect, 1, depth), effect.tooltip);
+                format, RoguelikeDepthMagic::GearBonus(depth), effect.tooltip);
             if (lineLength < 0 || wcsstr(out, line)) continue;
             RoguelikeDepthMagic::InsertDepthAffix(
                 out, capacity, length, insert, line, lineLength);
