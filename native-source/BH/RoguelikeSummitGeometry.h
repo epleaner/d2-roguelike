@@ -52,10 +52,7 @@ constexpr EventPreset At(EventPreset preset, Tile plaza) noexcept {
     preset.plaza = plaza;
     return preset;
 }
-inline constexpr EventPreset kSmithy = At(kTowns[4], {137, 64});
 inline constexpr EventPreset kImbueHall = At(kTowns[3], {90, 45});
-inline constexpr EventPreset kVaught{124, 84, 84, 32, 1, 0,
-    "DATA\\GLOBAL\\TILES\\Expansion\\wildtemple\\NihlE.ds1", {37, 211}};
 
 // These shipped DS1s each have a different footprint. Their centers are in
 // *game subtiles*, chosen on walkable floor with room for the three exits and
@@ -130,11 +127,13 @@ constexpr std::array<Tile, 3> Triangle(Tile center) noexcept {
         {center.x + kTomeOffsets[1].x, center.y + kTomeOffsets[1].y},
         {center.x + kTomeOffsets[2].x, center.y + kTomeOffsets[2].y}}};
 }
-// Two aligned columns, with the weapon racks above the armor stands.
-constexpr unsigned kArmoryRackCount = 4;
-constexpr bool WeaponRack(unsigned index) noexcept { return index < kArmoryRackCount / 2; }
-constexpr Tile ArmoryRackOffset(unsigned index, int step) noexcept {
-    const int column = int(index % 2) * step - step / 2;
+// Preserve the saved weapon pair and armor pair; append the third column.
+constexpr unsigned kArmoryRackCount = 6;
+constexpr bool WeaponRack(unsigned index) noexcept { return index < 2 || index == 4; }
+constexpr Tile ArmoryRackOffset(unsigned index, int step, bool compact = false) noexcept {
+    const int column = index >= 4 ? step : index % 2 ? 0 : -step;
+    // A world-aligned grid fits narrow floors without reducing rack clearance.
+    if (compact) return {column, (WeaponRack(index) ? 0 : step) - step / 2};
     const int row = WeaponRack(index) ? -step : step;
     return {row + column, row - column};
 }
@@ -146,14 +145,13 @@ inline constexpr std::array<ContainerRing, 2> kContainerRings{{
     {{{-6,-6}, {1,-5}, {7,3}, {3,7}, {-5,1}}},
 }};
 constexpr std::array<Tile, 3> PortalTriangle(Tile center, const EventPreset* preset = nullptr) noexcept {
-    // Keep exits outside the displays: left of the palace arcade, below
-    // the racks and urns in the two wider chambers.
+    // Keep exits left of the palace arcade or above the Imbue forge.
     if (preset == &kPalace)
         return {{{center.x - 16, center.y + 12}, {center.x - 12, center.y + 10},
                  {center.x - 8, center.y + 8}}};
-    if (preset == &kSmithy || preset == &kVaught)
-        return {{{center.x + 6, center.y + 14}, {center.x + 10, center.y + 10},
-                 {center.x + 14, center.y + 6}}};
+    if (preset == &kImbueHall)
+        return {{{center.x - 14, center.y - 6}, {center.x - 10, center.y - 10},
+                 {center.x - 6, center.y - 14}}};
     auto vertices = Triangle(center);
     for (auto& tile : vertices)
         tile = {center.x - (tile.x - center.x), center.y - (tile.y - center.y)};

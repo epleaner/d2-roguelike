@@ -1,5 +1,5 @@
-// S14 Patch #2 Objects.txt 201 (mx): the shrine's white core disappears in opened mode.
-constexpr int kImbueOperate = 2;
+// S14 Patch #2 Objects.txt 376 (ux). Only the run-owned Hellforge opens Imbue.
+constexpr int kImbueOperate = 49;
 ContainerOperate stockAltarOperate = nullptr;
 DWORD lastImbueVisitToken = 0; // Server thread, process lifetime; never reuse a live or stale token.
 
@@ -33,7 +33,7 @@ int __fastcall OperateImbueAltar(ContainerOperation* op, int operation) {
     if (!op || !op->object || op->game != zoneGame || op->object->dwTxtFileNo != kImbueAltarClass)
         return stockAltarOperate(op, operation);
     const RunOwnedObject* owner = OwnedContainer(op);
-    if (!owner) return stockAltarOperate(op, operation); // Natural shrines retain their original effect.
+    if (!owner) return stockAltarOperate(op, operation); // Preserve the campaign Hellforge.
     if (operation != kImbueOperate || !AvailableImbueAltar(op, *owner)) return 0;
     RoguelikeImbuePanel::Open(owner->playerId, owner->unitId, zoneSlots[owner->area].imbueVisitToken);
     return 1;
@@ -42,10 +42,9 @@ int __fastcall OperateImbueAltar(ContainerOperation* op, int operation) {
 bool AttachImbueAltarOperator(BYTE* server) {
     // Pinned D2Game SHA-256 24b293b8…ef14f53. Same dispatcher/ABI as Summit racks.
     auto* slot = reinterpret_cast<ContainerOperate*>(server + 0x107BB8) + kImbueOperate;
-    const BYTE prefix[] = {0x83,0xec,0x14,0x56,0x8b,0xf1,0x8b,0x4e,0x08,0x57};
-    const BYTE* shrine = server + 0x6DA00;
-    if (!Readable(slot, sizeof(*slot)) || *slot != reinterpret_cast<ContainerOperate>(server + 0x6DA00) ||
-        !Readable(shrine, sizeof(prefix)) || memcmp(shrine, prefix, sizeof(prefix)))
+    if (!Readable(slot, sizeof(*slot))) return false;
+    const auto* handler = reinterpret_cast<const BYTE*>(*slot);
+    if (handler < server + 0x1000 || handler >= server + 0xF8300 || !Readable(handler, 8))
         return false;
     stockAltarOperate = *slot;
     return DetourAttach(reinterpret_cast<void**>(&stockAltarOperate),

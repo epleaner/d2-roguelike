@@ -31,7 +31,7 @@ bool ArmoryRollerReady(ArmoryRoller& roller, const sgptDataTable* records) {
 
 int ArmoryChooseBase(const D2ItemDataTbl& bases, const sgptDataTable& records,
     bool weapon, int level, int characterLevel, int depth, DWORD playerClass,
-    bool preferClass, std::minstd_rand& random) {
+    bool firstRare, std::minstd_rand& random) {
     const int first = weapon ? 0 : bases.nWeaponsTxtRecordCount;
     const int end = weapon ? bases.nWeaponsTxtRecordCount : first + bases.nArmorTxtRecordCount;
     int selected = -1, seen = 0;
@@ -46,10 +46,12 @@ int ArmoryChooseBase(const D2ItemDataTbl& bases, const sgptDataTable& records,
         if (!matching && (required != 0xff || foundClass)) continue;
         if (!RewardBaseRowEligible(base, level, characterLevel, false,
                 RoguelikeLoot::BaseKind::Equipment, matching)) continue;
-        // Keep universal bases as a fallback until an eligible class item exists.
-        if (preferClass && matching && !foundClass) {
-            foundClass = true;
-            seen = 0;
+        // Roll once on the first eligible match. On a miss keep the ordinary
+        // reservoir, including both universal and matching bases.
+        if (firstRare && matching) {
+            firstRare = false;
+            foundClass = std::uniform_int_distribution<int>(1, 4)(random) <= 3;
+            if (foundClass) seen = 0;
         }
         if (std::uniform_int_distribution<int>(1, ++seen)(random) == 1) selected = i;
     }
@@ -236,7 +238,7 @@ bool ArmoryGroundBaseMatches(void* game, UnitAny* item, const Drop& drop, int ba
 }
 
 bool DropArmoryRackItem(void* game, UnitAny* player, UnitAny* rack, bool weapon,
-    bool preferClass, int depth, std::minstd_rand& random, json* receipt) {
+    bool firstRare, int depth, std::minstd_rand& random, json* receipt) {
     const int level = ArmoryDropLevel(game, player, rack);
     if (!level) return false;
     const int characterLevel = MarketCharacterLevel();
@@ -247,7 +249,7 @@ bool DropArmoryRackItem(void* game, UnitAny* player, UnitAny* rack, bool weapon,
     if (!RewardLevelsValid(level, characterLevel) || !RewardTables(bases, records) ||
         !ArmoryRollerReady(roller, records) || !ArmoryGroundTile(*rack->pObjectPath, drop.x, drop.y)) return false;
     const int baseId = ArmoryChooseBase(*bases, *records, weapon, level, characterLevel,
-        depth, player->dwTxtFileNo, preferClass, random);
+        depth, player->dwTxtFileNo, firstRare, random);
     if (baseId < 0) return false;
     // Construct base, durability, automods and staffmods exactly once. Rolling
     // a stock rare first would require removing random affix stats intermingled

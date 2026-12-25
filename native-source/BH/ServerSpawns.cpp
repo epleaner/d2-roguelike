@@ -180,6 +180,7 @@ bool BossZone(Pending::ZoneKind kind) {
 }
 bool ImmediateThreeChoices(Pending::ZoneKind kind) {
     return kind == Pending::ZoneKind::Armory || kind == Pending::ZoneKind::EvilUrns ||
+        kind == Pending::ZoneKind::Chest || kind == Pending::ZoneKind::Shrine ||
         kind == Pending::ZoneKind::Imbue || kind == Pending::ZoneKind::Malus ||
         kind == Pending::ZoneKind::TreasureFallen;
 }
@@ -721,7 +722,7 @@ bool AttachArmoryRackOperators(BYTE* server);
 bool IsArmoryRackClass(DWORD id);
 constexpr DWORD kEvilUrnClass = 466;
 bool AttachEvilUrnOperator(BYTE* server);
-constexpr DWORD kImbueAltarClass = 201;
+constexpr DWORD kImbueAltarClass = 376;
 bool AttachImbueAltarOperator(BYTE* server);
 constexpr DWORD kMalusClass = 108;
 bool AttachMalusOperator(BYTE* server);
@@ -5014,27 +5015,6 @@ PresetUnit* __stdcall ArenaRoomPresets(Room1* room) {
         (zoneSlots[level].townAct || zoneSlots[level].suppressUberPresets)) return nullptr;
     return units;
 }
-// Vaught's two visible stair tiles request the campaign warp overlay even
-// with Vis cleared. The base floor has already been drawn. Omit only that
-// overlay for our disconnected Vaught; stock rooms keep the native lookup.
-void* originalWarpOverlay = nullptr;
-bool __stdcall IsIsolatedVaught(Room2* room) {
-    const DWORD level = room->pLevel->dwLevelNo;
-    return level < zoneSlots.size() && zoneSlots[level].configured &&
-        zoneSlots[level].preset == &RoguelikeSummitGeometry::kVaught;
-}
-// S14 D2Common+69360: Room2 in EDI, three callee-cleaned arguments, void.
-__declspec(naked) void ArenaWarpOverlay() {
-    __asm {
-        push edi
-        call IsIsolatedVaught
-        test al, al
-        jz campaign
-        ret 12
-    campaign:
-        jmp dword ptr [originalWarpOverlay]
-    }
-}
 bool InstallArenaActLookup(std::string& error) {
     if (actLookupInstalled) return true;
     if (!LabProfile::VerifyCommon(error)) return false;
@@ -5087,12 +5067,6 @@ bool InstallArenaActLookup(std::string& error) {
         !Readable(presets, sizeof(prologue)) || memcmp(presets, prologue, sizeof(prologue))) {
         error = "unexpected room preset accessor"; return false;
     }
-    BYTE* overlay = reinterpret_cast<BYTE*>(common) + 0x69360;
-    const BYTE warpCode[] = {0x8b,0x47,0x58,0x8b,0x90,0xd0,0x01,0x00,0x00,
-        0x8b,0x80,0xb4,0x01,0x00,0x00};
-    if (!Readable(overlay, sizeof(warpCode)) || memcmp(overlay, warpCode, sizeof(warpCode))) {
-        error = "unexpected warp overlay loader"; return false;
-    }
     BYTE* initialize = reinterpret_cast<BYTE*>(common) + 0x2e360;
     const BYTE initCode[] = {0x56, 0x8b, 0x74, 0x24, 0x08, 0x8b, 0x86, 0xb4, 0x01, 0x00, 0x00};
     const auto* sands = reinterpret_cast<const DWORD*>(table->pLvlDefs + 134 * 0x9C);
@@ -5101,7 +5075,6 @@ bool InstallArenaActLookup(std::string& error) {
         error = "unrecognized Forgotten Sands level initializer or rectangle"; return false;
     }
     originalInitArenaLevel = reinterpret_cast<InitArenaLevel>(initialize);
-    originalWarpOverlay = overlay;
     originalRoomPresets = reinterpret_cast<RoomPresets>(presets);
     originalActLookup = reinterpret_cast<ActLookup>(const_cast<BYTE*>(entry));
     if (DetourTransactionBegin() != NO_ERROR) {
@@ -5136,7 +5109,6 @@ bool InstallArenaActLookup(std::string& error) {
     if (!ok || endError != ERROR_NO_MORE_FILES ||
         DetourAttach(reinterpret_cast<void**>(&originalInitArenaLevel),
             reinterpret_cast<void*>(InitArenaLevelHook)) != NO_ERROR ||
-        DetourAttach(&originalWarpOverlay, reinterpret_cast<void*>(ArenaWarpOverlay)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalRoomPresets),
             reinterpret_cast<void*>(ArenaRoomPresets)) != NO_ERROR ||
         DetourAttach(reinterpret_cast<void**>(&originalActLookup),
@@ -5203,18 +5175,17 @@ struct TownBinding {
 std::vector<TownBinding> townBindings;
 bool NeedsExtendedSlot(Pending::ZoneKind kind) {
     using Kind = Pending::ZoneKind;
-    return kind == Kind::Merchant || kind == Kind::Chest || kind == Kind::Shrine;
+    return kind == Kind::Merchant;
 }
 const RoguelikeSummitGeometry::EventPreset* EventMap(const Pending::Zone& zone) {
     using namespace RoguelikeSummitGeometry;
     using Kind = Pending::ZoneKind;
     switch (zone.kind) {
     case Kind::Merchant: return zone.marketAct >= 1 && zone.marketAct <= 5 ? &kTowns[zone.marketAct - 1] : nullptr;
-    case Kind::Armory: return &kSmithy;
-    case Kind::EvilUrns: return &kVaught;
     case Kind::Malus: return &kBarracks;
-    case Kind::Chest: return &kPalace;
-    case Kind::Shrine: return &kCourtyard;
+    // Pre-randomization saves bound these two rooms to non-encounter hosts.
+    case Kind::Chest: return zone.legacySummit ? &kPalace : nullptr;
+    case Kind::Shrine: return zone.legacySummit ? &kCourtyard : nullptr;
     case Kind::Imbue: return &kImbueHall;
     default: return nullptr;
     }
@@ -5261,10 +5232,7 @@ bool PrepareEventMap(const sgptDataTable& table, DWORD level,
     std::fill_n(def.begin() + 0x48 / 4, 8, 0);
     std::copy_n(source + 0x68 / 4, 8, def.begin() + 0x68 / 4);
     def[0x88 / 4] = source[0x88 / 4]; // ambient light
-    // Both dungeons normally rely on the player's light radius. Keep the
-    // stand and the full ring of urns visible from the encounter entrance.
-    if (spec.level == RoguelikeSummitGeometry::kBarracks.level ||
-        spec.level == RoguelikeSummitGeometry::kVaught.level)
+    if (spec.level == RoguelikeSummitGeometry::kBarracks.level)
         def[0x88 / 4] = (def[0x88 / 4] & 0xffffff00u) | 112u;
     def[0x98 / 4] = source[0x98 / 4]; // LOS
     auto& preset = binding.activePreset;
@@ -7502,7 +7470,8 @@ bool PrepareEventRoom(UnitAny* player, ActMisc* misc, int level, ZoneSlot& zone,
         return false;
     }
     if (!status.generated) D2COMMON_InitLevel(area);
-    if (SummitEvent(zone.kind)) {
+    if (SummitEvent(zone.kind) && zone.kind != Pending::ZoneKind::Shrine &&
+        zone.kind != Pending::ZoneKind::Chest) {
         RunTile center{};
         return PrepareSummitRooms(misc->pAct, level, area, zone, room, center, landing, error);
     }
@@ -11730,8 +11699,8 @@ json ZoneSnapshot(const Pending::Zone& zone, bool cleared,
 bool ReadArmoryRacks(const json& racks, std::array<int, kArmoryRackCount>& remaining) {
     // Old rooms had four columns per row. Fold adjacent columns together;
     // a spent or partially paid rack must never become a fresh claim on reload.
-    const bool legacy = racks.size() == 2 * remaining.size();
-    if (!racks.is_array() || (!legacy && racks.size() != remaining.size())) return false;
+    const bool legacy = racks.size() == 8;
+    if (!racks.is_array() || (!legacy && racks.size() != 4 && racks.size() != remaining.size())) return false;
     remaining.fill(0);
     for (size_t i = 0; i < racks.size(); ++i) {
         int64_t balance = 0;
@@ -14014,6 +13983,8 @@ bool EventLayoutMatches(const ArenaLayouts& layouts, int level, Pending::ZoneKin
     if (kind == Pending::ZoneKind::Forge) return layouts.summit[level];
     if (zoneSlots[level].configured && zoneSlots[level].preset)
         return kind == zoneSlots[level].kind && layouts.eventPreset[level];
+    if (legacySummit && (kind == Pending::ZoneKind::Chest || kind == Pending::ZoneKind::Shrine))
+        return level >= 138 && layouts.tiles[level] && layouts.tiles[level] <= 144;
     return ImmediateThreeChoices(kind) &&
         (legacySummit ? layouts.summit[level] : layouts.tinyEncounter[level]);
 }
@@ -14058,11 +14029,9 @@ RoguelikeProgression::OfferArenas AvailableOfferArenas(UnitAny* player,
     }
     pool.Shuffle(random);
     using namespace RoguelikeSummitGeometry;
-    for (const auto* preset : {&kSmithy, &kVaught, &kImbueHall, &kBarracks})
+    for (const auto* preset : {&kImbueHall, &kBarracks})
         pool.ReserveEventHost(*preset, true);
     for (const auto& town : kTowns) pool.ReserveEventHost(town, false);
-    pool.ReserveEventHost(kCourtyard, false);
-    pool.ReserveEventHost(kPalace, false);
     return pool;
 }
 bool TestEventDestinationAvailable(UnitAny* player, const Pending::Zone& zone) {
@@ -14098,8 +14067,7 @@ int TakeZoneArena(RoguelikeProgression::OfferArenas& pool,
     std::minstd_rand& random) {
     using RoguelikeProgression::ArenaUsage;
     const auto* preset = EventMap(zone);
-    // Preset hosts are already excluded from combat. Treasure Fallen shares
-    // its authenticated tiny terrain with combat and needs one extra slot.
+    // Random encounters share their terrain with combat and need one extra slot.
     if (RequiresThreeExits(zone.kind) && !pool.HasForwardArenas(preset ? 3 : 4)) return 0;
     auto usage = ArenaUsageForZone(zone.kind);
     const bool boss = BossZone(zone.kind);
@@ -14238,7 +14206,7 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
     }
     const bool threeExits = RequiresThreeExits(zoneSlots[level].kind);
     const auto kind = zoneSlots[level].kind;
-    const bool fixedExits = kind == Pending::ZoneKind::Armory ||
+    const bool fixedExits = kind == Pending::ZoneKind::Armory || kind == Pending::ZoneKind::Imbue ||
         kind == Pending::ZoneKind::EvilUrns ||
         (kind == Pending::ZoneKind::Chest && runEncounters[level] != kEncounterDegraded);
     Room1* current = D2COMMON_GetRoomFromUnit(runPlayer);

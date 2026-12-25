@@ -60,7 +60,7 @@ After the last monster dies, look near your character for up to three red portal
 
 The automap shows living enemies as small red dots by default. To hide them, set **Esc → Options → Automap Options → Show Monsters** to **No**. The game remembers your choice.
 
-In Treasure rooms, look to the left of the chests for the exits. In Evil Urn rooms, look below the urns. In the Armory, look off to the side of the racks.
+Treasure, Sanctuary, Evil Urns and Armory portals lead to a random small map. You can leave through any of the three exits without using the objects.
 
 **Pick up your loot before you leave.** Portals are one-way. Even if you see the same map again, your old drops will be gone.
 
@@ -146,9 +146,9 @@ Anya and Alkor display rings on the left and amulets on the right. Markets have 
 
 Every Market vendor pays up to the same amount per item. The limit rises from 5,000 gold at depth 1 to 25,000 at 40 and 35,000 at 80.
 
-**Sanctuary:** Five shrines surround a well in Upper Kurast: experience, stamina, skill and two random shrines. Shrine buffs keep their remaining time when you take a portal. The chest holds 4–10 rejuvenations, all full from character level 65.
+**Sanctuary:** Five shrines surround a well: experience, stamina, skill and two random shrines. Shrine buffs keep their remaining time when you take a portal. The chest holds 4–10 rejuvenations, all full from character level 65.
 
-**Treasure:** Each of the five palace chests drops 1–3 pieces of gear and 1–3 piles of gold, with a separate chance at a Talisman or Edict. The first chest you open also drops 1–2 Worldstone Shards, up to 3 at higher depths. Chests don’t drop runes. Try Socketables or Treasure Fallen instead.
+**Treasure:** Each of the five chests drops 1–3 pieces of gear and 1–3 piles of gold, with a separate chance at a Talisman or Edict. The first chest you open also drops 1–2 Worldstone Shards, up to 3 at higher depths. Chests don’t drop runes. Try Socketables or Treasure Fallen instead.
 
 **Respec:** Combine one essence from each row in the Horadric Cube to make a Token of Absolution. The final act boss has a 15% chance to drop its essence through depth 99 and 30% at 199. From depth 12, 10% of Markets offer one essence for **1,000,000 gold**, favoring a type you’re missing.
 
@@ -165,11 +165,11 @@ These portals can appear from depth 5. You can leave any of them right away.
 
 | Encounter | How to get the reward |
 | --- | --- |
-| Armory | Two weapon racks and two armor stands each drop two identified rares. The first item is specific to your class if the rack has an eligible base. Neither item can be locked to another class. Each affix rolls the best value in its tier. From depth 50, bases are exceptional or elite. At 70 each item gets six affixes, at 90 only elite bases drop, at 110 at least two affixes are top tier, and at 130 every item is corrupted. |
+| Armory | Three weapon racks and three armor stands each drop two identified rares. Each rack has a 75% chance to favor an eligible class-specific base on the first drop. Neither item can be locked to another class. Each affix rolls the best value in its tier. From depth 50, bases are exceptional or elite. At 70 each item gets six affixes, at 90 only elite bases drop, at 110 at least two affixes are top tier, and at 130 every item is corrupted. |
 | Evil Urns | Each of the five urns releases six champions or a unique with five minions, with equal odds. Gear and potion tiers scale with depth. Kill the whole pack for a Craft Infusion. You can open several urns at once. |
 | Horadric Malus | Kill The Smith in the Barracks, then click his stand for 3–5 Puzzlepieces. Each can become a Puzzlebox: 0% at depth 5, 50% at 52 and 100% from 99. By depth 199 you get five boxes. |
 | Treasure Fallen | Chase two or three runners past the towers. Each drops one item at half life and three on death. A one-shot drops all four. Look for runes, jewels, Puzzlepieces, Demonic Cubes and Craft Infusions. |
-| Imbue | Use the altar in the Pandemonium Fortress to turn one item into a rare with a random corruption. |
+| Imbue | Use the Hellforge in the Pandemonium Fortress to turn one item into a rare with a random corruption. |
 
 **Imbuing replaces every modifier**, including unique, set, crafted and corruption bonuses. The item keeps its base, ethereal status and original item level. The new affixes roll like Armory rares. You can’t imbue runewords, quest items or items with filled sockets.
 

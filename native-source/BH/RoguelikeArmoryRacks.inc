@@ -21,6 +21,7 @@ bool PlanSummitContainers(Room1* current, UnitAny* player, int level, RunLayout&
     const RunTile entry{player->pPath->xPos, player->pPath->yPos};
     if (!BuildChoiceFloor(area, entry, floor)) return false;
     const ZoneSlot& zone = zoneSlots[level];
+    const int exitClearance = zone.preset == &RoguelikeSummitGeometry::kImbueHall ? 10 : 5;
     std::vector<BYTE> free(floor.owners.size()); // 0 unknown, 1 blocked, 2 usable
     std::vector<BYTE> visited(floor.owners.size());
     std::vector<size_t> queue;
@@ -36,7 +37,7 @@ bool PlanSummitContainers(Room1* current, UnitAny* player, int level, RunLayout&
                 [&](const auto& lease) { return lease.held && !lease.releaseAttempted &&
                     lease.room2 == target.room->pRoom2; });
             const bool nearExit = std::any_of(layout.portals.begin(), layout.portals.end(),
-                [&](const RunTile& exit) { return RunTileDistance(tile, exit) < 5; });
+                [&](const RunTile& exit) { return RunTileDistance(tile, exit) < exitClearance; });
             free[cell] = held && !nearExit && RunTileFree(target.room, target.map,
                 tile.x, tile.y) ? 2 : 1;
         }
@@ -75,11 +76,14 @@ bool PlanSummitContainers(Room1* current, UnitAny* player, int level, RunLayout&
 }
 
 bool PlanArmoryLayout(Room1* current, UnitAny* player, int level, RunLayout& layout) {
-    return PlanSummitContainers(current, player, level, layout, kArmoryRackCount,
-        [](unsigned i, int step) {
-            const auto delta = RoguelikeSummitGeometry::ArmoryRackOffset(i, step);
-            return RunTile{delta.x, delta.y};
-        });
+    for (bool compact : {false, true}) {
+        if (PlanSummitContainers(current, player, level, layout, kArmoryRackCount,
+                [compact](unsigned i, int step) {
+                    const auto delta = RoguelikeSummitGeometry::ArmoryRackOffset(i, step, compact);
+                    return RunTile{delta.x, delta.y};
+                })) return true;
+    }
+    return false;
 }
 
 // The native rack operators generate stock loot from room + coordinates, NOT
