@@ -58,7 +58,7 @@ inline constexpr EventPreset kImbueHall = At(kTowns[3], {90, 45});
 // *game subtiles*, chosen on walkable floor with room for the three exits and
 // rigid event shapes. A level of the same size but a different preset is not
 // an encounter map. The live planner still checks room ownership and collision.
-struct TinyPreset {
+struct EncounterPreset {
     std::string_view path;
     int width, height;
     Tile landing;
@@ -66,7 +66,7 @@ struct TinyPreset {
     std::array<Tile, 3> exits{};
     constexpr bool Compact() const noexcept { return exits[0].x != 0; }
 };
-inline constexpr std::array<TinyPreset, 7> kTinyPresets{{
+inline constexpr std::array<EncounterPreset, 7> kTinyPresets{{
     {"DATA\\GLOBAL\\TILES\\Act1\\Barracks\\RogC-barracks.ds1", 10, 14, {18, 42}},
     {"DATA\\GLOBAL\\TILES\\Act1\\Catacomb\\RogC-catacomb.ds1", 12, 12, {35, 30}},
     {"DATA\\GLOBAL\\TILES\\Act2\\Maggot\\RogC-queen.ds1", 10, 10, {20, 25}},
@@ -78,18 +78,28 @@ inline constexpr std::array<TinyPreset, 7> kTinyPresets{{
     {"DATA\\GLOBAL\\TILES\\Act2\\Arcane\\RogC-summoner.ds1", 12, 12, {32, 9},
         {{{4,3}, {4,8}, {4,13}}}},
 }};
-constexpr const TinyPreset* CompiledTinyEncounterPreset(std::string_view file, int width, int height) noexcept {
+constexpr const EncounterPreset* CompiledTinyEncounterPreset(std::string_view file, int width, int height) noexcept {
     for (const auto& preset : kTinyPresets)
         if (width == preset.width && height == preset.height && file == preset.path) return &preset;
     return nullptr;
 }
 
+// Centers of the open interiors measured in the S14 collision grids.
+inline constexpr std::array<EncounterPreset, 2> kSmallPresets{{
+    {"DATA\\GLOBAL\\TILES\\Act1\\Court\\RogC-courtyard.ds1", 18, 20, {57, 62}},
+    {"DATA\\GLOBAL\\TILES\\Expansion\\Map\\RogC-djinn.ds1", 19, 19, {59, 59}},
+}};
+constexpr const EncounterPreset* CompiledSmallEncounterPreset(std::string_view file, int width, int height) noexcept {
+    for (const auto& preset : kSmallPresets)
+        if (width == preset.width && height == preset.height && file == preset.path) return &preset;
+    return nullptr;
+}
 constexpr bool Same(Tile a, Tile b) noexcept {
     return a.x == b.x && a.y == b.y;
 }
 constexpr bool WorldCenter(int levelX, int levelY, int levelWidth,
     int levelHeight, Tile& center, const EventPreset* event = nullptr,
-    const TinyPreset* tiny = nullptr) noexcept {
+    const EncounterPreset* encounter = nullptr) noexcept {
     if (levelX < 0 || levelY < 0) return false;
     Tile offset{kCircleX, kCircleY};
     if (event) {
@@ -99,8 +109,8 @@ constexpr bool WorldCenter(int levelX, int levelY, int levelWidth,
         // The open hall between the two eastern stairheads.
         offset = {90, 45};
     } else if (levelWidth != kWidthTiles || levelHeight != kHeightTiles) {
-        if (!tiny || tiny->width != levelWidth || tiny->height != levelHeight) return false;
-        offset = tiny->landing;
+        if (!encounter || encounter->width != levelWidth || encounter->height != levelHeight) return false;
+        offset = encounter->landing;
     }
     const int64_t x = int64_t(levelX) * kSubtilesPerTile + offset.x;
     const int64_t y = int64_t(levelY) * kSubtilesPerTile + offset.y;
@@ -110,9 +120,9 @@ constexpr bool WorldCenter(int levelX, int levelY, int levelWidth,
 }
 constexpr bool Center(int levelX, int levelY, int levelWidth, int levelHeight,
     int roomX, int roomY, int roomWidth, int roomHeight, Tile& center,
-    const EventPreset* event = nullptr, const TinyPreset* tiny = nullptr) noexcept {
+    const EventPreset* event = nullptr, const EncounterPreset* encounter = nullptr) noexcept {
     Tile mapped{};
-    if (!WorldCenter(levelX, levelY, levelWidth, levelHeight, mapped, event, tiny) ||
+    if (!WorldCenter(levelX, levelY, levelWidth, levelHeight, mapped, event, encounter) ||
         roomWidth <= 0 || roomHeight <= 0 ||
         roomX < levelX || roomY < levelY ||
         int64_t(roomX) + roomWidth > int64_t(levelX) + levelWidth ||
@@ -153,9 +163,9 @@ inline constexpr std::array<ContainerRing, 3> kContainerRings{{
 }};
 constexpr Tile kHellforgeOffset{-10, -2};
 constexpr std::array<Tile, 3> PortalTriangle(Tile center, const EventPreset* preset = nullptr,
-    const TinyPreset* tiny = nullptr) noexcept {
-    if (tiny && tiny->Compact()) {
-        auto row = tiny->exits;
+    const EncounterPreset* encounter = nullptr) noexcept {
+    if (encounter && encounter->Compact()) {
+        auto row = encounter->exits;
         for (auto& tile : row) tile = {center.x + tile.x, center.y + tile.y};
         return row;
     }

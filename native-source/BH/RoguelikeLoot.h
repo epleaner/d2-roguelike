@@ -422,14 +422,14 @@ enum class RerollEffect : std::uint8_t {
     EquipmentReward, SocketablesReward, UniqueReward, SetReward,
     JewelryReward, CharmsReward
 };
-// S14 Sounds.txt one-shots. Use convert_item, not the cursor-ready cue.
+// S14 Sounds.txt one-shots. Transmutation shares the Armorer's Edict cue.
 constexpr int PortalSound(RerollEffect effect) noexcept {
     switch (effect) {
-    case RerollEffect::Random: return 11;             // cursor_convert_item
     case RerollEffect::BossZone: return 766;          // diablo_yell
     case RerollEffect::MerchantZone: return 221;      // item_gold
     case RerollEffect::ShrineZone: return 2608;       // object_shrine_holy
     case RerollEffect::ChestZone: return 2548;        // object_chest_special
+    case RerollEffect::Random:
     case RerollEffect::EquipmentReward: return 15;    // cursor_repair_item
     case RerollEffect::SocketablesReward: return 2669;// shrine_gemupgrade
     case RerollEffect::UniqueReward: return 240;      // item_rare

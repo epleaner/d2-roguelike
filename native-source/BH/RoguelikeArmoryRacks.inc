@@ -4,12 +4,6 @@ using RoguelikeSummitGeometry::WeaponRack;
 constexpr DWORD ArmoryRackClass(unsigned index) { return WeaponRack(index) ? 106u : 104u; }
 bool IsArmoryRackClass(DWORD id) { return id == 104 || id == 106; }
 
-// Two rows around a clear lane with a seventh actor in the middle.
-RunTile CompactEventOffset(unsigned index, int step) {
-    constexpr RunTile offsets[] = {{-1,-1}, {1,1}, {-1,1}, {1,-1}, {0,-1}, {0,1}, {0,0}};
-    return {step * offsets[index].x, step * offsets[index].y};
-}
-
 // Keep all actors in one rigid shape and preserve the Summit exit triangle.
 template<class Offset>
 bool PlanSummitContainers(Room1* current, UnitAny* player, int level, RunLayout& layout,
@@ -22,7 +16,7 @@ bool PlanSummitContainers(Room1* current, UnitAny* player, int level, RunLayout&
         center = {guard->x, guard->y};
         layout.actors[count] = *guard; // Also certify an approach to the live guard.
     } else if (!RoguelikeSummitGeometry::WorldCenter(area->dwPosX, area->dwPosY,
-            area->dwSizeX, area->dwSizeY, center, zoneSlots[level].preset, zoneSlots[level].tiny)) return false;
+            area->dwSizeX, area->dwSizeY, center, zoneSlots[level].preset, zoneSlots[level].smallPreset)) return false;
     ChoiceFloor floor;
     const RunTile entry{player->pPath->xPos, player->pPath->yPos};
     if (!BuildChoiceFloor(area, entry, floor)) return false;
@@ -58,6 +52,20 @@ bool PlanSummitContainers(Room1* current, UnitAny* player, int level, RunLayout&
             if (!room) return false;
             layout.actors[i] = tile;
             layout.actorRooms[i] = room;
+        }
+        // Clear actor sites alone can straddle walls. Require open floor
+        // throughout the formation, including the interior of each ring.
+        if (zone.smallPreset) {
+            RunTile lo = layout.actors[0], hi = lo;
+            for (unsigned i = 1; i < count; ++i) {
+                const RunTile tile = layout.actors[i];
+                lo.x = (std::min)(lo.x, tile.x); lo.y = (std::min)(lo.y, tile.y);
+                hi.x = (std::max)(hi.x, tile.x); hi.y = (std::max)(hi.y, tile.y);
+            }
+            for (int y = lo.y; y <= hi.y; ++y) for (int x = lo.x; x <= hi.x; ++x) {
+                const auto owner = floor.owners[floor.Index(x, y)];
+                if (!owner || owner == UINT16_MAX) return false;
+            }
         }
         return ChoicePortalsAccessible(floor, entry, layout, visited, queue);
     };

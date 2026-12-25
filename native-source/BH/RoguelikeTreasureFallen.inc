@@ -105,9 +105,6 @@ bool PlanTreasureFallenLayout(Room1* current, UnitAny* player, int level, RunLay
         zone.fallenCount = std::uniform_int_distribution<unsigned>(2, 3)(random);
     }
     if (zone.fallenCount < 2 || zone.fallenCount > 3) return false;
-    if (zone.tiny && zone.tiny->Compact())
-        return PlanSummitContainers(current, player, level, layout,
-            kTreasureSpells.size() + zone.fallenCount, CompactEventOffset);
     // Opposed pairs fire across an open central lane.
     return PlanSummitContainers(current, player, level, layout, kTreasureSpells.size() + zone.fallenCount,
         [](unsigned i, int step) {

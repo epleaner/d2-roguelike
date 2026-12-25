@@ -26,8 +26,8 @@ ItemDisplay[fgi]: %NAME% // Lightning Pierce
 ItemDisplay[fgj]: %NAME% // Cold Pierce
 ItemDisplay[fgk]: %NAME% // Poison Pierce
 
-// Talisman: general portal reroll
-ItemDisplay[rrl]: %NAME% // Talisman of Transmutation
+// Random portal reroll
+ItemDisplay[rrl]: %NAME% // Transmutation Edict
 
 // Edicts: targeted portal rerolls
 ItemDisplay[qbs]: %NAME% // Overlord's Edict (boss)
@@ -35,7 +35,7 @@ ItemDisplay[qmt]: %NAME% // Mercantile Edict (market)
 ItemDisplay[qsh]: %NAME% // Sanctuary Edict (shrine)
 ItemDisplay[qch]: %NAME% // Plunderer's Edict (locked chest)
 ItemDisplay[qeq]: %NAME% // Armorer's Edict (equipment)
-ItemDisplay[qso]: %NAME% // Collector's Edict (socketed gear, gems, runes, jewels)
+ItemDisplay[qso]: %NAME% // Collector's Edict (Socket bases, gems, runes and jewels)
 ItemDisplay[qun]: %NAME% // Relic Hunter's Edict (unique equipment)
 ItemDisplay[qse]: %NAME% // Regalia Edict (set equipment)
 ItemDisplay[qjw]: %NAME% // Jeweler's Edict (rings and amulets)

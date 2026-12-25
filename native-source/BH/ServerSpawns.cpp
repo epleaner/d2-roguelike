@@ -247,7 +247,7 @@ struct ZoneSlot {
     bool legacySummit = false;
     int townAct = 0;
     const RoguelikeSummitGeometry::EventPreset* preset = nullptr;
-    const RoguelikeSummitGeometry::TinyPreset* tiny = nullptr;
+    const RoguelikeSummitGeometry::EncounterPreset* smallPreset = nullptr;
     bool merchantRoleOverride = false;
     std::array<int, 3> merchantRoleClasses{};
     RoguelikeEssences::MarketOffer essenceOffer{};
@@ -2122,12 +2122,12 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
 struct ArenaLayouts {
     std::array<int, 255> ids{};
     std::array<bool, 255> summit{}, fortress{}, eventPreset{};
-    std::array<const RoguelikeSummitGeometry::TinyPreset*, 255> tinyEncounter{};
+    std::array<const RoguelikeSummitGeometry::EncounterPreset*, 255> tinyEncounter{}, smallEncounter{};
     std::array<std::uint64_t, 255> tiles{};
 };
 bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts);
 bool EventMapBound(int level, Pending::ZoneKind kind, bool legacySummit, const Level* live = nullptr,
-    const RoguelikeSummitGeometry::TinyPreset** tiny = nullptr);
+    const RoguelikeSummitGeometry::EncounterPreset** smallPreset = nullptr);
 bool TestEventDestinationAvailable(UnitAny* player, const Pending::Zone& zone);
 bool ParseTestMerchantRoles(const json& args, Pending::ZoneKind kind,
     Pending::Zone& zone, std::string& error);
@@ -4611,6 +4611,9 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
             {"uber_arena", UberArena(cave)},
             {"monster_region_allocated", candidateRegion != nullptr}};
         entry["authored_map_tiles"] = layoutsVerified ? layouts.tiles[cave] : AuthoredMapTiles(*table, cave);
+        entry["small_encounter_map"] = layoutsVerified && layouts.smallEncounter[cave];
+        if (layoutsVerified && layouts.smallEncounter[cave])
+            entry["small_layout"] = layouts.smallEncounter[cave]->path.data();
         entry["tiny_encounter_map"] = layoutsVerified && layouts.tinyEncounter[cave];
         if (layoutsVerified && layouts.tinyEncounter[cave])
             entry["tiny_layout"] = layouts.tinyEncounter[cave]->path.data();
@@ -5644,6 +5647,24 @@ bool ComposeMapContext(const RoguelikeAffixes::Roll& roll,
     sortRecords(context.player.data(), context.players);
     return true;
 }
+struct LiveMapContext {
+    BYTE* bytes;
+    BYTE* monster = bytes + 0x1df8;
+    BYTE* player = bytes + 0x21fa;
+    BYTE* global = bytes + 0x2630;
+    WORD* monsterCount = reinterpret_cast<WORD*>(bytes + 0x21f8);
+    WORD* playerCount = reinterpret_cast<WORD*>(bytes + 0x25fa);
+    WORD* globalCount = reinterpret_cast<WORD*>(bytes + 0x26f0);
+
+    bool OwnedByRun(std::string_view epoch) const {
+        return mapMonsterGame == bytes && mapMonsterEpoch == epoch &&
+            *monsterCount == mapMonsterCount && *playerCount == mapPlayerCount &&
+            *globalCount == mapGlobalCount &&
+            !memcmp(monster, mapMonsterBytes.data(), size_t(mapMonsterCount) * 8) &&
+            !memcmp(player, mapPlayerBytes.data(), size_t(mapPlayerCount) * 8) &&
+            !memcmp(global, mapGlobalBytes.data(), size_t(mapGlobalCount) * 8);
+    }
+};
 // The stock map-world function updates an existing region. Keep all three
 // native game arrays live for its monster and player entry consumers; only
 // replace a context that this run already owns in the same game/epoch.
@@ -5659,20 +5680,11 @@ bool ApplyMapContext(void* game, const std::string& epoch, int area,
     }
     MapContext next{};
     if (!ComposeMapContext(roll, next, error)) return false;
-    BYTE* bytes = static_cast<BYTE*>(game);
-    BYTE* monster = bytes + 0x1df8;
-    BYTE* player = bytes + 0x21fa;
-    BYTE* global = bytes + 0x2630;
-    WORD* monsterCount = reinterpret_cast<WORD*>(bytes + 0x21f8);
-    WORD* playerCount = reinterpret_cast<WORD*>(bytes + 0x25fa);
-    WORD* globalCount = reinterpret_cast<WORD*>(bytes + 0x26f0);
-    const bool owned = mapMonsterGame == game && mapMonsterEpoch == epoch;
-    if ((!owned && (*monsterCount || *playerCount || *globalCount)) ||
-        (owned && (*monsterCount != mapMonsterCount ||
-            *playerCount != mapPlayerCount || *globalCount != mapGlobalCount ||
-            memcmp(monster, mapMonsterBytes.data(), size_t(mapMonsterCount) * 8) ||
-            memcmp(player, mapPlayerBytes.data(), size_t(mapPlayerCount) * 8) ||
-            memcmp(global, mapGlobalBytes.data(), size_t(mapGlobalCount) * 8)))) {
+    const LiveMapContext live{static_cast<BYTE*>(game)};
+    const auto& [bytes, monster, player, global, monsterCount, playerCount, globalCount] = live;
+    if ((mapMonsterGame == game && mapMonsterEpoch == epoch)
+            ? !live.OwnedByRun(epoch)
+            : (*monsterCount || *playerCount || *globalCount)) {
         error = "another PD2 map-affix context owns this game"; return false;
     }
     BYTE* region = *reinterpret_cast<BYTE**>(bytes + 0xf0 + area * 4);
@@ -6574,9 +6586,9 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
         return Failure("wrong source area for cave configuration");
     if (!TargetAvailable(player, zone.level))
         return TargetFailure(player, zone.level, request.id);
-    const RoguelikeSummitGeometry::TinyPreset* tiny = nullptr;
+    const RoguelikeSummitGeometry::EncounterPreset* smallPreset = nullptr;
     if (SummitEvent(zone.kind) &&
-        !ServerSpawns::EventMapBound(zone.level, zone.kind, zone.legacySummit, nullptr, &tiny))
+        !ServerSpawns::EventMapBound(zone.level, zone.kind, zone.legacySummit, nullptr, &smallPreset))
         return Failure("event destination does not match its authenticated preset and dimensions");
     if (UberArena(zone.level) && (!BossZone(zone.kind) ||
         !RoguelikeUber::Destination(zone.level, zone.classId) ||
@@ -6788,7 +6800,7 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
         SetTownRows(town, true);
     }
     slot.preset = preset;
-    slot.tiny = preset ? nullptr : tiny;
+    slot.smallPreset = preset ? nullptr : smallPreset;
     slot.townAct = preset ? replacement.nPal + 1 : 0;
     slot.magicFind = zone.magicFind;
     slot.depth = zone.depth;
@@ -7234,7 +7246,7 @@ bool SummitCenter(Room1* room, int level, RunTile& center) {
     if (!RoguelikeSummitGeometry::Center(
             area->dwPosX, area->dwPosY, area->dwSizeX, area->dwSizeY,
             metadata->dwPosX, metadata->dwPosY,
-            metadata->dwSizeX, metadata->dwSizeY, authored, zoneSlots[level].preset, zoneSlots[level].tiny))
+            metadata->dwSizeX, metadata->dwSizeY, authored, zoneSlots[level].preset, zoneSlots[level].smallPreset))
         return false;
     center = {authored.x, authored.y};
     return true;
@@ -7444,7 +7456,7 @@ void AppendForgeLeaseReleaseError(ZoneSlot& zone, std::string& message) {
     if (!ReleaseSummitRoomLeases(zone, error)) message += "; " + error;
 }
 bool FindSummitLanding(Room1* room, const RunTile& center, RunTile& landing,
-    const RoguelikeSummitGeometry::TinyPreset* tiny = nullptr) {
+    const RoguelikeSummitGeometry::EncounterPreset* smallPreset = nullptr) {
     static constexpr std::array<RunTile, 9> offsets{{
         {0,0}, {0,1}, {1,0}, {-1,0}, {0,-1},
         {1,1}, {-1,1}, {1,-1}, {-1,-1}}};
@@ -7459,8 +7471,8 @@ bool FindSummitLanding(Room1* room, const RunTile& center, RunTile& landing,
     }
     // On recycled floors the center can be walkable but lack a clear 3x3
     // footprint. Stay connected to it and leave room for all three exits.
-    if (!tiny || !RunFloorOpen(room->Coll, center.x, center.y, center)) return false;
-    const auto exits = RoguelikeSummitGeometry::PortalTriangle({center.x, center.y}, nullptr, tiny);
+    if (!smallPreset || !RunFloorOpen(room->Coll, center.x, center.y, center)) return false;
+    const auto exits = RoguelikeSummitGeometry::PortalTriangle({center.x, center.y}, nullptr, smallPreset);
     for (const RunTile step : {RunTile{0,1}, RunTile{-1,0}, RunTile{1,0}, RunTile{0,-1}}) {
         for (int distance = 1; distance <= 4; ++distance) {
             const RunTile tile{center.x + step.x * distance, center.y + step.y * distance};
@@ -7517,7 +7529,7 @@ bool PrepareSummitRooms(Act* act, int level, Level* area, ZoneSlot& zone,
     RoguelikeSummitGeometry::Tile authored{};
     if (!Readable(area, sizeof(Level)) || !ConfiguredEventMapBound(level, area) ||
         !RoguelikeSummitGeometry::WorldCenter(area->dwPosX, area->dwPosY,
-            area->dwSizeX, area->dwSizeY, authored, zone.preset, zone.tiny)) {
+            area->dwSizeX, area->dwSizeY, authored, zone.preset, zone.smallPreset)) {
         error = "authenticated Summit geometry is invalid";
         return false;
     }
@@ -7539,7 +7551,6 @@ bool PrepareSummitRooms(Act* act, int level, Level* area, ZoneSlot& zone,
         }
     }
     for (const auto& tile : RoguelikeSummitGeometry::Triangle(authored)) {
-        if (zone.tiny && zone.tiny->Compact()) break; // Compact actors share the landing room.
         Room1* actorRoom = nullptr;
         if (!AcquireSummitRoom(act, level, area,
                 tile.x / RoguelikeSummitGeometry::kSubtilesPerTile,
@@ -7547,7 +7558,7 @@ bool PrepareSummitRooms(Act* act, int level, Level* area, ZoneSlot& zone,
                 zone, actorRoom, error))
             goto rollback;
     }
-    for (const auto& tile : RoguelikeSummitGeometry::PortalTriangle(authored, zone.preset, zone.tiny)) {
+    for (const auto& tile : RoguelikeSummitGeometry::PortalTriangle(authored, zone.preset, zone.smallPreset)) {
         Room1* portalRoom = nullptr;
         if (!AcquireSummitRoom(act, level, area,
                 tile.x / RoguelikeSummitGeometry::kSubtilesPerTile,
@@ -7555,7 +7566,7 @@ bool PrepareSummitRooms(Act* act, int level, Level* area, ZoneSlot& zone,
                 zone, portalRoom, error))
             goto rollback;
     }
-    if (!FindSummitLanding(centerRoom, center, landing, zone.tiny)) {
+    if (!FindSummitLanding(centerRoom, center, landing, zone.smallPreset)) {
         error = "no safe landing near the authenticated event center";
         goto rollback;
     }
@@ -7586,9 +7597,9 @@ json SummitCenterDiagnostic(Room1* room, int level) {
     detail["one_room_mapping"] = RoguelikeSummitGeometry::Center(
         area->dwPosX, area->dwPosY, area->dwSizeX, area->dwSizeY,
         metadata->dwPosX, metadata->dwPosY,
-        metadata->dwSizeX, metadata->dwSizeY, mapped, zoneSlots[level].preset, zoneSlots[level].tiny);
+        metadata->dwSizeX, metadata->dwSizeY, mapped, zoneSlots[level].preset, zoneSlots[level].smallPreset);
     if (!RoguelikeSummitGeometry::WorldCenter(area->dwPosX, area->dwPosY,
-            area->dwSizeX, area->dwSizeY, mapped, zoneSlots[level].preset, zoneSlots[level].tiny)) return detail;
+            area->dwSizeX, area->dwSizeY, mapped, zoneSlots[level].preset, zoneSlots[level].smallPreset)) return detail;
     const RunTile center{mapped.x, mapped.y};
     detail["authored_center"] = {{"x", center.x}, {"y", center.y}};
     if (!Readable(room->Coll, sizeof(CollMap))) return detail;
@@ -7753,7 +7764,7 @@ bool PlanSummitForgeLayout(Room1* room, UnitAny* player, int level,
     Level* area = room->pRoom2->pLevel;
     RoguelikeSummitGeometry::Tile center{};
     if (!RoguelikeSummitGeometry::WorldCenter(area->dwPosX, area->dwPosY,
-            area->dwSizeX, area->dwSizeY, center, zoneSlots[level].preset, zoneSlots[level].tiny)) return false;
+            area->dwSizeX, area->dwSizeY, center, zoneSlots[level].preset, zoneSlots[level].smallPreset)) return false;
     const RunTile entry{player->pPath->xPos, player->pPath->yPos};
     ChoiceFloor floor;
     if (!BuildChoiceFloor(room->pRoom2->pLevel, entry, floor) ||
@@ -7767,7 +7778,7 @@ bool PlanSummitForgeLayout(Room1* room, UnitAny* player, int level,
     layout.portalRoom = room;
     layout.actorCount = actorCount;
     const auto triangle = actorCount ? RoguelikeSummitGeometry::Triangle(center) :
-        RoguelikeSummitGeometry::PortalTriangle(center, zoneSlots[level].preset, zoneSlots[level].tiny);
+        RoguelikeSummitGeometry::PortalTriangle(center, zoneSlots[level].preset, zoneSlots[level].smallPreset);
     const unsigned count = actorCount ? actorCount : static_cast<unsigned>(triangle.size());
     for (unsigned index = 0; index < count; ++index) {
         const auto ideal = triangle[index];
@@ -7848,8 +7859,7 @@ unsigned PlanClearChoices(Room1* current, UnitAny* player, RunLayout& layout,
         return std::all_of(plan.portals.begin(), plan.portals.end(),
             [&](RunTile tile) { return PortalInView(entry, tile); });
     };
-    // Armory, Treasure and Evil Urns reserve a reachable row beyond the
-    // containers. Never move those exits back beside the player.
+    // Keep the exits certified with the formation, even when one is off screen.
     if (fixedExits && !preferred) return 0;
     if (preferred && (fixedExits || visible(*preferred))) {
         layout = *preferred;
@@ -7981,7 +7991,7 @@ json CreatePortal(void* game, UnitAny* player, const Pending& request) {
 const wchar_t* RewardFocusName(Pending::RewardFocus reward) {
     switch (reward) {
     case Pending::RewardFocus::Equipment: return L"Equipment";
-    case Pending::RewardFocus::Socketables: return L"Socketed gear + gems/runes";
+    case Pending::RewardFocus::Socketables: return L"Socket bases, gems, runes and jewels";
     case Pending::RewardFocus::Unique: return L"Unique gear";
     case Pending::RewardFocus::Set: return L"Set gear";
     case Pending::RewardFocus::Jewelry: return L"Jewelry";
@@ -9450,8 +9460,12 @@ bool PlanNonCombatLayout(UnitAny* player, int level, const ZoneSlot& zone, RunLa
     switch (zone.kind) {
     case Kind::Merchant: return PlanRunLayout(room, player, 4, layout, false);
     case Kind::Shrine:
-        if (zone.tiny && zone.tiny->Compact())
-            return PlanSummitContainers(room, player, level, layout, 7, CompactEventOffset);
+        if (zone.smallPreset)
+            return PlanSummitContainers(room, player, level, layout, 7, [](unsigned i, int step) {
+                if (i < 2) return RunTile{i ? -2 : 2, i ? 2 : -2};
+                const auto tile = RoguelikeSummitGeometry::kContainerRings[4 - step][i - 2];
+                return RunTile{tile.x, tile.y};
+            });
         return PlanSanctuaryLayout(room, player, layout);
     case Kind::Forge:
         // A settled altar restores its award and exits, never the three
@@ -11968,12 +11982,12 @@ bool ReadZoneSnapshot(const json& value, int expectedLevel, int legacyDepth,
     zone.secondOtherShrine = static_cast<BYTE>(secondOtherShrine);
     zone.bossSuperuniqueId = bossId;
     if (ImmediateThreeChoices(zone.kind)) {
-        // Before tiny layouts shipped every one of these saved events used the
-        // full Summit. New records explicitly preserve their layout on resave.
+        // Snapshots predating randomized layouts used fixed event maps.
         const auto saved = value.find("legacy_summit");
         if (saved != value.end() && !saved->is_boolean()) return false;
         zone.legacySummit = saved == value.end() || saved->get<bool>();
-        if (!ServerSpawns::EventMapBound(level, zone.kind, zone.legacySummit)) return false;
+        if ((zone.legacySummit || NeedsExtendedSlot(zone.kind)) &&
+            !ServerSpawns::EventMapBound(level, zone.kind, zone.legacySummit)) return false;
     }
     if (legacyDepth) {
         // An explicit lab balance override never advanced the run by extra floors.
@@ -12236,6 +12250,27 @@ bool ParseRunSnapshot(const json& snapshot, UnitAny* player,
     // steal a valid portal from later in the saved offer list.
     std::optional<ServerSpawns::ArenaLayouts> layouts;
     auto relocate = [&](Pending::Zone& zone) {
+        // A saved Tiny encounter can move only after all the other saved
+        // destinations have been reserved. Preserve the roll, not the old floor.
+        if (ImmediateThreeChoices(zone.kind) && !NeedsExtendedSlot(zone.kind) && !zone.legacySummit) {
+            if (!layouts) {
+                const auto* table = Tables();
+                if (!table || !ServerSpawns::ReadArenaLayouts(*table, layouts.emplace())) {
+                    error = "cannot verify saved encounter layouts"; return false;
+                }
+            }
+            if (layouts->smallEncounter[zone.level]) return true;
+            if (layouts->tinyEncounter[zone.level]) {
+                for (int id = 138; id <= 254; ++id) {
+                    if (!used[id] && layouts->smallEncounter[id] && IsRunArenaLevel(id)) {
+                        zone.level = id;
+                        used[id] = true;
+                        return true;
+                    }
+                }
+            }
+            error = "no compatible Small layout for saved encounter"; return false;
+        }
         if (UberArena(zone.level) ? (BossZone(zone.kind) &&
             RoguelikeUber::Destination(zone.level, zone.classId)) :
             IsRunArenaLevel(zone.level) && (zone.level >= 138 || !NeedsExtendedSlot(zone.kind)))
@@ -14003,6 +14038,7 @@ bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts) {
         layouts.fortress[level] = width == RoguelikeSummitGeometry::kFortressWidth &&
             height == RoguelikeSummitGeometry::kFortressHeight && file == RoguelikeSummitGeometry::kFortressPath;
         layouts.tinyEncounter[level] = RoguelikeSummitGeometry::CompiledTinyEncounterPreset(file, width, height);
+        layouts.smallEncounter[level] = RoguelikeSummitGeometry::CompiledSmallEncounterPreset(file, width, height);
         if (match == files.begin() + count) files[count++] = file;
         ++populated;
     }
@@ -14016,16 +14052,17 @@ bool EventLayoutMatches(const ArenaLayouts& layouts, int level, Pending::ZoneKin
     if (legacySummit && (kind == Pending::ZoneKind::Chest || kind == Pending::ZoneKind::Shrine))
         return level >= 138 && layouts.tiles[level] && layouts.tiles[level] <= 144;
     return ImmediateThreeChoices(kind) &&
-        (legacySummit ? layouts.summit[level] : bool(layouts.tinyEncounter[level]));
+        (legacySummit ? layouts.summit[level] : NeedsExtendedSlot(kind) ?
+            bool(layouts.tinyEncounter[level]) : bool(layouts.smallEncounter[level]));
 }
 bool EventMapBound(int level, Pending::ZoneKind kind, bool legacySummit, const Level* live,
-    const RoguelikeSummitGeometry::TinyPreset** tiny) {
+    const RoguelikeSummitGeometry::EncounterPreset** smallPreset) {
     const sgptDataTable* table = Tables();
     if (!IsRunArenaLevel(level) || !table) return false;
     ArenaLayouts layouts;
     if (!ReadArenaLayouts(*table, layouts) || !EventLayoutMatches(layouts, level, kind, legacySummit))
         return false;
-    if (tiny) *tiny = layouts.tinyEncounter[level];
+    if (smallPreset) *smallPreset = layouts.smallEncounter[level];
     if (!live) return true;
     DWORD width, height;
     return live->dwLevelNo == static_cast<DWORD>(level) && AuthoredMapDimensions(*table, level, width, height) &&
@@ -14057,7 +14094,8 @@ RoguelikeProgression::OfferArenas AvailableOfferArenas(UnitAny* player,
             layouts ? layouts->ids[target] : -1,
             RoguelikePortalLabels::IsNonLargeMap(tiles),
             tiles > 0 && tiles <= 144, layouts && layouts->summit[target],
-            layouts && layouts->tinyEncounter[target], visit, slot.preset}, available);
+            layouts && layouts->tinyEncounter[target], visit, slot.preset,
+            layouts && layouts->smallEncounter[target]}, available);
     }
     pool.Shuffle(random);
     using namespace RoguelikeSummitGeometry;
@@ -14090,7 +14128,7 @@ bool TestEventDestinationAvailable(UnitAny* player, const Pending::Zone& zone) {
 RoguelikeProgression::ArenaUsage ArenaUsageForZone(Pending::ZoneKind kind) {
     using RoguelikeProgression::ArenaUsage;
     if (kind == Pending::ZoneKind::Forge) return ArenaUsage::Summit;
-    if (ImmediateThreeChoices(kind)) return ArenaUsage::TinyEncounter;
+    if (ImmediateThreeChoices(kind) && !NeedsExtendedSlot(kind)) return ArenaUsage::SmallEncounter;
     if (NeedsExtendedSlot(kind)) return ArenaUsage::TinyEvent;
     return ArenaUsage::Combat;
 }
@@ -14239,7 +14277,8 @@ void OfferChoices(void* game, int level, const RunLayout* supplied) {
     const bool threeExits = RequiresThreeExits(zoneSlots[level].kind);
     const auto kind = zoneSlots[level].kind;
     const bool fixedExits = kind == Pending::ZoneKind::Armory || kind == Pending::ZoneKind::Imbue ||
-        kind == Pending::ZoneKind::EvilUrns ||
+        kind == Pending::ZoneKind::EvilUrns || kind == Pending::ZoneKind::Shrine ||
+        kind == Pending::ZoneKind::TreasureFallen ||
         (kind == Pending::ZoneKind::Chest && runEncounters[level] != kEncounterDegraded);
     Room1* current = D2COMMON_GetRoomFromUnit(runPlayer);
     RunLayout planned{}, summitPlan{};
@@ -15515,7 +15554,12 @@ void SettleRunFrame() {
 }
 // Softcore restarts reuse this game and its cached regions; normal exits do not.
 void RestoreDeathRegions(void* game) {
-    if (!game || game != zoneGame || zoneEpoch != runEpoch) return;
+    if (!game || game != zoneGame || zoneEpoch != runEpoch || !Readable(game, 0x26f2)) return;
+    // The game survives death. Retire the three counted lists together before
+    // ResetZoneRows forgets their owner; never clear a changed PD2 context.
+    const LiveMapContext live{static_cast<BYTE*>(game)};
+    if (live.OwnedByRun(runEpoch))
+        *live.monsterCount = *live.playerCount = *live.globalCount = 0;
     auto* regions = reinterpret_cast<BYTE* const*>(static_cast<BYTE*>(game) + 0xF0);
     for (int level = 13; level <= 254; ++level) {
         const auto& slot = zoneSlots[level];
@@ -15528,6 +15572,18 @@ void RestoreDeathRegions(void* game) {
         *reinterpret_cast<int*>(region + 0x2dc) = slot.originalRegionLevel;
         *reinterpret_cast<int*>(region + 0x2e0) = slot.originalRegionBaseLevel;
     }
+}
+void ResetAreaUsage(bool leavingGame) {
+    if (leavingGame) {
+        runAreaUsageGame = nullptr;
+        runAreaUsageEpoch.clear();
+        runUsedAreas.fill(false);
+        return;
+    }
+    // Unloaded rooms can still contain inactive monsters. A death is not
+    // retirement: keep uncleaned arenas unavailable for this game.
+    for (size_t level = 0; level < runUsedAreas.size(); ++level)
+        if (level == 20 || zoneSlots[level].reusable) runUsedAreas[level] = false;
 }
 void RestoreRoguelikeZones(bool saveSnapshot) {
     RoguelikeImbuePanel::Invalidate();
@@ -15600,10 +15656,7 @@ void RestoreRoguelikeZones(bool saveSnapshot) {
     CombatTelemetry::StopRoguelikeKills();
     runStage.store(0, std::memory_order_release);
     runRootLevel = 0;
-    // A new game owns a new physical slot inventory.
-    runAreaUsageGame = nullptr;
-    runAreaUsageEpoch.clear();
-    runUsedAreas.fill(false);
+    ResetAreaUsage(saveSnapshot);
     runBossDamageCount = 0;
     runObservedMissileDamage = 0;
     runOtherAttackerDamage = 0;

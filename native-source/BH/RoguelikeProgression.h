@@ -60,7 +60,7 @@ inline int ReplacementArena(int original, const std::array<bool, 255>& occupied,
     return fallback;
 }
 
-enum class ArenaUsage { Combat, TinyEvent, Summit, SpaciousCombat, TinyEncounter };
+enum class ArenaUsage { Combat, TinyEvent, Summit, SpaciousCombat, SmallEncounter };
 enum class ArenaVisit { Fresh, Retired, Previous };
 
 struct ArenaSlot {
@@ -73,12 +73,13 @@ struct ArenaSlot {
     bool tinyEncounter = false;
     ArenaVisit visit = ArenaVisit::Fresh;
     const RoguelikeSummitGeometry::EventPreset* preset = nullptr;
+    bool smallEncounter = false;
 
     bool Supports(ArenaUsage usage,
         const RoguelikeSummitGeometry::EventPreset* requested = nullptr) const {
         if (preset || requested) return preset == requested;
         if (summit || usage == ArenaUsage::Summit) return summit && usage == ArenaUsage::Summit;
-        if (usage == ArenaUsage::TinyEncounter) return tiny && tinyEncounter;
+        if (usage == ArenaUsage::SmallEncounter) return smallEncounter && nonLarge && !tiny;
         // A preset can replace only an ungenerated extended slot, never a live DS1.
         return usage != ArenaUsage::TinyEvent ||
             (visit == ArenaVisit::Fresh && level >= 138 && tiny);

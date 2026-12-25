@@ -6,7 +6,7 @@ A single-player roguelike for Project Diablo 2. Each map ends with a choice of p
 
 | [Hunt for uniques](#where-to-find-loot) | [Farm runes](#modifiers) |
 | --- | --- |
-| [![Rare portal: monsters deal 21% more physical damage, with a bonus to unique drops](https://abyss.elipleaner.com/gallery/zones/unique-rare.webp)](https://abyss.elipleaner.com/gallery/zones/unique-rare.webp) | [![Socketables portal: monsters deal more cold damage, with an extra rune chance per kill](https://abyss.elipleaner.com/gallery/zones/socketables-magic.webp)](https://abyss.elipleaner.com/gallery/zones/socketables-magic.webp) |
+| [![Rare portal: monsters deal 21% more physical damage, with a bonus to unique drops](https://abyss.elipleaner.com/gallery/zones/unique-rare.webp)](https://abyss.elipleaner.com/gallery/zones/unique-rare.webp) | [![Socket bases, gems, runes and jewels portal](https://abyss.elipleaner.com/gallery/zones/socketables-magic.webp)](https://abyss.elipleaner.com/gallery/zones/socketables-magic.webp) |
 | **[Choose a Tome upgrade](#tome-upgrades)** | **[Use the Hellforge](#optional-encounters)** |
 | [![Increased Attack Speed inscription on the Ancients’ Summit](https://abyss.elipleaner.com/gallery/encounters/summit.webp)](https://abyss.elipleaner.com/gallery/encounters/summit.webp) | [![A sword in the Hellforge before its modifiers are replaced](https://abyss.elipleaner.com/gallery/encounters/imbue-offering.webp)](https://abyss.elipleaner.com/gallery/encounters/imbue-offering.webp) |
 
@@ -106,7 +106,7 @@ Monster zones have at least four enemies at depth 100. The minimum rises by one 
 | Portal | Drops |
 | --- | --- |
 | Equipment | Normal, magic and rare gear. Base rare chance rises from 38% to 60% by depth 46. |
-| Socketables | Socketed bases, runes, gems and jewels. Gems are regular through depth 14. Flawless starts at 15, and all gems here are Perfect from 35. |
+| Socket bases, gems, runes and jewels | Bases with open sockets, gems, runes and jewels. Gems are regular through depth 14. Flawless starts at 15, and all gems here are Perfect from 35. |
 | Unique or Set | Only items of the listed quality. Set portals give missing pieces of a started set double weight and won't repeat a piece until every currently eligible piece of that set has dropped this run. |
 | Jewelry | Rings and amulets |
 | Charm | Charms |
@@ -148,7 +148,7 @@ Every Market vendor pays up to the same amount per item. The limit rises from 5,
 
 **Sanctuary:** Five shrines surround a well: experience, stamina, skill and two random shrines. Shrine buffs keep their remaining time when you take a portal. The chest holds 4–10 rejuvenations, all full from character level 65.
 
-**Treasure:** Each of the five chests drops 1–3 pieces of gear and 1–3 piles of gold, with a separate chance at a Talisman or Edict. The first chest you open also drops 1–2 Worldstone Shards, up to 3 at higher depths. Chests don’t drop runes. Try Socketables or Treasure Fallen instead.
+**Treasure:** Each of the five chests drops 1–3 pieces of gear and 1–3 piles of gold, with a separate chance at an Edict. The first chest you open also drops 1–2 Worldstone Shards, up to 3 at higher depths. Chests don’t drop runes. Try Socketables or Treasure Fallen instead.
 
 **Respec:** Combine one essence from each row in the Horadric Cube to make a Token of Absolution. The final act boss has a 15% chance to drop its essence through depth 99 and 30% at 199. From depth 12, 10% of Markets offer one essence for **1,000,000 gold**, favoring a type you’re missing.
 
@@ -163,7 +163,7 @@ Every Market vendor pays up to the same amount per item. The limit rises from 5,
 
 These portals can appear from depth 5. You can leave any of them right away.
 
-Armory, Evil Urns and Treasure Fallen share all seven tiny layouts with Treasure and Sanctuary: Rogue Tower, Barracks, Catacombs, Maggot Lair, Arcane Sanctuary, Sewers and Durance of Hate.
+Armory, Evil Urns, Treasure Fallen, Treasure and Sanctuary use only Small areas: Courtyard and Djinn. Five chests, urns or shrines form a circle on open ground.
 
 | Encounter | How to get the reward |
 | --- | --- |
@@ -204,7 +204,7 @@ Select the Ancient statues you want to fight, then activate the altar. Each clea
 
 ### Boss drops
 
-The last boss pays out once for the whole fight. Each extra act boss adds two corrupted items, one of which rolls unique. Other items have a base 25% unique chance before Magic Find, falling back to rare if none is eligible. Each room has one base 40% chance at a Talisman of Transmutation.
+The last boss pays out once for the whole fight. Each extra act boss adds two corrupted items, one of which rolls unique. Other items have a base 25% unique chance before Magic Find, falling back to rare if none is eligible. Each room has one base 40% chance at a Transmutation Edict.
 
 The shard counts and bonus drop chances below are base values through depth 99. At 199, shard stacks and bonus chances double, including the unique roll on Lucion’s amulet, Mirrors, Vials and exclusive uniques. Guaranteed items still drop once.
 
@@ -243,36 +243,37 @@ Each effect can be learned once. Its strength depends on your current depth, no 
 | Maximum Life / Maximum Mana (each) | 5% | 15% | 24% |
 | Faster Cast Rate / Increased Attack Speed / Faster Run Walk (each) | 5% | 15% | 24% |
 | Faster Hit Recovery | 8% | 24% | 39% |
-| Physical Damage Reduction | 1% | 3% | 4% |
+| Physical Damage Reduction | 6% | 14% | 20% |
 | Bonus Attack Rating | 10% | 30% | 49% |
-| Life Stolen / Mana Stolen (each) | 1% | 3% | 4% |
+| Life Stolen / Mana Stolen (each) | 6% | 14% | 20% |
 | All Resistances | 10 | 30 | 49 |
 | Life and Mana After Each Kill | 3 / 2 | 7 / 4 | 10 / 5 |
 | All Skills | 1 | 2 | 4 |
-| Enemy Fire, Lightning, Cold or Poison Resistance (each) | −3% | −7% | −10% |
+| Fire, Lightning, Cold or Poison Pierce (each) | +4% | +12% | +19% |
 
-Each element has its own Pierce inscription. All Skills starts at +1 at depth 5, then gains another point at 33, 66 and 99. The pool has 20 effects, but only 13 summit maps are available in one run.
+Each element has its own Pierce inscription. Each grants +1% every five depths starting at depth 5. All Skills starts at +1 and gains +1 every 33 depths. Life Steal, Mana Steal and Physical Damage Reduction each start at +2% and gain +2% every 10 depths. The pool has 20 effects, but only 13 summit maps are available in one run.
 
-[<img src="https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp" alt="Tome of Rememberance with 13 inscriptions at depth 99, including 99% Magic Find and 99% experience" width="380">](https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp)
+[<img src="https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp" alt="Tome of Rememberance with elemental Pierce at depth 99, including 99% Magic Find and 99% experience" width="380">](https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp)
 
 ## Roguelike items
 
-Right-click a **Talisman of Transmutation** (`rrl`) or **Edict**, then click an unopened portal. A Talisman rerolls it at random. An Edict targets a particular destination or reward.
+Right-click an **Edict**, then click an unopened portal. A **Transmutation Edict** rerolls it at random. Other Edicts target a particular destination or reward.
 
 Matching items stack up to 50. You spend one only when the portal changes.
 
-When the portal changes, a Talisman plays the Cube transmute sound. Each Edict has its own sound. Arming the item or choosing an invalid target won’t play it.
+The Transmutation Edict has its own map icon and shares the Armorer’s Edict sound. You’ll hear it only when the portal changes.
 
 If you roll a boss, the other portals disappear. Rerolling that same boss portal gives another boss. The effect ends when you enter: it doesn’t force the next set of exits.
 
 | Item | Code | Rerolls the portal toward |
 | --- | --- | --- |
+| Transmutation Edict | `rrl` | A random reroll |
 | Overlord's Edict | `qbs` | A boss zone |
 | Mercantile Edict | `qmt` | A market |
 | Sanctuary Edict | `qsh` | A shrine zone |
 | Plunderer's Edict | `qch` | An unlocked Treasure zone |
 | Armorer's Edict | `qeq` | Equipment rewards |
-| Collector's Edict | `qso` | Socketed gear, gems, runes, and jewels |
+| Collector's Edict | `qso` | Socket bases, gems, runes and jewels |
 | Relic Hunter's Edict | `qun` | Unique equipment |
 | Regalia Edict | `qse` | Set equipment |
 | Jeweler's Edict | `qjw` | Rings and amulets |
@@ -280,7 +281,7 @@ If you roll a boss, the other portals disappear. Rerolling that same boss portal
 
 ### Gear and display settings
 
-Bonuses marked **based on run depth** appear with the other item properties, below any level requirement. Shops preview the current value. Equip the gear to get the bonus. At depth 3, a ring of Dawn adds 3% Magic Find on top of its other stats. On a crowded Tome, `1% Phys. DR@20` means physical damage reduction starts at depth 20.
+Bonuses marked **based on run depth** appear with the other item properties, below any level requirement. Shops preview the current value. Equip the gear to get the bonus. At depth 3, a ring of Dawn adds 3% Magic Find on top of its other stats. The Tome shows each current bonus alongside its rate of increase.
 
 Press **8** for advanced stats or **Tab** for the automap (default bindings). In PD2 settings, you can show item levels and stat ranges, hide potions, and keep undiscovered or unowned items visible even when your filter would hide them.
 
@@ -288,7 +289,7 @@ Turn on **Always Show Items** for ground labels, **Experience Meter** for XP pro
 
 ### Loot filters
 
-The default filter shows all items. Custom filters may hide Talismans and Edicts because they count as scrolls.
+The default filter shows all items. Custom filters may hide Edicts because they count as scrolls.
 
 To keep all 31 custom items visible under their original names:
 

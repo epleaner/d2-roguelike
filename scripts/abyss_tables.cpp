@@ -19,7 +19,7 @@ const char* label(OfferKind kind) {
     case OfferKind::Chest: return "Treasure";
     case OfferKind::Armory: return "Armory";
     case OfferKind::EvilUrns: return "Evil Urns";
-    case OfferKind::Imbue: return "Imbue";
+    case OfferKind::Imbue: return "Hellforge";
     case OfferKind::Malus: return "Horadric Malus";
     case OfferKind::TreasureFallen: return "Treasure Fallen";
     case OfferKind::Forge: break; // Not an ordinary slot roll.
@@ -73,7 +73,7 @@ void table(const char* title, const char* description,
 void lootTables() {
     using namespace RoguelikeLoot;
     table("Beyond depth 99", "Life and damage relative to depth 99. Odds before Magic Find and portal modifiers. Other loot tables show base values through 99 unless noted.",
-        {"Depth", "Life ×", "Damage ×", "Rare gear %", "Unique clear %", "Boss unique %", "Boss Talisman %", "Chest unique %"}, [](auto row) {
+        {"Depth", "Life ×", "Damage ×", "Rare gear %", "Unique clear %", "Boss unique %", "Boss Transmutation Edict %", "Chest unique %"}, [](auto row) {
         using namespace RoguelikeMonsterScaling;
         for (int d : {99, 100, 120, 149, 199, 299, 500}) {
             row(d, (10000. + LifeBonusBP(d)) / (10000 + LifeBonusBP(99)),
@@ -184,7 +184,7 @@ void lootTables() {
     });
     std::cout << ',';
     table("Bonus scrolls", "One additional roll per opened Treasure chest, or per designated boss kill in a Boss zone. The chest chooses uniformly among ten Edicts when that branch wins.",
-        {"Source", "Talisman %", "Any Edict %", "No scroll %"}, [](auto row) {
+        {"Source", "Transmutation Edict %", "Targeted Edict %", "No scroll %"}, [](auto row) {
         auto chest = [](ChestReroll kind) { return percent([=](auto r) { return ChestRerollForRoll(r) == kind; }); };
         row(std::quoted("Treasure chest"), chest(ChestReroll::Talisman), chest(ChestReroll::Edict), chest(ChestReroll::None));
         auto boss = percent([](auto r) { return BossDropsTalisman(r); });
