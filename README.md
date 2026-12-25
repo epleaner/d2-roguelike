@@ -239,10 +239,10 @@ Each effect can be learned once. Its strength depends on your current depth, no 
 | Inscription | Depth 20 | Depth 60 | Depth 99 |
 | --- | ---: | ---: | ---: |
 | Magic Find / Experience (each) | 20% | 60% | 99% |
-| All Attributes | 3 | 9 | 14 |
+| All Attributes | 8 | 24 | 38 |
 | Maximum Life / Maximum Mana (each) | 5% | 15% | 24% |
 | Faster Cast Rate / Increased Attack Speed / Faster Run Walk (each) | 5% | 15% | 24% |
-| Faster Hit Recovery | 8% | 24% | 39% |
+| Faster Hit Recovery | 10% | 30% | 49% |
 | Physical Damage Reduction | 5% | 13% | 20% |
 | Bonus Attack Rating | 10% | 30% | 49% |
 | Life Stolen / Mana Stolen (each) | 5% | 13% | 20% |
@@ -281,7 +281,7 @@ If you roll a boss, the other portals disappear. Rerolling that same boss portal
 
 ### Gear and display settings
 
-Bonuses marked **based on run depth** appear with the other item properties, below any level requirement. Shops preview the current value. Equip the gear to get the bonus. At depth 3, a ring of Dawn adds 3% Magic Find on top of its other stats. The Tome shows each current bonus alongside its rate of increase.
+Bonuses marked **based on run depth** appear with the other item properties, below any level requirement. Shops preview the current value. Equip the gear to get the bonus. At depth 3, a ring of Dawn adds 3% Magic Find on top of its other stats. The Tome and inscription scrolls show current bonus values. Press **8** to see active bonuses included in Advanced Stats. See the [wiki](https://abyss.elipleaner.com/docs/#tome-of-remembrance) for progression rates.
 
 Press **8** for advanced stats or **Tab** for the automap (default bindings). In PD2 settings, you can show item levels and stat ranges, hide potions, and keep undiscovered or unowned items visible even when your filter would hide them.
 

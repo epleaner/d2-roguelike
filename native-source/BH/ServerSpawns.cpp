@@ -15263,7 +15263,7 @@ bool HasCarriedDepthEffect(Inventory* inventory) {
     }
     return false;
 }
-// The S14 resistance rows have no Send Bits. Reconcile the zone list itself,
+// S14 omits some zone stats from client packets. Reconcile the list itself,
 // not player totals: gear, shrines and skill states must remain additive.
 void SyncClientDepthSheet(UnitAny* player, const DepthSnapshot& snapshot) {
     static UnitAny* owner = nullptr;

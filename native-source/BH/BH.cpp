@@ -9,6 +9,7 @@
 #include "ObservationTelemetry.h"
 #include "CombatTelemetry.h"
 #include "RoguelikeDepthMagic.h"
+#include "RoguelikeProgression.h"
 
 #include <cstring>
 #include <cwchar>
@@ -213,6 +214,16 @@ void AppendDepthAffixes(UnitAny* item, wchar_t* out) {
             RoguelikeDepthMagic::FormatTomeTooltip(out + used, capacity - used,
                 ServerSpawns::TooltipRunDepth(), active);
             return;
+        }
+        if (text && text->szCode[0] == 'f' && text->szCode[1] == 'g') {
+            for (size_t i = 0; i < RoguelikeProgression::forgeEffectCount; ++i) {
+                if (std::memcmp(text->szCode, RoguelikeProgression::forgeTokens[i], 3)) continue;
+                RoguelikeDepthMagic::Inscriptions preview{};
+                preview[i] = true;
+                const size_t used = wcsnlen_s(out, capacity);
+                RoguelikeDepthMagic::FormatInscriptionValues(out + used, capacity - used, ServerSpawns::TooltipRunDepth(), preview);
+                return;
+            }
         }
         if (inCube || !(data->dwFlags & ITEM_IDENTIFIED)) return;
         const bool charm = text && RoguelikeDepthMagic::LegacyCharmCode(text->szCode);

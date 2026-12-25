@@ -12,7 +12,7 @@ struct Effect {
     AffixSide side;
     unsigned affixId;
     unsigned statId;
-    unsigned perDepth;
+    unsigned perInterval;
     unsigned divisor;
     unsigned equipmentSlots;
     const wchar_t* tooltip;
@@ -34,7 +34,7 @@ inline constexpr std::array<Effect, 20> kEffects{{
         L"Magic Find", 1u, 324u},
     {AffixSide::Prefix, 1713, 85, 1, 1, kJewelryAndBoots,
         L"Experience Gained", 2u, 251u},
-    {AffixSide::Suffix, 0, 0, 3, 20, 0,
+    {AffixSide::Suffix, 0, 0, 2, 5, 0,
         L"All Attributes", 2u, 324u, {1, 2, 3}},
     {AffixSide::Suffix, 0, 76, 1, 4, 0,
         L"Maximum Life", 4u, 324u},
@@ -46,7 +46,7 @@ inline constexpr std::array<Effect, 20> kEffects{{
         L"Increased Attack Speed", 4u, 251u},
     {AffixSide::Suffix, 0, 96, 1, 4, 0,
         L"Faster Run/Walk", 1u, 482u},
-    {AffixSide::Suffix, 0, 99, 2, 5, 0,
+    {AffixSide::Suffix, 0, 99, 1, 2, 0,
         L"Faster Hit Recovery", 2u, 482u},
     {AffixSide::Suffix, 0, 36, 1, 5, 0,
         L"Physical Damage Reduced", 4u, 482u, {}, 1},
@@ -166,7 +166,7 @@ constexpr bool CharmCode(const char* code) {
     return TomeCode(code) || LegacyCharmCode(code);
 }
 constexpr bool ValidEffect(const Effect& effect) {
-    if (!effect.perDepth || effect.perDepth > 1024 || effect.base > 1024 ||
+    if (!effect.perInterval || effect.perInterval > 1024 || effect.base > 1024 ||
         !effect.divisor || effect.divisor > 1024 ||
         !effect.extraDivisor || effect.extraDivisor > 1024 ||
         !effect.tooltip || !*effect.tooltip) return false;
@@ -232,7 +232,7 @@ constexpr unsigned Bonus(const Effect& effect, unsigned count, unsigned depth,
     bool extra = false) {
     if (!depth || depth > 99) return 0;
     const unsigned divisor = extra ? effect.extraDivisor : effect.divisor;
-    const unsigned amount = effect.base + effect.perDepth * depth / divisor;
+    const unsigned amount = effect.base + effect.perInterval * (depth / divisor);
     return count * (amount ? amount : 1);
 }
 
@@ -259,9 +259,23 @@ public:
     }
 };
 
-// Publish only the five sheet stats from the server's shared zone list.
-// The client's native state packet may carry some, all, or none of them.
-inline constexpr std::array<unsigned, 5> kSheetStats{39, 41, 43, 45, 127};
+// Mirror every zone contribution, including secondary stats. Native packets
+// can carry any subset, so the client only adds the missing differences.
+inline constexpr auto kSheetStats = [] {
+    constexpr auto count = [] {
+        std::size_t size = kEffects.size();
+        for (const auto& effect : kEffects)
+            for (unsigned stat : effect.extraStats) if (stat) ++size;
+        return size;
+    }();
+    std::array<unsigned, count> stats{};
+    std::size_t i = 0;
+    for (const auto& effect : kEffects) {
+        stats[i++] = effect.statId;
+        for (unsigned stat : effect.extraStats) if (stat) stats[i++] = stat;
+    }
+    return stats;
+}();
 using SheetValues = std::array<int, kSheetStats.size()>;
 struct DepthSnapshot {
     unsigned playerId;
@@ -283,36 +297,17 @@ constexpr DepthValues ScaleBonuses(const DepthCoefficients& counts, unsigned dep
     return target;
 }
 
-// The PD2 property buffer also holds native stats and filter text. Retry
-// the entire list with short labels rather than omit inscriptions.
-inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth,
+// The Tome and individual scrolls show the same current values.
+inline bool FormatInscriptionValues(wchar_t* out, std::size_t capacity, unsigned depth,
     const Inscriptions& active) {
-    struct Label {
-        const wchar_t* rate;
-        const wchar_t* total;
-    };
-    constexpr auto fiveDepths = L"+1%, +1% every 5 depths";
-    static constexpr Label labels[] = {
-        {L"+1% per depth", L"+%u%% Magic Find"},
-        {L"+1% per depth", L"+%u%% XP"},
-        {L"+1 every 6 2/3 depths", L"+%u All Stats"},
-        {L"+1% every 4 depths", L"+%u%% Max Life"},
-        {L"+1% every 4 depths", L"+%u%% Max Mana"},
-        {L"+1% every 4 depths", L"+%u%% FCR"},
-        {L"+1% every 4 depths", L"+%u%% IAS"},
-        {L"+1% every 4 depths", L"+%u%% FRW"},
-        {L"+1% every 2.5 depths", L"+%u%% FHR"},
-        {fiveDepths, L"+%u%% Phys. DR"},
-        {L"+1% every 2 depths", L"+%u%% AR"},
-        {fiveDepths, L"+%u%% Life Steal"},
-        {fiveDepths, L"+%u%% Mana Steal"},
-        {L"+1 every 2 depths", L"+%u All Res"},
-        {L"Life +1, +1 every 10 depths\nMana +1, +1 every 20 depths", L"+%u Life/+%u Mana per Kill"},
-        {L"+1, +1 every 33 depths", L"+%u All Skills"},
-        {fiveDepths, L"+%u%% Fire Pierce"},
-        {fiveDepths, L"+%u%% Lightning Pierce"},
-        {fiveDepths, L"+%u%% Cold Pierce"},
-        {fiveDepths, L"+%u%% Poison Pierce"},
+    static constexpr const wchar_t* labels[] = {
+        L"+%u%% Magic Find", L"+%u%% XP", L"+%u All Stats",
+        L"+%u%% Max Life", L"+%u%% Max Mana", L"+%u%% FCR",
+        L"+%u%% IAS", L"+%u%% FRW", L"+%u%% FHR", L"+%u%% Phys. DR",
+        L"+%u%% AR", L"+%u%% Life Steal", L"+%u%% Mana Steal",
+        L"+%u All Res", L"+%u Life/+%u Mana per Kill", L"+%u All Skills",
+        L"+%u%% Fire Pierce", L"+%u%% Lightning Pierce",
+        L"+%u%% Cold Pierce", L"+%u%% Poison Pierce",
     };
     static_assert(sizeof(labels) / sizeof(labels[0]) == kEffects.size());
     if (!capacity) return false;
@@ -324,39 +319,37 @@ inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth
         std::wmemcpy(out, empty, size);
         return true;
     }
-    for (bool compact : {false, true}) {
-        const wchar_t* heading = compact ? L"Run depth\n" : L"\u00ffc8Based on run depth\u00ffc0\n";
-        std::size_t used = std::wcslen(heading);
-        if (capacity <= used) continue;
-        std::wmemcpy(out, heading, used);
-        std::size_t i = 0;
-        for (; i < active.size(); ++i) {
-            if (!active[i]) continue;
-            const auto& effect = kEffects[i];
-            // Outside a run, preview the starting value without granting it.
-            const auto values = Bonuses(effect, 1, depth ? depth : 1);
-            const int n = std::swprintf(out + used, capacity - used, labels[i].total,
-                static_cast<unsigned>(values[0]), static_cast<unsigned>(values[1]));
-            if (n < 0 || static_cast<std::size_t>(n) + 2 > capacity - used) break;
-            used += n;
-            if (!compact) {
-                const int rate = std::swprintf(out + used, capacity - used, L" (%ls)", labels[i].rate);
-                if (rate < 0 || static_cast<std::size_t>(rate) + 2 > capacity - used) break;
-                used += rate;
-            }
-            if (!depth) {
-                const int suffix = std::swprintf(out + used, capacity - used, L"@1");
-                if (suffix < 0 || static_cast<std::size_t>(suffix) + 2 > capacity - used) break;
-                used += suffix;
-            }
-            out[used++] = L'\n';
+    std::size_t used = 0;
+    for (std::size_t i = 0; i < active.size(); ++i) {
+        if (!active[i]) continue;
+        // Outside a run, preview the starting value without granting it.
+        const auto values = Bonuses(kEffects[i], 1, depth ? depth : 1);
+        const int n = std::swprintf(out + used, capacity - used, labels[i],
+            static_cast<unsigned>(values[0]), static_cast<unsigned>(values[1]));
+        if (n < 0 || static_cast<std::size_t>(n) + 2 > capacity - used) {
+            *out = 0;
+            return false;
         }
-        if (i == active.size()) {
-            out[used] = 0;
-            return true;
-        }
+        used += n;
+        out[used++] = L'\n';
     }
-    *out = 0;
-    return false;
+    out[used] = 0;
+    return true;
+}
+
+inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth,
+    const Inscriptions& active) {
+    if (active == Inscriptions{})
+        return FormatInscriptionValues(out, capacity, depth, active);
+    // The property renderer draws bottom-up. Reset to white before the totals.
+    constexpr wchar_t heading[] = L"\u00ffc8Based on run depth\u00ffc0\n";
+    constexpr std::size_t length = sizeof(heading) / sizeof(wchar_t) - 1;
+    if (capacity <= length ||
+        !FormatInscriptionValues(out + length, capacity - length, depth, active)) {
+        if (capacity) *out = 0;
+        return false;
+    }
+    std::wmemcpy(out, heading, length);
+    return true;
 }
 }
