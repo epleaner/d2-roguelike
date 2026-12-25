@@ -54,7 +54,7 @@ constexpr EventPreset At(EventPreset preset, Tile plaza) noexcept {
 }
 inline constexpr EventPreset kImbueHall = At(kTowns[3], {90, 45});
 
-// These shipped DS1s each have a different footprint. Their centers are in
+// Several shipped DS1s share dimensions but not walkable floor. Centers are in
 // *game subtiles*, chosen on walkable floor with room for the three exits and
 // rigid event shapes. A level of the same size but a different preset is not
 // an encounter map. The live planner still checks room ownership and collision.
@@ -62,27 +62,34 @@ struct TinyPreset {
     std::string_view path;
     int width, height;
     Tile landing;
+    // Narrow rooms put all exits on one edge rather than around the landing.
+    std::array<Tile, 3> exits{};
+    constexpr bool Compact() const noexcept { return exits[0].x != 0; }
 };
-inline constexpr std::array<TinyPreset, 3> kTinyPresets{{
+inline constexpr std::array<TinyPreset, 7> kTinyPresets{{
     {"DATA\\GLOBAL\\TILES\\Act1\\Barracks\\RogC-barracks.ds1", 10, 14, {18, 42}},
     {"DATA\\GLOBAL\\TILES\\Act1\\Catacomb\\RogC-catacomb.ds1", 12, 12, {35, 30}},
     {"DATA\\GLOBAL\\TILES\\Act2\\Maggot\\RogC-queen.ds1", 10, 10, {20, 25}},
+    {"DATA\\GLOBAL\\TILES\\Act3\\Travincal\\RogC-durance.ds1", 12, 12, {30, 25}},
+    {"DATA\\GLOBAL\\TILES\\Act1\\Outdoors\\RogueTower13.ds1", 8, 8, {10, 7},
+        {{{-7,-5}, {-1,-5}, {5,-5}}}},
+    {"DATA\\GLOBAL\\TILES\\Act3\\Sewer\\RogC-sewerchest.ds1", 12, 12, {11, 18},
+        {{{-1,4}, {-1,9}, {-1,14}}}},
+    {"DATA\\GLOBAL\\TILES\\Act2\\Arcane\\RogC-summoner.ds1", 12, 12, {32, 9},
+        {{{4,3}, {4,8}, {4,13}}}},
 }};
-constexpr const TinyPreset* TinyPresetForSize(int width, int height) noexcept {
+constexpr const TinyPreset* CompiledTinyEncounterPreset(std::string_view file, int width, int height) noexcept {
     for (const auto& preset : kTinyPresets)
-        if (width == preset.width && height == preset.height) return &preset;
+        if (width == preset.width && height == preset.height && file == preset.path) return &preset;
     return nullptr;
-}
-constexpr bool CompiledTinyEncounterPreset(std::string_view file, int width, int height) noexcept {
-    const auto* preset = TinyPresetForSize(width, height);
-    return preset && file == preset->path;
 }
 
 constexpr bool Same(Tile a, Tile b) noexcept {
     return a.x == b.x && a.y == b.y;
 }
 constexpr bool WorldCenter(int levelX, int levelY, int levelWidth,
-    int levelHeight, Tile& center, const EventPreset* event = nullptr) noexcept {
+    int levelHeight, Tile& center, const EventPreset* event = nullptr,
+    const TinyPreset* tiny = nullptr) noexcept {
     if (levelX < 0 || levelY < 0) return false;
     Tile offset{kCircleX, kCircleY};
     if (event) {
@@ -92,9 +99,8 @@ constexpr bool WorldCenter(int levelX, int levelY, int levelWidth,
         // The open hall between the two eastern stairheads.
         offset = {90, 45};
     } else if (levelWidth != kWidthTiles || levelHeight != kHeightTiles) {
-        const auto* preset = TinyPresetForSize(levelWidth, levelHeight);
-        if (!preset) return false;
-        offset = preset->landing;
+        if (!tiny || tiny->width != levelWidth || tiny->height != levelHeight) return false;
+        offset = tiny->landing;
     }
     const int64_t x = int64_t(levelX) * kSubtilesPerTile + offset.x;
     const int64_t y = int64_t(levelY) * kSubtilesPerTile + offset.y;
@@ -104,9 +110,9 @@ constexpr bool WorldCenter(int levelX, int levelY, int levelWidth,
 }
 constexpr bool Center(int levelX, int levelY, int levelWidth, int levelHeight,
     int roomX, int roomY, int roomWidth, int roomHeight, Tile& center,
-    const EventPreset* event = nullptr) noexcept {
+    const EventPreset* event = nullptr, const TinyPreset* tiny = nullptr) noexcept {
     Tile mapped{};
-    if (!WorldCenter(levelX, levelY, levelWidth, levelHeight, mapped, event) ||
+    if (!WorldCenter(levelX, levelY, levelWidth, levelHeight, mapped, event, tiny) ||
         roomWidth <= 0 || roomHeight <= 0 ||
         roomX < levelX || roomY < levelY ||
         int64_t(roomX) + roomWidth > int64_t(levelX) + levelWidth ||
@@ -140,18 +146,26 @@ constexpr Tile ArmoryRackOffset(unsigned index, int step, bool compact = false) 
 // Clockwise from twelve o'clock. A subtile projects to (2*(x-y), x+y),
 // so a regular pentagon on screen needs asymmetric world offsets.
 using ContainerRing = std::array<Tile, 5>;
-inline constexpr std::array<ContainerRing, 2> kContainerRings{{
+inline constexpr std::array<ContainerRing, 3> kContainerRings{{
     {{{-8,-8}, {2,-6}, {9,4}, {4,9}, {-6,2}}},
     {{{-6,-6}, {1,-5}, {7,3}, {3,7}, {-5,1}}},
+    {{{-5,-5}, {0,-5}, {5,2}, {2,5}, {-5,0}}},
 }};
-constexpr std::array<Tile, 3> PortalTriangle(Tile center, const EventPreset* preset = nullptr) noexcept {
+constexpr Tile kHellforgeOffset{-10, -2};
+constexpr std::array<Tile, 3> PortalTriangle(Tile center, const EventPreset* preset = nullptr,
+    const TinyPreset* tiny = nullptr) noexcept {
+    if (tiny && tiny->Compact()) {
+        auto row = tiny->exits;
+        for (auto& tile : row) tile = {center.x + tile.x, center.y + tile.y};
+        return row;
+    }
     // Keep exits left of the palace arcade or above the Imbue forge.
     if (preset == &kPalace)
         return {{{center.x - 16, center.y + 12}, {center.x - 12, center.y + 10},
                  {center.x - 8, center.y + 8}}};
     if (preset == &kImbueHall)
-        return {{{center.x - 14, center.y - 6}, {center.x - 10, center.y - 10},
-                 {center.x - 6, center.y - 14}}};
+        return {{{center.x - 4, center.y - 16}, {center.x, center.y - 20},
+                 {center.x + 4, center.y - 24}}};
     auto vertices = Triangle(center);
     for (auto& tile : vertices)
         tile = {center.x - (tile.x - center.x), center.y - (tile.y - center.y)};

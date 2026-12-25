@@ -61,7 +61,7 @@ bool Offer(Click click) {
         if (panel.held.id == noItem && panel.slot.id == noItem) return false;
         std::swap(panel.held, panel.slot);
         Note(panel.held.id != noItem ? "Place the item in the slot." :
-            "Imbue replaces all previous properties.");
+            "The Hellforge replaces all previous properties.");
         return true;
     }
     if (click.button == Button::Pick && panel.held.id != noItem) {
@@ -78,7 +78,7 @@ bool Offer(Click click) {
     Slot& target = click.button == Button::Pick ? panel.held : panel.slot;
     target = {click.id, item->pItemPath->dwPosX, item->pItemPath->dwPosY};
     Note(click.button == Button::Pick ? "Place the item in the slot." :
-        "Imbue replaces all previous properties.");
+        "The Hellforge replaces all previous properties.");
     return true;
 }
 
@@ -233,7 +233,7 @@ void Open(DWORD player, DWORD altar, DWORD token) {
     if (!token || (panel.active && panel.token == token)) return;
     panel = {};
     panel.active = true; panel.player = player; panel.altar = altar; panel.token = token;
-    Note("Place an item in the Imbue Altar.");
+    Note("Place an item in the Hellforge.");
     needsFrame.store(true, std::memory_order_release);
 }
 bool ConsumeSubmission(DWORD token, DWORD altar, DWORD item, DWORD x, DWORD y) {

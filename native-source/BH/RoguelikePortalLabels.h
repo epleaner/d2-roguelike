@@ -302,7 +302,7 @@ inline bool Format(const Request& request, wchar_t* output,
     case Kind::TreasureFallen:
         return AppendColoredLabel(output, capacity, length, L'8', L"Treasure Fallen") || fail();
     case Kind::Imbue:
-        return AppendColoredLabel(output, capacity, length, L'9', L"Imbue") || fail();
+        return AppendColoredLabel(output, capacity, length, L'9', L"Hellforge") || fail();
     case Kind::Armory:
         return AppendColoredLabel(output, capacity, length, L'9', L"Armory") || fail();
     case Kind::EvilUrns:

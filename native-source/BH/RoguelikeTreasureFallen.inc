@@ -105,8 +105,10 @@ bool PlanTreasureFallenLayout(Room1* current, UnitAny* player, int level, RunLay
         zone.fallenCount = std::uniform_int_distribution<unsigned>(2, 3)(random);
     }
     if (zone.fallenCount < 2 || zone.fallenCount > 3) return false;
-    // Opposed pairs fire across an open central lane. Even in the compact
-    // shape the three-subtile towers have three clear subtiles between them.
+    if (zone.tiny && zone.tiny->Compact())
+        return PlanSummitContainers(current, player, level, layout,
+            kTreasureSpells.size() + zone.fallenCount, CompactEventOffset);
+    // Opposed pairs fire across an open central lane.
     return PlanSummitContainers(current, player, level, layout, kTreasureSpells.size() + zone.fallenCount,
         [](unsigned i, int step) {
             const int offsets[][2] = {{-2,-1}, {2,1}, {-2,1}, {2,-1}, {0,-1}, {0,1}, {0,0}};

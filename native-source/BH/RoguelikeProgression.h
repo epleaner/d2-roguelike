@@ -106,7 +106,9 @@ public:
         for (std::size_t i = 0; i < count_; ++i) {
             auto& slot = slots_[i];
             if (slot.preset == &preset) return;
-            if (!host && slot.tinyEncounter == rigid && slot.Supports(ArenaUsage::TinyEvent))
+            if (!slot.Supports(ArenaUsage::TinyEvent) || (rigid && !slot.tinyEncounter)) continue;
+            // Prefer less versatile hosts for Markets, but all tiny maps can host one.
+            if (!host || (!rigid && host->tinyEncounter && !slot.tinyEncounter))
                 host = &slot;
         }
         if (host) host->preset = &preset;

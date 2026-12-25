@@ -15,7 +15,7 @@ json CreateImbueEvent(void* game, UnitAny* player, int level, ZoneSlot& zone,
     name.playerId = player->dwUnitId;
     name.source = level;
     name.epoch = runEpoch;
-    wcscpy_s(name.text, L"Imbue Altar");
+    wcscpy_s(name.text, L"Hellforge");
     std::lock_guard<std::mutex> lock(mutex);
     choiceNames[zone.imbueAltarIds[0]] = std::move(name);
     return event;

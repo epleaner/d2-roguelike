@@ -7,8 +7,8 @@ A single-player roguelike for Project Diablo 2. Each map ends with a choice of p
 | [Hunt for uniques](#where-to-find-loot) | [Farm runes](#modifiers) |
 | --- | --- |
 | [![Rare portal: monsters deal 21% more physical damage, with a bonus to unique drops](https://abyss.elipleaner.com/gallery/zones/unique-rare.webp)](https://abyss.elipleaner.com/gallery/zones/unique-rare.webp) | [![Socketables portal: monsters deal more cold damage, with an extra rune chance per kill](https://abyss.elipleaner.com/gallery/zones/socketables-magic.webp)](https://abyss.elipleaner.com/gallery/zones/socketables-magic.webp) |
-| **[Choose a Tome upgrade](#tome-upgrades)** | **[Imbue an item](#optional-encounters)** |
-| [![Increased Attack Speed inscription on the Ancients’ Summit](https://abyss.elipleaner.com/gallery/encounters/summit.webp)](https://abyss.elipleaner.com/gallery/encounters/summit.webp) | [![A sword in the Imbue Altar before its modifiers are replaced](https://abyss.elipleaner.com/gallery/encounters/imbue-offering.webp)](https://abyss.elipleaner.com/gallery/encounters/imbue-offering.webp) |
+| **[Choose a Tome upgrade](#tome-upgrades)** | **[Use the Hellforge](#optional-encounters)** |
+| [![Increased Attack Speed inscription on the Ancients’ Summit](https://abyss.elipleaner.com/gallery/encounters/summit.webp)](https://abyss.elipleaner.com/gallery/encounters/summit.webp) | [![A sword in the Hellforge before its modifiers are replaced](https://abyss.elipleaner.com/gallery/encounters/imbue-offering.webp)](https://abyss.elipleaner.com/gallery/encounters/imbue-offering.webp) |
 
 [More screenshots](https://abyss.elipleaner.com/gallery/) · [Join the Discord](https://discord.gg/esbR8chxTN) for release announcements, bug reports, and feature requests.
 
@@ -163,13 +163,15 @@ Every Market vendor pays up to the same amount per item. The limit rises from 5,
 
 These portals can appear from depth 5. You can leave any of them right away.
 
+Armory, Evil Urns and Treasure Fallen share all seven tiny layouts with Treasure and Sanctuary: Rogue Tower, Barracks, Catacombs, Maggot Lair, Arcane Sanctuary, Sewers and Durance of Hate.
+
 | Encounter | How to get the reward |
 | --- | --- |
 | Armory | Three weapon racks and three armor stands each drop two identified rares. Each rack has a 75% chance to favor an eligible class-specific base on the first drop. Neither item can be locked to another class. Each affix rolls the best value in its tier. From depth 50, bases are exceptional or elite. At 70 each item gets six affixes, at 90 only elite bases drop, at 110 at least two affixes are top tier, and at 130 every item is corrupted. |
 | Evil Urns | Each of the five urns releases six champions or a unique with five minions, with equal odds. Gear and potion tiers scale with depth. Kill the whole pack for a Craft Infusion. You can open several urns at once. |
 | Horadric Malus | Kill The Smith in the Barracks, then click his stand for 3–5 Puzzlepieces. Each can become a Puzzlebox: 0% at depth 5, 50% at 52 and 100% from 99. By depth 199 you get five boxes. |
 | Treasure Fallen | Chase two or three runners past the towers. Each drops one item at half life and three on death. A one-shot drops all four. Look for runes, jewels, Puzzlepieces, Demonic Cubes and Craft Infusions. |
-| Imbue | Use the Hellforge in the Pandemonium Fortress to turn one item into a rare with a random corruption. |
+| Hellforge | Use the forge beside the pillars in the Pandemonium Fortress to turn one item into a rare with a random corruption. |
 
 **Imbuing replaces every modifier**, including unique, set, crafted and corruption bonuses. The item keeps its base, ethereal status and original item level. The new affixes roll like Armory rares. You can’t imbue runewords, quest items or items with filled sockets.
 

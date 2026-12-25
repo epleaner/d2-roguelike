@@ -4,6 +4,12 @@ using RoguelikeSummitGeometry::WeaponRack;
 constexpr DWORD ArmoryRackClass(unsigned index) { return WeaponRack(index) ? 106u : 104u; }
 bool IsArmoryRackClass(DWORD id) { return id == 104 || id == 106; }
 
+// Two rows around a clear lane with a seventh actor in the middle.
+RunTile CompactEventOffset(unsigned index, int step) {
+    constexpr RunTile offsets[] = {{-1,-1}, {1,1}, {-1,1}, {1,-1}, {0,-1}, {0,1}, {0,0}};
+    return {step * offsets[index].x, step * offsets[index].y};
+}
+
 // Keep all actors in one rigid shape and preserve the Summit exit triangle.
 template<class Offset>
 bool PlanSummitContainers(Room1* current, UnitAny* player, int level, RunLayout& layout,
@@ -16,7 +22,7 @@ bool PlanSummitContainers(Room1* current, UnitAny* player, int level, RunLayout&
         center = {guard->x, guard->y};
         layout.actors[count] = *guard; // Also certify an approach to the live guard.
     } else if (!RoguelikeSummitGeometry::WorldCenter(area->dwPosX, area->dwPosY,
-            area->dwSizeX, area->dwSizeY, center, zoneSlots[level].preset)) return false;
+            area->dwSizeX, area->dwSizeY, center, zoneSlots[level].preset, zoneSlots[level].tiny)) return false;
     ChoiceFloor floor;
     const RunTile entry{player->pPath->xPos, player->pPath->yPos};
     if (!BuildChoiceFloor(area, entry, floor)) return false;
@@ -59,7 +65,8 @@ bool PlanSummitContainers(Room1* current, UnitAny* player, int level, RunLayout&
     // actual footprint off Room1 seams; never scatter actors to make them fit.
     // The wide ring reaches behind the palace's foreground wall.
     const int maxStep = zone.preset == &RoguelikeSummitGeometry::kPalace ? 3 : 4;
-    for (int step = maxStep; step >= 3; --step) {
+    const bool ring = count == RoguelikeSummitGeometry::ContainerRing{}.size() && !guard;
+    for (int step = maxStep; step >= (ring ? 2 : 3); --step) {
         for (int radius = guard ? 3 : 0; radius <= (guard ? 6 : 12); ++radius) {
             for (int dy = -radius; dy <= radius; ++dy) {
                 for (int dx = -radius; dx <= radius; ++dx) {

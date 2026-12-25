@@ -247,6 +247,7 @@ struct ZoneSlot {
     bool legacySummit = false;
     int townAct = 0;
     const RoguelikeSummitGeometry::EventPreset* preset = nullptr;
+    const RoguelikeSummitGeometry::TinyPreset* tiny = nullptr;
     bool merchantRoleOverride = false;
     std::array<int, 3> merchantRoleClasses{};
     RoguelikeEssences::MarketOffer essenceOffer{};
@@ -2120,11 +2121,13 @@ bool RerollOfferedChoice(void* game, UnitAny* player,
     const std::shared_ptr<Pending>& choice, DWORD objectId, const ArmedReroll& armed);
 struct ArenaLayouts {
     std::array<int, 255> ids{};
-    std::array<bool, 255> summit{}, tinyEncounter{}, fortress{}, eventPreset{};
+    std::array<bool, 255> summit{}, fortress{}, eventPreset{};
+    std::array<const RoguelikeSummitGeometry::TinyPreset*, 255> tinyEncounter{};
     std::array<std::uint64_t, 255> tiles{};
 };
 bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts);
-bool EventMapBound(int level, Pending::ZoneKind kind, bool legacySummit, const Level* live = nullptr);
+bool EventMapBound(int level, Pending::ZoneKind kind, bool legacySummit, const Level* live = nullptr,
+    const RoguelikeSummitGeometry::TinyPreset** tiny = nullptr);
 bool TestEventDestinationAvailable(UnitAny* player, const Pending::Zone& zone);
 bool ParseTestMerchantRoles(const json& args, Pending::ZoneKind kind,
     Pending::Zone& zone, std::string& error);
@@ -4609,6 +4612,8 @@ json InspectLevels(void* game, UnitAny* player, const Pending& request) {
             {"monster_region_allocated", candidateRegion != nullptr}};
         entry["authored_map_tiles"] = layoutsVerified ? layouts.tiles[cave] : AuthoredMapTiles(*table, cave);
         entry["tiny_encounter_map"] = layoutsVerified && layouts.tinyEncounter[cave];
+        if (layoutsVerified && layouts.tinyEncounter[cave])
+            entry["tiny_layout"] = layouts.tinyEncounter[cave]->path.data();
         if (layoutsVerified && layouts.fortress[cave]) entry["fortress_map"] = true;
         if (rolled && layoutsVerified && layouts.eventPreset[cave])
             entry["event_map"] = zoneSlots[cave].preset->path.data();
@@ -5175,7 +5180,7 @@ struct TownBinding {
 std::vector<TownBinding> townBindings;
 bool NeedsExtendedSlot(Pending::ZoneKind kind) {
     using Kind = Pending::ZoneKind;
-    return kind == Kind::Merchant;
+    return kind == Kind::Merchant || kind == Kind::Imbue || kind == Kind::Malus;
 }
 const RoguelikeSummitGeometry::EventPreset* EventMap(const Pending::Zone& zone) {
     using namespace RoguelikeSummitGeometry;
@@ -6569,8 +6574,9 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
         return Failure("wrong source area for cave configuration");
     if (!TargetAvailable(player, zone.level))
         return TargetFailure(player, zone.level, request.id);
+    const RoguelikeSummitGeometry::TinyPreset* tiny = nullptr;
     if (SummitEvent(zone.kind) &&
-        !ServerSpawns::EventMapBound(zone.level, zone.kind, zone.legacySummit))
+        !ServerSpawns::EventMapBound(zone.level, zone.kind, zone.legacySummit, nullptr, &tiny))
         return Failure("event destination does not match its authenticated preset and dimensions");
     if (UberArena(zone.level) && (!BossZone(zone.kind) ||
         !RoguelikeUber::Destination(zone.level, zone.classId) ||
@@ -6782,6 +6788,7 @@ json ConfigureZone(void* game, UnitAny* player, const Pending& request,
         SetTownRows(town, true);
     }
     slot.preset = preset;
+    slot.tiny = preset ? nullptr : tiny;
     slot.townAct = preset ? replacement.nPal + 1 : 0;
     slot.magicFind = zone.magicFind;
     slot.depth = zone.depth;
@@ -7227,7 +7234,7 @@ bool SummitCenter(Room1* room, int level, RunTile& center) {
     if (!RoguelikeSummitGeometry::Center(
             area->dwPosX, area->dwPosY, area->dwSizeX, area->dwSizeY,
             metadata->dwPosX, metadata->dwPosY,
-            metadata->dwSizeX, metadata->dwSizeY, authored, zoneSlots[level].preset))
+            metadata->dwSizeX, metadata->dwSizeY, authored, zoneSlots[level].preset, zoneSlots[level].tiny))
         return false;
     center = {authored.x, authored.y};
     return true;
@@ -7436,7 +7443,8 @@ void AppendForgeLeaseReleaseError(ZoneSlot& zone, std::string& message) {
     std::string error;
     if (!ReleaseSummitRoomLeases(zone, error)) message += "; " + error;
 }
-bool FindSummitLanding(Room1* room, const RunTile& center, RunTile& landing) {
+bool FindSummitLanding(Room1* room, const RunTile& center, RunTile& landing,
+    const RoguelikeSummitGeometry::TinyPreset* tiny = nullptr) {
     static constexpr std::array<RunTile, 9> offsets{{
         {0,0}, {0,1}, {1,0}, {-1,0}, {0,-1},
         {1,1}, {-1,1}, {1,-1}, {-1,-1}}};
@@ -7446,6 +7454,22 @@ bool FindSummitLanding(Room1* room, const RunTile& center, RunTile& landing) {
         const RunTile candidate{center.x + offset.x, center.y + offset.y};
         if (RunTileFree(room, room->Coll, candidate.x, candidate.y)) {
             landing = candidate;
+            return true;
+        }
+    }
+    // On recycled floors the center can be walkable but lack a clear 3x3
+    // footprint. Stay connected to it and leave room for all three exits.
+    if (!tiny || !RunFloorOpen(room->Coll, center.x, center.y, center)) return false;
+    const auto exits = RoguelikeSummitGeometry::PortalTriangle({center.x, center.y}, nullptr, tiny);
+    for (const RunTile step : {RunTile{0,1}, RunTile{-1,0}, RunTile{1,0}, RunTile{0,-1}}) {
+        for (int distance = 1; distance <= 4; ++distance) {
+            const RunTile tile{center.x + step.x * distance, center.y + step.y * distance};
+            if (!RunFloorOpen(room->Coll, tile.x, tile.y, center)) break;
+            if (distance == 1 || !RunTileFree(room, room->Coll, tile.x, tile.y)) continue;
+            if (std::any_of(exits.begin(), exits.end(), [&](const auto& exit) {
+                    return RunTileDistance(tile, {exit.x, exit.y}) < 3;
+                })) continue;
+            landing = tile;
             return true;
         }
     }
@@ -7493,7 +7517,7 @@ bool PrepareSummitRooms(Act* act, int level, Level* area, ZoneSlot& zone,
     RoguelikeSummitGeometry::Tile authored{};
     if (!Readable(area, sizeof(Level)) || !ConfiguredEventMapBound(level, area) ||
         !RoguelikeSummitGeometry::WorldCenter(area->dwPosX, area->dwPosY,
-            area->dwSizeX, area->dwSizeY, authored, zone.preset)) {
+            area->dwSizeX, area->dwSizeY, authored, zone.preset, zone.tiny)) {
         error = "authenticated Summit geometry is invalid";
         return false;
     }
@@ -7515,6 +7539,7 @@ bool PrepareSummitRooms(Act* act, int level, Level* area, ZoneSlot& zone,
         }
     }
     for (const auto& tile : RoguelikeSummitGeometry::Triangle(authored)) {
+        if (zone.tiny && zone.tiny->Compact()) break; // Compact actors share the landing room.
         Room1* actorRoom = nullptr;
         if (!AcquireSummitRoom(act, level, area,
                 tile.x / RoguelikeSummitGeometry::kSubtilesPerTile,
@@ -7522,7 +7547,7 @@ bool PrepareSummitRooms(Act* act, int level, Level* area, ZoneSlot& zone,
                 zone, actorRoom, error))
             goto rollback;
     }
-    for (const auto& tile : RoguelikeSummitGeometry::PortalTriangle(authored, zone.preset)) {
+    for (const auto& tile : RoguelikeSummitGeometry::PortalTriangle(authored, zone.preset, zone.tiny)) {
         Room1* portalRoom = nullptr;
         if (!AcquireSummitRoom(act, level, area,
                 tile.x / RoguelikeSummitGeometry::kSubtilesPerTile,
@@ -7530,8 +7555,8 @@ bool PrepareSummitRooms(Act* act, int level, Level* area, ZoneSlot& zone,
                 zone, portalRoom, error))
             goto rollback;
     }
-    if (!FindSummitLanding(centerRoom, center, landing)) {
-        error = "authenticated Summit center has no safe landing within one subtile";
+    if (!FindSummitLanding(centerRoom, center, landing, zone.tiny)) {
+        error = "no safe landing near the authenticated event center";
         goto rollback;
     }
     return true;
@@ -7561,9 +7586,9 @@ json SummitCenterDiagnostic(Room1* room, int level) {
     detail["one_room_mapping"] = RoguelikeSummitGeometry::Center(
         area->dwPosX, area->dwPosY, area->dwSizeX, area->dwSizeY,
         metadata->dwPosX, metadata->dwPosY,
-        metadata->dwSizeX, metadata->dwSizeY, mapped, zoneSlots[level].preset);
+        metadata->dwSizeX, metadata->dwSizeY, mapped, zoneSlots[level].preset, zoneSlots[level].tiny);
     if (!RoguelikeSummitGeometry::WorldCenter(area->dwPosX, area->dwPosY,
-            area->dwSizeX, area->dwSizeY, mapped, zoneSlots[level].preset)) return detail;
+            area->dwSizeX, area->dwSizeY, mapped, zoneSlots[level].preset, zoneSlots[level].tiny)) return detail;
     const RunTile center{mapped.x, mapped.y};
     detail["authored_center"] = {{"x", center.x}, {"y", center.y}};
     if (!Readable(room->Coll, sizeof(CollMap))) return detail;
@@ -7728,7 +7753,7 @@ bool PlanSummitForgeLayout(Room1* room, UnitAny* player, int level,
     Level* area = room->pRoom2->pLevel;
     RoguelikeSummitGeometry::Tile center{};
     if (!RoguelikeSummitGeometry::WorldCenter(area->dwPosX, area->dwPosY,
-            area->dwSizeX, area->dwSizeY, center, zoneSlots[level].preset)) return false;
+            area->dwSizeX, area->dwSizeY, center, zoneSlots[level].preset, zoneSlots[level].tiny)) return false;
     const RunTile entry{player->pPath->xPos, player->pPath->yPos};
     ChoiceFloor floor;
     if (!BuildChoiceFloor(room->pRoom2->pLevel, entry, floor) ||
@@ -7742,7 +7767,7 @@ bool PlanSummitForgeLayout(Room1* room, UnitAny* player, int level,
     layout.portalRoom = room;
     layout.actorCount = actorCount;
     const auto triangle = actorCount ? RoguelikeSummitGeometry::Triangle(center) :
-        RoguelikeSummitGeometry::PortalTriangle(center, zoneSlots[level].preset);
+        RoguelikeSummitGeometry::PortalTriangle(center, zoneSlots[level].preset, zoneSlots[level].tiny);
     const unsigned count = actorCount ? actorCount : static_cast<unsigned>(triangle.size());
     for (unsigned index = 0; index < count; ++index) {
         const auto ideal = triangle[index];
@@ -9424,7 +9449,10 @@ bool PlanNonCombatLayout(UnitAny* player, int level, const ZoneSlot& zone, RunLa
     using Kind = Pending::ZoneKind;
     switch (zone.kind) {
     case Kind::Merchant: return PlanRunLayout(room, player, 4, layout, false);
-    case Kind::Shrine: return PlanSanctuaryLayout(room, player, layout);
+    case Kind::Shrine:
+        if (zone.tiny && zone.tiny->Compact())
+            return PlanSummitContainers(room, player, level, layout, 7, CompactEventOffset);
+        return PlanSanctuaryLayout(room, player, layout);
     case Kind::Forge:
         // A settled altar restores its award and exits, never the three
         // lecterns. Their exact tiles can be occupied on the next visit.
@@ -9439,13 +9467,16 @@ bool PlanNonCombatLayout(UnitAny* player, int level, const ZoneSlot& zone, RunLa
         return PlanSummitContainers(room, player, level, layout, RoguelikeSummitGeometry::ContainerRing{}.size(),
             [](unsigned i, int step) {
                 const auto& rings = RoguelikeSummitGeometry::kContainerRings;
-                const auto offset = (step == 4 ? rings.front() : rings.back())[i];
+                const auto offset = rings[4 - step][i];
                 return RunTile{offset.x, offset.y};
             });
     case Kind::Malus: return true; // CreateMalusEvent plans around the Smith's native AutoPos landing.
     case Kind::TreasureFallen: return PlanTreasureFallenLayout(room, player, level, layout);
     case Kind::Imbue: return PlanSummitContainers(room, player, level, layout, 1,
-        [](unsigned, int) { return RunTile{}; });
+        [](unsigned, int) {
+            constexpr auto forge = RoguelikeSummitGeometry::kHellforgeOffset;
+            return RunTile{forge.x, forge.y};
+        });
     default: return false;
     }
 }
@@ -13971,8 +14002,7 @@ bool ReadArenaLayouts(const sgptDataTable& table, ArenaLayouts& layouts) {
             height == RoguelikeSummitGeometry::kHeightTiles && RoguelikeSummitGeometry::CompiledSummitPreset(file);
         layouts.fortress[level] = width == RoguelikeSummitGeometry::kFortressWidth &&
             height == RoguelikeSummitGeometry::kFortressHeight && file == RoguelikeSummitGeometry::kFortressPath;
-        layouts.tinyEncounter[level] = tiles <= 144 &&
-            RoguelikeSummitGeometry::CompiledTinyEncounterPreset(file, width, height);
+        layouts.tinyEncounter[level] = RoguelikeSummitGeometry::CompiledTinyEncounterPreset(file, width, height);
         if (match == files.begin() + count) files[count++] = file;
         ++populated;
     }
@@ -13986,14 +14016,16 @@ bool EventLayoutMatches(const ArenaLayouts& layouts, int level, Pending::ZoneKin
     if (legacySummit && (kind == Pending::ZoneKind::Chest || kind == Pending::ZoneKind::Shrine))
         return level >= 138 && layouts.tiles[level] && layouts.tiles[level] <= 144;
     return ImmediateThreeChoices(kind) &&
-        (legacySummit ? layouts.summit[level] : layouts.tinyEncounter[level]);
+        (legacySummit ? layouts.summit[level] : bool(layouts.tinyEncounter[level]));
 }
-bool EventMapBound(int level, Pending::ZoneKind kind, bool legacySummit, const Level* live) {
+bool EventMapBound(int level, Pending::ZoneKind kind, bool legacySummit, const Level* live,
+    const RoguelikeSummitGeometry::TinyPreset** tiny) {
     const sgptDataTable* table = Tables();
     if (!IsRunArenaLevel(level) || !table) return false;
     ArenaLayouts layouts;
     if (!ReadArenaLayouts(*table, layouts) || !EventLayoutMatches(layouts, level, kind, legacySummit))
         return false;
+    if (tiny) *tiny = layouts.tinyEncounter[level];
     if (!live) return true;
     DWORD width, height;
     return live->dwLevelNo == static_cast<DWORD>(level) && AuthoredMapDimensions(*table, level, width, height) &&
@@ -16843,7 +16875,7 @@ json InteractOwnedContainer(const json& args, Pending::ZoneKind kind) {
         expectedClass = ArmoryRackClass(static_cast<unsigned>(found - ids.begin()));
     } else if (kind == Pending::ZoneKind::Imbue) {
         if (zone.kind != kind || zone.imbueAltarIds[0] != objectId || zone.imbueSpent)
-            return Failure("altar is spent or does not belong to the current Imbue zone");
+            return Failure("altar is spent or does not belong to the current Hellforge zone");
         expectedClass = kImbueAltarClass;
     } else if (kind == Pending::ZoneKind::Malus) {
         if (zone.kind != kind || zone.malusIds[0] != objectId || zone.malusClaimed)
