@@ -4,12 +4,6 @@ A single-player roguelike for Project Diablo 2.
 
 [Install](#install) · [Portals](#portals) · [Tome of Remembrance](#tome-of-remembrance) · [Transmutation Edicts](#transmutation-edicts) · [Ubers](#ubers) · [Loot filters](#loot-filters) · [Troubleshooting](#updates-and-troubleshooting)
 
-| [Hunt for uniques](#portals) | [Farm runes](#portals) |
-| --- | --- |
-| [![Rare portal: monsters deal 21% more physical damage, with a bonus to unique drops](https://abyss.elipleaner.com/gallery/zones/unique-rare.webp)](https://abyss.elipleaner.com/gallery/zones/unique-rare.webp) | [![Socket bases, gems, runes and jewels portal](https://abyss.elipleaner.com/gallery/zones/socketables-magic.webp)](https://abyss.elipleaner.com/gallery/zones/socketables-magic.webp) |
-| **[Choose a Tome upgrade](#tome-of-remembrance)** | **[Use the Hellforge](#portals)** |
-| [![Increased Attack Speed inscription on the Ancients’ Summit](https://abyss.elipleaner.com/gallery/encounters/summit.webp)](https://abyss.elipleaner.com/gallery/encounters/summit.webp) | [![A sword in the Hellforge before its modifiers are replaced](https://abyss.elipleaner.com/gallery/encounters/imbue-offering.webp)](https://abyss.elipleaner.com/gallery/encounters/imbue-offering.webp) |
-
 [More screenshots](https://abyss.elipleaner.com/gallery/) · [Join the Discord](https://discord.gg/esbR8chxTN) for release announcements, bug reports, and feature requests.
 
 ## Install
