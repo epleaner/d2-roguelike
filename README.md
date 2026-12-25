@@ -243,15 +243,15 @@ Each effect can be learned once. Its strength depends on your current depth, no 
 | Maximum Life / Maximum Mana (each) | 5% | 15% | 24% |
 | Faster Cast Rate / Increased Attack Speed / Faster Run Walk (each) | 5% | 15% | 24% |
 | Faster Hit Recovery | 8% | 24% | 39% |
-| Physical Damage Reduction | 6% | 14% | 20% |
+| Physical Damage Reduction | 5% | 13% | 20% |
 | Bonus Attack Rating | 10% | 30% | 49% |
-| Life Stolen / Mana Stolen (each) | 6% | 14% | 20% |
+| Life Stolen / Mana Stolen (each) | 5% | 13% | 20% |
 | All Resistances | 10 | 30 | 49 |
 | Life and Mana After Each Kill | 3 / 2 | 7 / 4 | 10 / 5 |
 | All Skills | 1 | 2 | 4 |
-| Fire, Lightning, Cold or Poison Pierce (each) | +4% | +12% | +19% |
+| Fire, Lightning, Cold or Poison Pierce (each) | +5% | +13% | +20% |
 
-Each element has its own Pierce inscription. Each grants +1% every five depths starting at depth 5. All Skills starts at +1 and gains +1 every 33 depths. Life Steal, Mana Steal and Physical Damage Reduction each start at +2% and gain +2% every 10 depths. The pool has 20 effects, but only 13 summit maps are available in one run.
+Every learned inscription gives at least +1 or +1% from depth 1. Life Steal, Mana Steal, Physical Damage Reduction and each elemental Pierce start at +1% and gain +1% every 5 depths. All Skills starts at +1 and gains +1 every 33 depths. The pool has 20 effects, but only 13 summit maps are available in one run.
 
 [<img src="https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp" alt="Tome of Rememberance with elemental Pierce at depth 99, including 99% Magic Find and 99% experience" width="380">](https://abyss.elipleaner.com/gallery/items/tome-depth-99.webp)
 

@@ -21,8 +21,6 @@ struct Effect {
     std::array<unsigned, 3> extraStats{};
     unsigned base = 0;
     unsigned extraDivisor = divisor;
-    unsigned startsAt = 1;
-    unsigned stepSize = 1; // Multiply only after rounding down to complete steps.
 };
 
 // Slot numbers match the engine's BodyLocation values. Affix-capable effects
@@ -50,14 +48,14 @@ inline constexpr std::array<Effect, 20> kEffects{{
         L"Faster Run/Walk", 1u, 482u},
     {AffixSide::Suffix, 0, 99, 2, 5, 0,
         L"Faster Hit Recovery", 2u, 482u},
-    {AffixSide::Suffix, 0, 36, 1, 10, 0,
-        L"Physical Damage Reduced", 4u, 482u, {}, 2, 10, 1, 2},
+    {AffixSide::Suffix, 0, 36, 1, 5, 0,
+        L"Physical Damage Reduced", 4u, 482u, {}, 1},
     {AffixSide::Suffix, 0, 119, 1, 2, 0,
         L"Attack Rating", 1u, 492u},
-    {AffixSide::Suffix, 0, 60, 1, 10, 0,
-        L"Life Stolen per Hit", 2u, 492u, {}, 2, 10, 1, 2},
-    {AffixSide::Suffix, 0, 62, 1, 10, 0,
-        L"Mana Stolen per Hit", 4u, 492u, {}, 2, 10, 1, 2},
+    {AffixSide::Suffix, 0, 60, 1, 5, 0,
+        L"Life Stolen per Hit", 2u, 492u, {}, 1},
+    {AffixSide::Suffix, 0, 62, 1, 5, 0,
+        L"Mana Stolen per Hit", 4u, 492u, {}, 1},
     {AffixSide::Suffix, 0, 39, 1, 2, 0,
         L"All Resistances", 1u, 140u, {41, 43, 45}},
     {AffixSide::Suffix, 0, 86, 1, 10, 0,
@@ -65,10 +63,10 @@ inline constexpr std::array<Effect, 20> kEffects{{
     {AffixSide::Suffix, 0, 127, 1, 33, 0,
         L"All Skills", 4u, 140u, {}, 1},
     // S14 Rainbow Facets grant positive passive_*_pierce, not negative player resists.
-    {AffixSide::Suffix, 0, 333, 1, 5, 0, L"Fire Pierce", 1u, 255u, {}, 0, 5, 5},
-    {AffixSide::Suffix, 0, 334, 1, 5, 0, L"Lightning Pierce", 2u, 255u, {}, 0, 5, 5},
-    {AffixSide::Suffix, 0, 335, 1, 5, 0, L"Cold Pierce", 4u, 255u, {}, 0, 5, 5},
-    {AffixSide::Suffix, 0, 336, 1, 5, 0, L"Poison Pierce", 8u, 255u, {}, 0, 5, 5},
+    {AffixSide::Suffix, 0, 333, 1, 5, 0, L"Fire Pierce", 1u, 255u, {}, 1},
+    {AffixSide::Suffix, 0, 334, 1, 5, 0, L"Lightning Pierce", 2u, 255u, {}, 1},
+    {AffixSide::Suffix, 0, 335, 1, 5, 0, L"Cold Pierce", 4u, 255u, {}, 1},
+    {AffixSide::Suffix, 0, 336, 1, 5, 0, L"Poison Pierce", 8u, 255u, {}, 1},
 }};
 
 // Marker signatures are independent per stat bank.
@@ -170,7 +168,6 @@ constexpr bool CharmCode(const char* code) {
 constexpr bool ValidEffect(const Effect& effect) {
     if (!effect.perDepth || effect.perDepth > 1024 || effect.base > 1024 ||
         !effect.divisor || effect.divisor > 1024 ||
-        !effect.stepSize || effect.stepSize > 1024 ||
         !effect.extraDivisor || effect.extraDivisor > 1024 ||
         !effect.tooltip || !*effect.tooltip) return false;
     if (effect.affixId > 65535 || (effect.equipmentSlots & ~0x1ffeu) ||
@@ -233,10 +230,10 @@ constexpr std::array<int, N> Counts(const std::array<Effect, N>& effects,
 
 constexpr unsigned Bonus(const Effect& effect, unsigned count, unsigned depth,
     bool extra = false) {
-    if (depth < effect.startsAt || depth > 99) return 0;
+    if (!depth || depth > 99) return 0;
     const unsigned divisor = extra ? effect.extraDivisor : effect.divisor;
-    const unsigned steps = effect.perDepth * depth / divisor;
-    return count * (effect.base + steps * effect.stepSize);
+    const unsigned amount = effect.base + effect.perDepth * depth / divisor;
+    return count * (amount ? amount : 1);
 }
 
 // Keep both values in the server snapshot: one marker can grant life and
@@ -294,29 +291,28 @@ inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth
         const wchar_t* rate;
         const wchar_t* total;
     };
-    constexpr auto twoPercent = L"+2%, +2% every 10 depths";
-    constexpr auto pierce = L"+1% every 5 depths";
+    constexpr auto fiveDepths = L"+1%, +1% every 5 depths";
     static constexpr Label labels[] = {
         {L"+1% per depth", L"+%u%% Magic Find"},
         {L"+1% per depth", L"+%u%% XP"},
-        {L"+0.15 per depth", L"+%u All Stats"},
-        {L"+0.25% per depth", L"+%u%% Max Life"},
-        {L"+0.25% per depth", L"+%u%% Max Mana"},
-        {L"+0.25% per depth", L"+%u%% FCR"},
-        {L"+0.25% per depth", L"+%u%% IAS"},
-        {L"+0.25% per depth", L"+%u%% FRW"},
-        {L"+0.4% per depth", L"+%u%% FHR"},
-        {twoPercent, L"+%u%% Phys. DR"},
-        {L"+0.5% per depth", L"+%u%% AR"},
-        {twoPercent, L"+%u%% Life Steal"},
-        {twoPercent, L"+%u%% Mana Steal"},
-        {L"+0.5 per depth", L"+%u All Res"},
+        {L"+1 every 6 2/3 depths", L"+%u All Stats"},
+        {L"+1% every 4 depths", L"+%u%% Max Life"},
+        {L"+1% every 4 depths", L"+%u%% Max Mana"},
+        {L"+1% every 4 depths", L"+%u%% FCR"},
+        {L"+1% every 4 depths", L"+%u%% IAS"},
+        {L"+1% every 4 depths", L"+%u%% FRW"},
+        {L"+1% every 2.5 depths", L"+%u%% FHR"},
+        {fiveDepths, L"+%u%% Phys. DR"},
+        {L"+1% every 2 depths", L"+%u%% AR"},
+        {fiveDepths, L"+%u%% Life Steal"},
+        {fiveDepths, L"+%u%% Mana Steal"},
+        {L"+1 every 2 depths", L"+%u All Res"},
         {L"Life +1, +1 every 10 depths\nMana +1, +1 every 20 depths", L"+%u Life/+%u Mana per Kill"},
         {L"+1, +1 every 33 depths", L"+%u All Skills"},
-        {pierce, L"+%u%% Fire Pierce"},
-        {pierce, L"+%u%% Lightning Pierce"},
-        {pierce, L"+%u%% Cold Pierce"},
-        {pierce, L"+%u%% Poison Pierce"},
+        {fiveDepths, L"+%u%% Fire Pierce"},
+        {fiveDepths, L"+%u%% Lightning Pierce"},
+        {fiveDepths, L"+%u%% Cold Pierce"},
+        {fiveDepths, L"+%u%% Poison Pierce"},
     };
     static_assert(sizeof(labels) / sizeof(labels[0]) == kEffects.size());
     if (!capacity) return false;
@@ -337,13 +333,8 @@ inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth
         for (; i < active.size(); ++i) {
             if (!active[i]) continue;
             const auto& effect = kEffects[i];
-            // Integer bonuses can be dormant for several depths. Preview the
-            // first earned amount without granting it early on the server.
-            const unsigned firstPoint = effect.base ? 0 :
-                (effect.divisor + effect.perDepth - 1) / effect.perDepth;
-            const unsigned unlock = firstPoint > effect.startsAt ? firstPoint : effect.startsAt;
-            const bool pending = compact && depth < unlock;
-            const auto values = Bonuses(effect, 1, pending ? unlock : depth);
+            // Outside a run, preview the starting value without granting it.
+            const auto values = Bonuses(effect, 1, depth ? depth : 1);
             const int n = std::swprintf(out + used, capacity - used, labels[i].total,
                 static_cast<unsigned>(values[0]), static_cast<unsigned>(values[1]));
             if (n < 0 || static_cast<std::size_t>(n) + 2 > capacity - used) break;
@@ -353,9 +344,8 @@ inline bool FormatTomeTooltip(wchar_t* out, std::size_t capacity, unsigned depth
                 if (rate < 0 || static_cast<std::size_t>(rate) + 2 > capacity - used) break;
                 used += rate;
             }
-            if (pending) {
-                const int suffix = std::swprintf(out + used, capacity - used,
-                    L"@%u", unlock);
+            if (!depth) {
+                const int suffix = std::swprintf(out + used, capacity - used, L"@1");
                 if (suffix < 0 || static_cast<std::size_t>(suffix) + 2 > capacity - used) break;
                 used += suffix;
             }
