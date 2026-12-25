@@ -12,7 +12,7 @@ Requires Windows and [Project Diablo 2](https://www.projectdiablo2.com/download)
 
 **Single Player only.** Connecting to PD2 Online with the mod installed puts your account at risk.
 
-[Download The-Abyss.exe](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe)
+[Download latest launcher](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe)
 
 1. Close the game and copy the entire Diablo II folder, including `ProjectD2`.
 2. Put the launcher in the copy, next to `ProjectD2`.
