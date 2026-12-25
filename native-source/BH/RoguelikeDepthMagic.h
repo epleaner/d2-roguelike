@@ -299,13 +299,16 @@ constexpr DepthValues ScaleBonuses(const DepthCoefficients& counts, unsigned dep
 inline bool FormatInscriptionValues(wchar_t* out, std::size_t capacity, unsigned depth,
     const Inscriptions& active) {
     static constexpr const wchar_t* labels[] = {
-        L"+%u%% Magic Find", L"+%u%% XP", L"+%u All Stats",
-        L"+%u%% Max Life", L"+%u%% Max Mana", L"+%u%% FCR",
-        L"+%u%% IAS", L"+%u%% FRW", L"+%u%% FHR", L"+%u%% Phys. DR",
-        L"+%u%% AR", L"+%u%% Life Steal", L"+%u%% Mana Steal",
-        L"+%u All Res", L"+%u Life/+%u Mana per Kill", L"+%u All Skills",
-        L"+%u%% Fire Pierce", L"+%u%% Lightning Pierce",
-        L"+%u%% Cold Pierce", L"+%u%% Poison Pierce",
+        // S14 English ItemStatCost descriptions, including grouped stats.
+        L"%u%% Better Chance of Getting Magic Items", L"+%u%% to Experience Gained",
+        L"+%u to all Attributes", L"Increase Maximum Life %u%%", L"Increase Maximum Mana %u%%",
+        L"+%u%% Faster Cast Rate", L"+%u%% Increased Attack Speed",
+        L"+%u%% Faster Run/Walk", L"+%u%% Faster Hit Recovery",
+        L"Physical Damage Taken Reduced by %u%%", L"%u%% Bonus to Attack Rating",
+        L"%u%% Life stolen per hit", L"%u%% Mana stolen per hit", L"All Resistances +%u",
+        L"+%u Life after each Kill\n+%u to Mana after each Kill", L"+%u to All Skills",
+        L"-%u%% to Enemy Fire Resistance", L"-%u%% to Enemy Lightning Resistance",
+        L"-%u%% to Enemy Cold Resistance", L"-%u%% to Enemy Poison Resistance",
     };
     static_assert(sizeof(labels) / sizeof(labels[0]) == kEffects.size());
     if (!capacity) return false;
