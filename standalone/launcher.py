@@ -8,7 +8,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from standalone import install, launcher_update, releases
+from standalone import install, launcher_update, releases, runtime
 
 _TITLE = "The Abyss"
 
@@ -94,7 +94,7 @@ class Launcher(tk.Tk):
                                          command=self._choose_display, style="Sharing.TCheckbutton")
         display_switch.pack(side="right", padx=(10, 16))
         self.controls = (self.folder_entry, self.folder_button, display_switch, switch, self.play_button)
-        if install.is_wine():
+        if runtime.is_wine():
             wine_button = ttk.Button(buttons, text="Play in Wine", command=lambda: self.play(wine=True))
             wine_button.pack(side="right", padx=(0, 10))
             self.controls += (wine_button,)
@@ -217,7 +217,8 @@ class Launcher(tk.Tk):
         try:
             names = ("Python.txt", "PyInstaller.txt", "OpenSSL.txt", "zlib.txt",
                      "StormLib.txt", "StormLib-components.txt", "BH-AGPL.txt", "BH-Apache.txt",
-                     "Native-components.txt", "Portal-art.txt", "DS1-Studio.txt", "Signature.txt")
+                     "Native-components.txt", "Portal-art.txt", "DS1-Studio.txt", "Signature.txt",
+                     "Truststore.txt")
             notices = [(name, (directory / name).read_text(encoding="utf-8")) for name in names]
         except (OSError, UnicodeError, ValueError) as error:
             messagebox.showerror(_TITLE, str(error), parent=self)

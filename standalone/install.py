@@ -17,6 +17,7 @@ from urllib.error import URLError
 from standalone import mod_data_plan, release_signature, releases
 from standalone.releases import Package
 from standalone.telemetry import Decisions
+from standalone.runtime import is_wine
 
 
 _IMAGES = {
@@ -682,13 +683,6 @@ def _prepare_client_configs(project: Path) -> None:
 
 
 _WINE_GAME_KEY = r"Software\Wine\AppDefaults\Game.exe"
-
-
-def is_wine() -> bool:
-    if os.name != "nt":
-        return False
-    import ctypes
-    return hasattr(ctypes.windll.ntdll, "wine_get_version")
 
 
 def wine_game_is_win7() -> bool:

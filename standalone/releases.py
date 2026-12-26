@@ -6,13 +6,15 @@ import hashlib
 import io
 import json
 import re
+import ssl
 import stat
-from urllib.error import HTTPError
+import sys
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 import zipfile
 
-from standalone import release_signature
+from standalone import release_signature, runtime
 
 
 _REPOSITORY = "epleaner/pd2-abyss"
@@ -52,6 +54,26 @@ class Package:
     proof: dict
 
 
+class _ReleaseHTTPS(HTTPSHandler):
+    def __init__(self):
+        context = None
+        if sys.platform == "win32" and not runtime.is_wine():
+            # Let Windows build the chain instead of importing its CAs into OpenSSL.
+            import truststore
+            context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        super().__init__(context=context)
+
+    def https_open(self, request):
+        try:
+            return super().https_open(request)
+        except URLError as error:
+            if not isinstance(error.reason, ssl.SSLCertVerificationError):
+                raise
+            reason = getattr(error.reason, "verify_message", None) or str(error.reason)
+            raise URLError(f"Cannot verify the certificate for {request.host}: {reason}\n\n"
+                           "Check your system clock and Windows updates.") from error
+
+
 class _TrustedRedirects(HTTPRedirectHandler):
     def redirect_request(self, request, fp, code, msg, headers, newurl):
         _check_url(newurl)
@@ -69,7 +91,7 @@ def _check_url(url: str) -> None:
 def _read_bounded(url: str, limit: int) -> bytes:
     _check_url(url)
     request = Request(url, headers=_HEADERS)
-    with build_opener(_TrustedRedirects()).open(request, timeout=30) as response:
+    with build_opener(_TrustedRedirects(), _ReleaseHTTPS()).open(request, timeout=30) as response:
         _check_url(response.geturl())
         length = response.headers.get("Content-Length")
         if length is not None and (not length.isdecimal() or int(length) > limit):
