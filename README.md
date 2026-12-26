@@ -4,7 +4,7 @@ A single-player roguelike for Project Diablo 2.
 
 [Install](#install) · [Portals](#portals) · [Tome of Remembrance](#tome-of-remembrance) · [Transmutation Edicts](#transmutation-edicts) · [Ubers](#ubers) · [Loot filters](#loot-filters) · [Troubleshooting](#updates-and-troubleshooting)
 
-[More screenshots](https://abyss.elipleaner.com/gallery/) · [Join the Discord](https://discord.gg/esbR8chxTN) for release announcements, bug reports, and feature requests.
+[Join the Discord](https://discord.gg/esbR8chxTN) for release announcements, bug reports, and feature requests.
 
 ## Install
 
