@@ -814,6 +814,17 @@ MarketStorePage originalMarketStorePage = nullptr;
 // shared client/server quote routine. Never use a server pointer on the UI thread.
 std::atomic<std::uint64_t> essenceQuoteId{0};
 RoguelikeGheed::Quotes gheedQuotes{};
+std::array<std::atomic<DWORD>, MerchantQuality::kStarterStock.size()> starterQuoteIds{};
+void ClearStarterQuotes() {
+    for (auto& id : starterQuoteIds) id.store(0, std::memory_order_release);
+}
+const MerchantQuality::StarterBase* StarterQuote(DWORD id) {
+    if (!id) return nullptr;
+    for (size_t i = 0; i < starterQuoteIds.size(); ++i)
+        if (starterQuoteIds[i].load(std::memory_order_acquire) == id)
+            return &MerchantQuality::kStarterStock[i];
+    return nullptr;
+}
 // S14 redirects D2Common ordinal 10107 through ProjectDiablo+3A3CE0.
 // Hook the six-argument PD2 implementation so normal quotes retain its rules.
 using MarketPrice = DWORD (__stdcall*)(UnitAny*, UnitAny*, DWORD, void*, DWORD, DWORD);
@@ -832,7 +843,12 @@ DWORD __stdcall MarketPriceHook(UnitAny* player, UnitAny* item, DWORD difficulty
         const unsigned price = base ? UberMarket::Price(base->dwcode) : 0;
         if (price) return price;
     }
-    return originalMarketPrice(player, item, difficulty, quest, vendor, transaction);
+    const DWORD native = originalMarketPrice(player, item, difficulty, quest, vendor, transaction);
+    if (!transaction && vendor == static_cast<DWORD>(MerchantQuality::NpcClass::Charsi) &&
+        native > MerchantQuality::kStarterPriceCap && item && item->dwType == UNIT_ITEM &&
+        StarterQuote(item->dwUnitId))
+        return MerchantQuality::kStarterPriceCap;
+    return native;
 }
 // The client and offline server share this ceiling, never a ZoneSlot pointer.
 std::atomic<DWORD> marketSaleLimit{0};
@@ -1040,7 +1056,14 @@ bool SelectMerchantRoles(void* game,
 }
 bool SelectMarketRoles(void* game, const ZoneSlot& zone,
     std::array<MerchantQuality::Merchant, 3>& selected) {
-    if (!zone.merchantRoleOverride) return SelectMerchantRoles(game, selected);
+    if (!zone.merchantRoleOverride) {
+        if (!SelectMerchantRoles(game, selected)) return false;
+        const auto charsi = MerchantQuality::Merchant::Charsi;
+        if (zone.absoluteDepth == 2 &&
+            std::find(selected.begin(), selected.end(), charsi) == selected.end())
+            selected[0] = charsi;
+        return true;
+    }
     if (!zone.testOnly) return false;
     std::array<MerchantQuality::Merchant, 3> roles{};
     for (unsigned index = 0; index < roles.size(); ++index)
@@ -2680,6 +2703,7 @@ bool MarketTypeFactsForBase(const D2ItemDataTbl* bases,
     };
     return true;
 }
+thread_local const MerchantQuality::StarterBase* constructingStarter = nullptr;
 int MarketTabForStockItem(UnitAny* item,
     MerchantQuality::Merchant role) {
     if (!stockMarketBases || !stockMarketTypes || !stockMarketPlayer ||
@@ -2696,6 +2720,10 @@ int MarketTabForStockItem(UnitAny* item,
     if (!Readable(item->pItemData, sizeof(ItemData))) return -1;
     const int quality = item->pItemData->dwQuality;
     const ItemsTxt& base = stockMarketBases->pItemsTxt[baseId];
+    if (role == MerchantQuality::Merchant::Charsi && quality == 2) {
+        const auto* starter = constructingStarter ? constructingStarter : StarterQuote(item->dwUnitId);
+        if (starter) return base.dwcode == starter->code ? starter->tab : -1;
+    }
     const auto category = MerchantQuality::ClassifyItem(
         role, facts, quality, base.dwcode);
     if (!MerchantQuality::MayStockItem(role, category, facts.itemClass,
@@ -2891,6 +2919,50 @@ bool FillGheedStock(void* game, UnitAny* npc, int playerClass) {
     marketEquipmentDiagnostic.status = "completed";
     return true;
 }
+bool ReadableStatArray(const StatList* list, size_t limit);
+bool PrepareStarterBase(UnitAny* item, const ItemsTxt& base) {
+    // Even normal equipment can roll class skills with a required level
+    // and a large markup. Remove only S14 item_singleskill layers; keep
+    // native base effects (splash, cast speed, quiver damage, etc.).
+    StatList* mods = D2COMMON_GetItemPropertyList(item, 0, 0x40);
+    if (mods) {
+        if (!ReadableStatArray(mods, 256)) return false;
+        for (unsigned i = mods->wStatCount1; i > 0; --i) {
+            const Stat stat = mods->pStat[i - 1];
+            if (stat.wStatIndex != 107) continue;
+            D2COMMON_SetPropertyStat(mods, stat.wStatIndex, 0, stat.wSubIndex);
+            if (D2COMMON_GetStatValueFromStatList(mods, stat.wStatIndex, stat.wSubIndex))
+                return false;
+        }
+    }
+    if (!base.bstackable) return true;
+    setNativeItemStat(item, STAT_AMMOQUANTITY, base.dwspawnstack, 0);
+    return D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0) == base.dwspawnstack;
+}
+bool StockStarterBases(void* game, UnitAny* npc, int itemLevel) {
+    ClearStarterQuotes();
+    for (size_t i = 0; i < MerchantQuality::kStarterStock.size(); ++i) {
+        const auto& starter = MerchantQuality::kStarterStock[i];
+        int id = -1;
+        const ItemsTxt* base = D2COMMON_GetItemTextFromItemCode(starter.code, &id);
+        if (id < 0 || id >= stockMarketBases->nItemsTxtRecordCount ||
+            base != stockMarketBases->pItemsTxt + id || !base->bspawnable ||
+            base->bquest || base->bunique || base->blevelreq > 1 ||
+            !RewardQualityAllowed(stockMarketBases, stockMarketTypes, id, 2))
+            return MarketEquipmentFailure("invalid_starter_base");
+        constructingStarter = &starter;
+        // Stock level one disables BEE88's native tier upgrade.
+        UnitAny* item = CreateMarketStockItem(game, npc, starter.code, 2, itemLevel, 1);
+        constructingStarter = nullptr;
+        if (!item || !PrepareStarterBase(item, *base))
+            return MarketEquipmentFailure("starter_placement_failed");
+        starterQuoteIds[i].store(item->dwUnitId, std::memory_order_release);
+    }
+    // Only a complete assortment counts as a ready fill. BF810 clears
+    // incomplete inventories before the next open.
+    marketEquipmentDiagnostic.totalPlaced += static_cast<unsigned>(starterQuoteIds.size());
+    return true;
+}
 bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
     const unsigned attempts = marketEquipmentDiagnostic.attempts + 1;
     marketEquipmentDiagnostic = {};
@@ -2923,7 +2995,10 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
     if (role == MerchantQuality::Merchant::Gheed)
         return FillGheedStock(game, npc, playerClass);
     const int itemLevel = MerchantQuality::StockItemLevel(depth);
-    const auto& uber = zoneSlots[runStage.load(std::memory_order_acquire)].uberOffer;
+    const auto& zone = zoneSlots[runStage.load(std::memory_order_acquire)];
+    if (role == MerchantQuality::Merchant::Charsi && zone.absoluteDepth == 2 &&
+        !StockStarterBases(game, npc, itemLevel)) return false;
+    const auto& uber = zone.uberOffer;
     if (!UberMarket::Stock(uber, npc->dwUnitId, npc->dwTxtFileNo, [&](DWORD code) -> DWORD {
         UnitAny* stock = CreateMarketStockItem(game, npc, code, 2, itemLevel, depth);
         if (!stock) return 0;
@@ -3192,12 +3267,41 @@ struct NamedRewardPool {
         return totalWeight != 0;
     }
 };
+// One reservoir over distinct compiled types, one over the selected type's
+// bases. A type can enter only on its first row, so we never miss a base.
+struct RareBasePool {
+    std::bitset<32768> seen;
+    unsigned typeCount = 0, baseCount = 0;
+    int band = -1, selectedType = -1, selectedBase = -1;
+
+    void Consider(int base, int type, int levelBand, std::minstd_rand& random) {
+        if (levelBand < band) return;
+        if (levelBand > band) {
+            if (typeCount) seen.reset();
+            typeCount = 0;
+            band = levelBand;
+        }
+        const auto choose = [&](unsigned count) {
+            return count == 1 || std::uniform_int_distribution<unsigned>(1, count)(random) == 1;
+        };
+        if (!seen[type]) {
+            seen.set(type);
+            if (!choose(++typeCount)) return;
+            selectedType = type;
+            baseCount = 0;
+        }
+        if (type == selectedType && choose(++baseCount)) selectedBase = base;
+    }
+};
 void SelectOrdinaryRewardBases(Pending& reward, const D2ItemDataTbl* bases,
     const sgptDataTable* records, int itemLevel, int playerLevel,
     bool starter, int sockets, RoguelikeLoot::BaseKind kind,
     int charmSize, std::minstd_rand& random, unsigned& eligible) {
     const int preferredFloor = RoguelikeLoot::RewardBaseLevelFloor(
         itemLevel, 99, kind == RoguelikeLoot::BaseKind::Equipment, starter);
+    std::optional<RareBasePool> rare;
+    if (RoguelikeLoot::RollOrdinaryTypeFirst(reward.quality, itemLevel, sockets))
+        rare.emplace();
     int highestEligibleLevel = -1;
     int highestEligibleBase = -1;
     int preferredBase = -1;
@@ -3213,10 +3317,14 @@ void SelectOrdinaryRewardBases(Pending& reward, const D2ItemDataTbl* bases,
         if (maximum < static_cast<unsigned>(sockets) ||
             !RewardQualityAllowed(bases, records, base, reward.quality))
             continue;
-        const std::string_view type(records->pItemsTypeTxt[row.nType].szCode, 4);
-        const unsigned tickets = sockets ? RoguelikeLoot::SocketBaseTickets(itemLevel, maximum, type) :
-            RoguelikeLoot::OrdinaryBaseTickets(reward.quality, itemLevel, type);
         const int baseLevel = row.blevel;
+        if (rare) {
+            // All preferred levels tie; otherwise only the highest level wins.
+            rare->Consider(base, row.nType, (std::min)(baseLevel, preferredFloor), random);
+            continue;
+        }
+        const unsigned tickets = sockets ? RoguelikeLoot::SocketBaseTickets(itemLevel, maximum,
+            std::string_view(records->pItemsTypeTxt[row.nType].szCode, 4)) : 1;
         if (baseLevel > highestEligibleLevel) {
             highestEligibleLevel = baseLevel;
             highestEligible = 0;
@@ -3228,13 +3336,9 @@ void SelectOrdinaryRewardBases(Pending& reward, const D2ItemDataTbl* bases,
             ConsiderRewardBaseId(
                 base, random, preferredEligible, preferredBase, tickets);
     }
-    const int floor = RoguelikeLoot::RewardBaseLevelFloor(
-        itemLevel, highestEligibleLevel,
-        kind == RoguelikeLoot::BaseKind::Equipment, starter);
-    const bool usePreferredBand = floor == preferredFloor;
-    eligible = usePreferredBand ? preferredEligible : highestEligible;
+    eligible = rare ? rare->typeCount : (preferredEligible ? preferredEligible : highestEligible);
     if (eligible) {
-        reward.baseId = usePreferredBand ? preferredBase : highestEligibleBase;
+        reward.baseId = rare ? rare->selectedBase : (preferredEligible ? preferredBase : highestEligibleBase);
         reward.uniqueId = -1;
         reward.setId = -1;
     }
@@ -9591,6 +9695,7 @@ json CompleteNonCombatZone(void* game, UnitAny* player, int level,
         essenceQuoteId.store(0, std::memory_order_release);
         UberMarket::Clear();
         gheedQuotes.Clear();
+        ClearStarterQuotes();
         const unsigned essenceActor = classes[0] == RoguelikeGheed::kVendor ? 2 : 1;
         // Kashya remains the fixed fourth, hireling-only actor.
         unsigned actorIndex = 0;
@@ -10206,6 +10311,7 @@ void CancelTownArm() {
     essenceQuoteId.store(0, std::memory_order_release);
     UberMarket::Clear();
     gheedQuotes.Clear();
+    ClearStarterQuotes();
     marketSaleLimit.store(0, std::memory_order_release);
     runGame.store(nullptr, std::memory_order_release);
     runStarterSettled.store(false, std::memory_order_release);
@@ -11117,6 +11223,7 @@ int __fastcall ClickHook(void* game, UnitAny* player, BYTE* packet, int size) {
                         runClearRetry.store(zoneSlots[destination].kind == Pending::ZoneKind::Monster,
                             std::memory_order_release);
                         gheedQuotes.Clear();
+                        ClearStarterQuotes();
                         UberMarket::Clear();
                         runStage.store(destination, std::memory_order_release);
                         if (UberArena(source)) SetUberEvent(game, 0, 0);
@@ -14241,8 +14348,10 @@ void RollForwardOffers(void* game, int level, unsigned choiceCount, bool threeEx
         unsigned sourceAct = encounter.sourceActs[0];
         Pending::Zone zone{};
         std::string rollError;
+        std::optional<Pending::ZoneKind> forced;
+        if (level == 20 && index == 0) forced = Pending::ZoneKind::Merchant;
         if (!RollChoiceZone(game, 0, progressed, encounter, densityBaseline,
-                random, zone, rollError, marketAllowed, std::nullopt,
+                random, zone, rollError, marketAllowed, forced,
                 themed ? acts : 0, &sourceAct)) {
             if (!plannedCount) runError = "stock map-affix roll failed: " + rollError;
             break;
@@ -15157,10 +15266,12 @@ bool AwardStarterLoot(void* game, UnitAny* zombie) {
         runError = runDropError;
         return false;
     }
-    constexpr const char* starterCodes[] = {"box ", "rid "};
-    for (unsigned i = 0; i < std::size(starterCodes); ++i) {
+    constexpr struct { const char* code; int gold; } drops[] = {
+        {"box ", 0}, {"rid ", 0}, {"gld ", 2500}};
+    for (unsigned i = 0; i < std::size(drops); ++i) {
         const json reward = DropRunMisc(game, runPlayer, zombie,
-            1, seed ^ (0x9e3779b9u * (i + 1)), starterCodes[i]);
+            1, seed ^ (0x9e3779b9u * (i + 1)), drops[i].code,
+            nullptr, nullptr, 2, false, drops[i].gold);
         if (reward.value("ok", false)) continue;
         ReportRunDropFailure(game, runPlayer, reward);
         runError = runDropError;
@@ -15657,6 +15768,7 @@ void RestoreRoguelikeZones(bool saveSnapshot) {
     essenceQuoteId.store(0, std::memory_order_release);
     UberMarket::Clear();
     gheedQuotes.Clear();
+    ClearStarterQuotes();
     marketSaleLimit.store(0, std::memory_order_release);
     // Only EndSession ends native ownership. Softcore death can rearm in
     // this game and must still reject a surviving state 0xc6 list.

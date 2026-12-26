@@ -372,6 +372,23 @@ constexpr int StockItemLevel(int depth) {
     return depth < 1 ? 0 : depth >= 94 ? 99 : depth + 5;
 }
 
+// These normal bases reserve space before Charsi's usual random fill. Keep
+// the exception local to construction, not general eligibility or buyback.
+struct StarterBase {
+    std::uint32_t code;
+    int tab;
+    constexpr StarterBase(const char (&name)[4], int page)
+        : code(ItemTypeCode(name[0], name[1], name[2], ' ')), tab(page) {}
+};
+inline constexpr std::array<StarterBase, 16> kStarterStock{{
+    {"spr", 1}, {"sbw", 1}, {"lxb", 1}, {"ssd", 1}, {"hax", 1},
+    {"dgr", 1}, {"clb", 1}, {"ktr", 1}, {"ktr", 1},
+    {"scp", 1}, {"sst", 1}, {"wnd", 1},
+    {"tkf", 2}, {"jav", 2}, {"aqv", 3}, {"cqv", 3}
+}};
+// A bow and its ammunition together leave at least 500 of the opening gold.
+inline constexpr std::uint32_t kStarterPriceCap = 1000;
+
 // Vendor gear is magic unless the compiled base permits rare quality.
 constexpr unsigned ShopRarePercent(int depth) {
     const int level = depth < 1 ? 1 : depth > 99 ? 99 : depth;

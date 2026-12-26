@@ -297,14 +297,8 @@ constexpr bool RewardNamedLevelsEligible(int rowLevel, int requiredLevel,
     return rowLevel > 0 && rowLevel <= itemLevel &&
         requiredLevel <= (dedicatedReward ? itemLevel : playerLevel);
 }
-// Sparse armor families compete with dozens of weapon bases. Reweight
-// existing ordinary rares, never named rows or the number of drops.
-constexpr unsigned OrdinaryBaseTickets(int quality, int itemLevel, std::string_view type) noexcept {
-    if (quality != 6 || itemLevel > 45) return 1;
-    if (type == "ring") return 2;
-    if (type == "boot" || type == "glov" || type == "belt")
-        return itemLevel <= 30 ? 4 : 2;
-    return 1;
+constexpr bool RollOrdinaryTypeFirst(int quality, int itemLevel, int sockets) noexcept {
+    return quality == 6 && itemLevel <= 45 && !sockets;
 }
 // Keep the elite band open once item levels outgrow the S14 base table.
 constexpr int RewardBaseLevelFloor(int itemLevel,
