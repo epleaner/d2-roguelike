@@ -1773,6 +1773,19 @@ bool InstallChoiceNames(std::string& error) {
     }
     setNativeItemStat = reinterpret_cast<SetUnitStat>(itemStatSetter);
     BYTE* client = reinterpret_cast<BYTE*>(GetModuleHandleA("D2Client.dll"));
+    // S14's packed Gheed row is Talk, Trade, Gamble, then implicit Cancel.
+    // Trade serves the five special offers; other gamblers have separate rows.
+    static_assert(sizeof(NPCMenu) == 39);
+    auto* gheedMenu = reinterpret_cast<NPCMenu*>(client + 0xF3CB1);
+    if (!Readable(gheedMenu, sizeof(*gheedMenu)) ||
+        gheedMenu->dwNPCClassId != RoguelikeGheed::kVendor ||
+        gheedMenu->dwEntryAmount != 4 || gheedMenu->wEntryId1 != 0x0D35 ||
+        gheedMenu->wEntryId2 != 0x0D44 || gheedMenu->wEntryId3 != 0x0D46 ||
+        gheedMenu->dwEntryFunc2 != reinterpret_cast<DWORD>(client + 0x4AEE0) ||
+        gheedMenu->dwEntryFunc3 != reinterpret_cast<DWORD>(client + 0x4ABE0)) {
+        error = "unrecognized pinned S14 Gheed menu";
+        return false;
+    }
     if (!BindMarketHire(GetModuleHandleA("D2Game.dll"), client, common)) {
         error = "unrecognized native market hire bindings";
         return false;
@@ -2093,6 +2106,9 @@ bool InstallChoiceNames(std::string& error) {
         originalMarketSetInvPage = nullptr;
         error = "cannot commit pinned client, drop, and market detours"; return false;
     }
+    gheedMenu->dwEntryAmount = 3;
+    gheedMenu->wEntryId3 = 0;
+    gheedMenu->dwEntryFunc3 = 0;
     unitNameInstalled = true;
     return true;
 }
