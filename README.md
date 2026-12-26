@@ -15,9 +15,21 @@ Requires Windows and [Project Diablo 2](https://www.projectdiablo2.com/download)
 [Download latest launcher](https://github.com/epleaner/pd2-abyss/releases/latest/download/The-Abyss.exe)
 
 1. Close the game and copy the entire Diablo II folder, including `ProjectD2`.
-2. Put the launcher in the copy, next to `ProjectD2`.
-3. Run the launcher, select the copy and click **Play**. The first install requires internet access.
+2. Put `The-Abyss.exe` next to `ProjectD2`, **not inside it**.
+3. Run `The-Abyss.exe`, select the folder that contains both and click **Play**. The first install requires internet access.
 4. [Set up a loot filter](#loot-filters).
+
+For example, if your copy looks like this, select **Diablo II - Abyss**, not `ProjectD2`:
+
+```text
+Diablo II - Abyss/
+├── The-Abyss.exe
+├── Game.exe
+├── ProjectD2/
+└── Save/
+```
+
+**Already using other mods?** Start with a clean copy of PD2. On the first install, The Abyss won’t overwrite an existing `ProjectD2\data` folder. Leave your original installation and saves alone.
 
 To update, close the game and click **Update launcher**. After it restarts, select the same copy and click **Play** while online. Updates leave your saves and run progress intact. [Release notes](https://github.com/epleaner/pd2-abyss/releases/latest)
 
