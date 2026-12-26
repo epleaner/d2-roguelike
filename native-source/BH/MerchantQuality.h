@@ -372,19 +372,20 @@ constexpr int StockItemLevel(int depth) {
     return depth < 1 ? 0 : depth >= 94 ? 99 : depth + 5;
 }
 
-// These normal bases reserve space before Charsi's usual random fill. Keep
+// These normal bases reserve space before each vendor's random fill. Keep
 // the exception local to construction, not general eligibility or buyback.
 struct StarterBase {
     std::uint32_t code;
     int tab;
-    constexpr StarterBase(const char (&name)[4], int page)
-        : code(ItemTypeCode(name[0], name[1], name[2], ' ')), tab(page) {}
+    Merchant merchant;
+    constexpr StarterBase(const char (&name)[4], int page, Merchant owner = Merchant::Charsi)
+        : code(ItemTypeCode(name[0], name[1], name[2], ' ')), tab(page), merchant(owner) {}
 };
 inline constexpr std::array<StarterBase, 16> kStarterStock{{
     {"spr", 1}, {"sbw", 1}, {"lxb", 1}, {"ssd", 1}, {"hax", 1},
-    {"dgr", 1}, {"clb", 1}, {"ktr", 1}, {"ktr", 1},
-    {"scp", 1}, {"sst", 1}, {"wnd", 1},
-    {"tkf", 2}, {"jav", 2}, {"aqv", 3}, {"cqv", 3}
+    {"ktr", 1}, {"ktr", 1}, {"tkf", 2}, {"jav", 2}, {"aqv", 3}, {"cqv", 3},
+    {"wnd", 0, Merchant::Akara}, {"scp", 1, Merchant::Akara}, {"sst", 1, Merchant::Akara},
+    {"dgr", 2, Merchant::Akara}, {"clb", 2, Merchant::Akara}
 }};
 // A bow and its ammunition together leave at least 500 of the opening gold.
 inline constexpr std::uint32_t kStarterPriceCap = 1000;

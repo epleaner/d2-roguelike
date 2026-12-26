@@ -844,10 +844,12 @@ DWORD __stdcall MarketPriceHook(UnitAny* player, UnitAny* item, DWORD difficulty
         if (price) return price;
     }
     const DWORD native = originalMarketPrice(player, item, difficulty, quest, vendor, transaction);
-    if (!transaction && vendor == static_cast<DWORD>(MerchantQuality::NpcClass::Charsi) &&
-        native > MerchantQuality::kStarterPriceCap && item && item->dwType == UNIT_ITEM &&
-        StarterQuote(item->dwUnitId))
-        return MerchantQuality::kStarterPriceCap;
+    if (!transaction && native > MerchantQuality::kStarterPriceCap &&
+        item && item->dwType == UNIT_ITEM && item->pItemData && item->pItemData->dwQuality == 2) {
+        const auto* starter = StarterQuote(item->dwUnitId);
+        if (starter && vendor == static_cast<DWORD>(MerchantQuality::NpcClassForMerchant(starter->merchant)))
+            return MerchantQuality::kStarterPriceCap;
+    }
     return native;
 }
 // The client and offline server share this ceiling, never a ZoneSlot pointer.
@@ -1058,10 +1060,15 @@ bool SelectMarketRoles(void* game, const ZoneSlot& zone,
     std::array<MerchantQuality::Merchant, 3>& selected) {
     if (!zone.merchantRoleOverride) {
         if (!SelectMerchantRoles(game, selected)) return false;
-        const auto charsi = MerchantQuality::Merchant::Charsi;
-        if (zone.absoluteDepth == 2 &&
-            std::find(selected.begin(), selected.end(), charsi) == selected.end())
-            selected[0] = charsi;
+        if (zone.absoluteDepth == 2) {
+            using MerchantQuality::Merchant;
+            // Three distinct random draws always include at least one other trader.
+            for (Merchant role : selected) {
+                if (role == Merchant::Charsi || role == Merchant::Akara) continue;
+                selected = {Merchant::Charsi, Merchant::Akara, role};
+                break;
+            }
+        }
         return true;
     }
     if (!zone.testOnly) return false;
@@ -2720,9 +2727,9 @@ int MarketTabForStockItem(UnitAny* item,
     if (!Readable(item->pItemData, sizeof(ItemData))) return -1;
     const int quality = item->pItemData->dwQuality;
     const ItemsTxt& base = stockMarketBases->pItemsTxt[baseId];
-    if (role == MerchantQuality::Merchant::Charsi && quality == 2) {
+    if (quality == 2) {
         const auto* starter = constructingStarter ? constructingStarter : StarterQuote(item->dwUnitId);
-        if (starter) return base.dwcode == starter->code ? starter->tab : -1;
+        if (starter) return role == starter->merchant && base.dwcode == starter->code ? starter->tab : -1;
     }
     const auto category = MerchantQuality::ClassifyItem(
         role, facts, quality, base.dwcode);
@@ -2939,10 +2946,11 @@ bool PrepareStarterBase(UnitAny* item, const ItemsTxt& base) {
     setNativeItemStat(item, STAT_AMMOQUANTITY, base.dwspawnstack, 0);
     return D2COMMON_GetUnitStat(item, STAT_AMMOQUANTITY, 0) == base.dwspawnstack;
 }
-bool StockStarterBases(void* game, UnitAny* npc, int itemLevel) {
-    ClearStarterQuotes();
+bool StockStarterBases(void* game, UnitAny* npc, int itemLevel, MerchantQuality::Merchant role) {
+    unsigned placed = 0;
     for (size_t i = 0; i < MerchantQuality::kStarterStock.size(); ++i) {
         const auto& starter = MerchantQuality::kStarterStock[i];
+        if (starter.merchant != role) continue;
         int id = -1;
         const ItemsTxt* base = D2COMMON_GetItemTextFromItemCode(starter.code, &id);
         if (id < 0 || id >= stockMarketBases->nItemsTxtRecordCount ||
@@ -2957,10 +2965,11 @@ bool StockStarterBases(void* game, UnitAny* npc, int itemLevel) {
         if (!item || !PrepareStarterBase(item, *base))
             return MarketEquipmentFailure("starter_placement_failed");
         starterQuoteIds[i].store(item->dwUnitId, std::memory_order_release);
+        ++placed;
     }
     // Only a complete assortment counts as a ready fill. BF810 clears
     // incomplete inventories before the next open.
-    marketEquipmentDiagnostic.totalPlaced += static_cast<unsigned>(starterQuoteIds.size());
+    marketEquipmentDiagnostic.totalPlaced += placed;
     return true;
 }
 bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
@@ -2996,8 +3005,7 @@ bool FillMarketRoleStock(void* game, UnitAny* player, UnitAny* npc) {
         return FillGheedStock(game, npc, playerClass);
     const int itemLevel = MerchantQuality::StockItemLevel(depth);
     const auto& zone = zoneSlots[runStage.load(std::memory_order_acquire)];
-    if (role == MerchantQuality::Merchant::Charsi && zone.absoluteDepth == 2 &&
-        !StockStarterBases(game, npc, itemLevel)) return false;
+    if (zone.absoluteDepth == 2 && !StockStarterBases(game, npc, itemLevel, role)) return false;
     const auto& uber = zone.uberOffer;
     if (!UberMarket::Stock(uber, npc->dwUnitId, npc->dwTxtFileNo, [&](DWORD code) -> DWORD {
         UnitAny* stock = CreateMarketStockItem(game, npc, code, 2, itemLevel, depth);
