@@ -89,8 +89,8 @@ Native Bind() {
     return binding;
 }
 
-// NPCMenu's 39-byte packed S13 table ends at F42F0. Entry zero is always
-// Talk; 0x0D44 (or 0x0D06) is Trade. 0x0D46 is Gamble and is not allowed.
+// Gheed's special shop uses the Gamble label with the Trade callback.
+// Never accept the native gambling callback, regardless of label.
 bool TradeMenu(const Native& native, DWORD classId) {
     const auto* menus = reinterpret_cast<const NPCMenu*>(native.client + kMenuRva);
     const DWORD callback = static_cast<DWORD>(reinterpret_cast<uintptr_t>(native.client + kTradeCallbackRva));
@@ -101,7 +101,9 @@ bool TradeMenu(const Native& native, DWORD classId) {
         const WORD ids[] = {menu.wEntryId1, menu.wEntryId2, menu.wEntryId3, menu.wEntryId4};
         const DWORD calls[] = {menu.dwEntryFunc1, menu.dwEntryFunc2, menu.dwEntryFunc3, menu.dwEntryFunc4};
         for (unsigned j = 0; j < 4; ++j)
-            if ((ids[j] == 0x0D44 || ids[j] == 0x0D06) && calls[j] == callback) return true;
+            if (calls[j] == callback &&
+                (ids[j] == 0x0D44 || ids[j] == 0x0D06 ||
+                 (classId == NPCID_Gheed && ids[j] == 0x0D46))) return true;
         return false;
     }
     return false;

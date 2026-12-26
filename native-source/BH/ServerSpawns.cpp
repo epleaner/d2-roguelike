@@ -2107,6 +2107,7 @@ bool InstallChoiceNames(std::string& error) {
         error = "cannot commit pinned client, drop, and market detours"; return false;
     }
     gheedMenu->dwEntryAmount = 3;
+    gheedMenu->wEntryId2 = gheedMenu->wEntryId3; // Gamble label, Trade callback.
     gheedMenu->wEntryId3 = 0;
     gheedMenu->dwEntryFunc3 = 0;
     unitNameInstalled = true;
