@@ -64,7 +64,7 @@ class Launcher(tk.Tk):
                            text="The launcher modifies the selected folder.\n"
                                 "PD2 Online is not blocked. Playing online with\n"
                                 "the mod installed puts your account at risk.")
-        canvas.create_text(32, 225, anchor="nw", text="PD2 installation folder", font=strong, fill=ivory)
+        canvas.create_text(32, 225, anchor="nw", text="Diablo II folder (your copy)", font=strong, fill=ivory)
         version_label = canvas.create_text(width - 32, 225, anchor="ne", font=strong, fill=gold)
         self.show_version = lambda text: canvas.itemconfigure(version_label, text=text)
         fields = tk.Frame(canvas, bg=base)
@@ -86,6 +86,10 @@ class Launcher(tk.Tk):
         switch.pack(side="left")
         tk.Label(options, text="Shares gameplay data to help balance The Abyss.",
                  font=body, bg=base, fg="#aaa7a5").pack(side="left", padx=(8, 0))
+        self.folder_hint = tk.Label(self, font=body, bg=base, fg=gold, anchor="w",
+                                    justify="left", wraplength=width - 64, padx=32)
+        self.folder_hint.pack(fill="x", pady=(0, 16))
+        self._folder_help()
         buttons = tk.Frame(self, bg=base, padx=32)
         buttons.pack(fill="x", pady=(0, 16))
         self.play_button = ttk.Button(buttons, text="Play", style="Play.TButton", command=self.play)
@@ -124,6 +128,9 @@ class Launcher(tk.Tk):
             self._worker(launcher_update.check, self._checked)
         self.after(100, self._deliver)
 
+    def _folder_help(self, text="Put The-Abyss.exe next to ProjectD2, not inside it. Select the folder containing both."):
+        self.folder_hint.configure(text=text)
+
     def _choose_display(self):
         self.display_choice = self.fullscreen.get()
 
@@ -137,10 +144,14 @@ class Launcher(tk.Tk):
             self.after_cancel(self.version_check)
             self.version_check = None
         self.show_version("")
+        self._folder_help()
         self.installed = None
         self.mod_row.pack_forget()
         selected = self.folder.get().strip()
-        if not selected or selected.startswith(("\\\\", "//")):
+        if not selected:
+            return
+        if selected.startswith(("\\\\", "//")):
+            self._folder_help("Select a local copy of Diablo II, not a network path.")
             return
 
         def settings():
@@ -150,7 +161,7 @@ class Launcher(tk.Tk):
         def display(result, error):
             if request == self.version_check and not self.busy:
                 if error:
-                    self.show_version("Mod version unavailable")
+                    self._folder_help(str(error))
                 else:
                     version, fullscreen = result
                     if self.display_choice is None:
@@ -194,7 +205,7 @@ class Launcher(tk.Tk):
             self.folder.set(selected)
             return
         folder = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path.cwd()
-        if (folder / "ProjectD2/Game.exe").is_file():
+        if folder.name.casefold() == "projectd2" or (folder / "ProjectD2").is_dir():
             self.folder.set(str(folder))
 
     def _close(self):
@@ -240,14 +251,14 @@ class Launcher(tk.Tk):
 
 
     def browse(self):
-        path = filedialog.askdirectory(parent=self, mustexist=True)
+        path = filedialog.askdirectory(parent=self, mustexist=True, title="Select the Diablo II copy containing ProjectD2")
         if path:
             self.folder.set(path)
 
     def _path(self):
         folder = self.folder.get().strip()
         if not folder:
-            raise ValueError("Choose the PD2 installation folder to modify.")
+            raise ValueError("Select the copied Diablo II folder that contains ProjectD2, not ProjectD2 itself.")
         return Path(folder)
 
     def _worker(self, operation, callback):

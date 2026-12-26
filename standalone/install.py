@@ -169,9 +169,18 @@ def _selected_root(folder: Path) -> Path:
     folder = Path(folder).absolute()
     _no_link_ancestors(folder)
     if not folder.is_dir():
-        raise ValueError("Choose an existing PD2 installation folder")
+        raise ValueError("Folder not found. Browse to the copied Diablo II folder that contains ProjectD2.")
     folder = folder.resolve(strict=True)
     _verify_native_path(folder)
+    project = folder / "ProjectD2"
+    if not project.is_dir():
+        if folder.name.casefold() == "projectd2":
+            raise ValueError(f"Go up one folder. Select {folder.parent}, not ProjectD2. "
+                             "The-Abyss.exe belongs next to ProjectD2, not inside it.")
+        raise ValueError("ProjectD2 is missing. Select the copied Diablo II folder that contains ProjectD2.")
+    if not (project / "Game.exe").is_file():
+        raise ValueError("ProjectD2/Game.exe is missing. Copy the entire Diablo II folder "
+                         "after installing PD2 Season 14 Patch #2.")
     return folder
 
 
@@ -179,8 +188,11 @@ def _verify_images(project: Path) -> None:
     for name, expected in _IMAGES.items():
         path = project / name
         _no_link_ancestors(path)
-        if not path.is_file() or _hash(path) != expected:
-            raise ValueError(f"This is not the supported PD2 S14 patch #2 installation: {name}")
+        if not path.is_file():
+            raise ValueError(f"ProjectD2/{name} is missing. Make a complete copy of Diablo II with PD2 Season 14 Patch #2.")
+        if _hash(path) != expected:
+            raise ValueError(f"ProjectD2/{name} does not match PD2 Season 14 Patch #2. "
+                             "Use a separate copy of an unmodified installation of that patch.")
 
 
 def _game_process_paths() -> list[str]:
@@ -320,8 +332,6 @@ def _receipt(folder: Path) -> dict | None:
 def installed_version(folder: Path) -> str | None:
     """Read only the local receipt for display. Play still validates the whole installation."""
     folder = _selected_root(folder)
-    if not (folder / "ProjectD2/Game.exe").is_file():
-        raise ValueError("Select the Diablo II folder")
     state = _receipt(folder)
     if state is None:
         return None
@@ -350,9 +360,12 @@ def inspect(folder: Path) -> dict:
     _configured_path(config, "installpath")
     _configured_path(config, "save_path")
     if (project / "data").exists() or (project / "data").is_symlink():
-        raise ValueError("The selected game already has loose mod data; it will not be overwritten")
+        raise ValueError(f"The Abyss won't overwrite existing mod files in:\n{project / 'data'}\n\n"
+                         "Use a clean copy of Diablo II with PD2, or back up and rename the data folder "
+                         "in the copy only. Then select the same Diablo II folder and click Play.")
     if not (project / "BH.dll").is_file() or _hash(project / "BH.dll") != _OFFICIAL_BH:
-        raise ValueError("The selected game's original BH.dll is not the supported version")
+        raise ValueError("ProjectD2/BH.dll is missing or modified. Use a separate copy of PD2 "
+                         "Season 14 Patch #2 with the original BH.dll.")
     return {"schema_version": 1, "installed": False, "copy": str(folder)}
 
 
